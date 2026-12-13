@@ -1,0 +1,6 @@
+{
+  "name": "مِعيار",
+  "description": "منصة الرياضيات للسادس الإعدادي العلمي",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

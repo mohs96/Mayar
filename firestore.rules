@@ -1,0 +1,620 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() { return request.auth != null; }
+    function isOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'mohsenhasan96@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    function getRole() {
+      return exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) ?
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.role : 'student';
+    }
+    function isAdmin() {
+      return isSignedIn() && (isOwnerEmail() || getRole() == 'admin' || getRole() == 'super_admin');
+    }
+    function isEditorOrAdmin() {
+      return isSignedIn() && (isOwnerEmail() || getRole() == 'editor' || getRole() == 'admin' || getRole() == 'super_admin');
+    }
+    function isStaff() {
+      return isSignedIn() && (isOwnerEmail() || getRole() == 'supervisor' || getRole() == 'teacher' || getRole() == 'editor' || getRole() == 'admin' || getRole() == 'super_admin');
+    }
+    function isSupervisor() {
+      return isSignedIn() && (isOwnerEmail() || getRole() == 'supervisor' || getRole() == 'admin' || getRole() == 'super_admin');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidDrivePdfExtraction(data) {
+      return data.keys().hasAll(['driveFileId', 'fileName', 'sourceType', 'equationsCount', 'questionsCount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.driveFileId is string && data.driveFileId.size() <= 128
+        && data.fileName is string && data.fileName.size() <= 300
+        && data.sourceType in ['textbook', 'ministerial', 'solutions', 'general_math']
+        && data.equationsCount is int && data.equationsCount >= 0
+        && data.questionsCount is int && data.questionsCount >= 0
+        && data.status in ['completed', 'published', 'failed']
+        && data.createdBy is string && data.createdBy.size() <= 128;
+    }
+    function isValidMathEquation(data) {
+      return data.keys().hasAll(['extractionId', 'title', 'latex', 'topic', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.extractionId is string && data.extractionId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.latex is string && data.latex.size() >= 1 && data.latex.size() <= 4000
+        && data.topic is string && data.topic.size() <= 200
+        && data.status in ['draft', 'published']
+        && data.createdBy is string && data.createdBy.size() <= 128;
+    }
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'authProvider', 'role', 'gender',
+          'governorate', 'phone', 'school', 'className', 'grade', 'branch', 'section', 'studyGoal',
+          'loginCount', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 150
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['student', 'parent', 'teacher', 'supervisor', 'editor', 'admin', 'super_admin']
+        && (!('gender' in data) || data.gender in ['male', 'female'])
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 64))
+        && (!('governorate' in data) || (data.governorate is string && data.governorate.size() <= 80))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('school' in data) || (data.school is string && data.school.size() <= 200))
+        && (!('className' in data) || (data.className is string && data.className.size() <= 100))
+        && (!('grade' in data) || (data.grade is string && data.grade.size() <= 80))
+        && (!('branch' in data) || (data.branch is string && data.branch.size() <= 80))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 64))
+        && (!('studyGoal' in data) || (data.studyGoal is string && data.studyGoal.size() <= 500))
+        && (!('loginCount' in data) || (data.loginCount is int && data.loginCount >= 0))
+        && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // Non-sensitive connection check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /studentGroups/{groupId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+    match /studentImportLogs/{logId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+    match /auditLogs/{logId} {
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update, delete: if false;
+    }
+    match /securityAuditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+    match /userRoles/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaff());
+      allow create: if (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        incoming().role == 'student' &&
+        incoming().keys().hasOnly(['role', 'email', 'updatedAt', 'createdAt']) &&
+        (!('email' in incoming()) || (incoming().email is string && incoming().email.size() <= 150))
+      ) || (isSignedIn() && request.auth.uid != userId && isAdmin());
+      allow delete: if isSignedIn() && request.auth.uid != userId && isAdmin();
+      allow update: if isSignedIn() && request.auth.uid != userId && isAdmin();
+    }
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isAdmin() || (
+          request.auth.uid == userId
+          && incoming().uid == request.auth.uid
+          && incoming().role == 'student'
+          && (!('loginCount' in incoming()) || incoming().loginCount <= 1)
+        )
+      );
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isAdmin() || (
+          request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoURL', 'gender', 'governorate', 'phone', 'school', 'className', 'grade', 'branch', 'section', 'studyGoal', 'lastLoginAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+    match /students/{studentId} {
+      allow read: if isSignedIn() && (request.auth.uid == studentId || isStaff());
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == studentId &&
+        (!('role' in incoming()) || incoming().role == 'student') &&
+        (!('status' in incoming()) || incoming().status == 'pending') &&
+        (!('isActive' in incoming()) || incoming().isActive == false) &&
+        (!('studentCode' in incoming()) || incoming().studentCode == '') &&
+        (!('groupId' in incoming()) || incoming().groupId == '')
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == studentId &&
+        !incoming().diff(existing()).affectedKeys().hasAny([
+          'email', 'uid', 'role', 'status', 'isActive', 'studentCode', 'groupId', 'activatedAt'
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+    match /studentCodes/{codeId} {
+      allow get: if isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isAdmin();
+    }
+    match /studentCodeBatches/{batchId} {
+      allow read: if isStaff();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Multi-Country Curriculum Hierarchy
+    match /countries/{countryId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+    match /educationSystems/{systemId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+    match /educationalStages/{stageId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+    match /gradeLevels/{gradeId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /academicBranches/{branchId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /subjects/{subjectId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /terms/{termId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /curriculumBookEditions/{editionId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /learningObjectives/{objId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /curriculumImportBatches/{batchId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+
+    match /chapters/{chapterId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /units/{unitId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /lessons/{lessonId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /questionBank/{questionId} {
+      allow read, create, update, delete: if isStaff();
+    }
+    match /ministerialQuestions/{questionId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+    match /ministerialPapers/{paperId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isStaff();
+    }
+    match /exams/{examId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isStaff();
+    }
+    match /examQuestions/{examQuestionId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    // Integrity for Attempts
+    match /attempts/{attemptId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid
+        && incoming().status == 'in_progress'
+        && (!('earnedMarks' in incoming()) || incoming().earnedMarks == 0)
+        && (!('percentage' in incoming()) || incoming().percentage == 0)
+        && (!('passed' in incoming()) || incoming().passed == false);
+      allow update: if isSignedIn() && (
+        isStaff() ||
+        (existing().studentId == request.auth.uid && !incoming().diff(existing()).affectedKeys().hasAny([
+          "earnedMarks", "percentage", "correctAnswers", "wrongAnswers", "skippedQuestions",
+          "passed", "status", "gradingStatus", "gradedBy", "gradedByName", "gradedAt", "teacherNotes"
+        ]))
+      );
+      allow delete: if isAdmin();
+    }
+    match /studentAnswers/{answerId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid
+        && !incoming().keys().hasAny([
+          "earnedMarks", "maxMarks", "isCorrect", "gradingStatus", "teacherFeedback",
+          "mistakeCategory", "aiSuggestedMarks", "aiFeedback", "aiMistakesDetected", "gradedBy", "gradedAt"
+        ]);
+      allow update: if isStaff() || (
+        isSignedIn() && existing().studentId == request.auth.uid
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          "earnedMarks", "maxMarks", "isCorrect", "gradingStatus", "teacherFeedback",
+          "mistakeCategory", "aiSuggestedMarks", "aiFeedback", "aiMistakesDetected", "gradedBy", "gradedAt"
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+    match /studentProgress/{progressId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+    match /notes/{noteId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow delete: if isSignedIn() && existing().studentId == request.auth.uid;
+    }
+    match /bookmarks/{bookmarkId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid);
+      allow list: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow delete: if isSignedIn() && existing().studentId == request.auth.uid;
+    }
+    match /notifications/{notificationId} {
+      allow get: if isStaff() || (isSignedIn() && (
+        resource == null ||
+        existing().recipientType == 'all' ||
+        existing().recipientId == request.auth.uid ||
+        existing().userId == request.auth.uid ||
+        (existing().recipientType == 'student' && existing().studentId == request.auth.uid)
+      ));
+      allow list: if isStaff() || (isSignedIn() && (
+        existing().recipientType == 'all' ||
+        existing().recipientId == request.auth.uid ||
+        existing().userId == request.auth.uid ||
+        (existing().recipientType == 'student' && existing().studentId == request.auth.uid)
+      ));
+      allow create, update, delete: if isStaff();
+    }
+    match /notificationReads/{readId} {
+      allow get: if isSignedIn() && (resource == null || existing().userId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isSignedIn() && existing().userId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+    match /assignments/{assignmentId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+    match /assignmentTargets/{targetId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+    match /assignmentQuestions/{aqId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    // Integrity for Assignment Attempts
+    match /assignmentAttempts/{attemptId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        isStaff() ||
+        (existing().studentId == request.auth.uid && !incoming().diff(existing()).affectedKeys().hasAny(["earnedMarks", "percentage", "correctAnswers", "wrongAnswers", "passed", "status"]))
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /activityLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isStaff();
+      allow delete: if false;
+    }
+    match /questionAttempts/{attemptId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isStaff() || (
+        isSignedIn() && incoming().studentId == request.auth.uid
+        && !incoming().keys().hasAny(["earnedMarks", "maxMarks", "percentage", "passed", "gradedBy", "gradedByName", "gradedAt"])
+      );
+      allow update: if isStaff();
+      allow delete: if isAdmin();
+    }
+    match /studentStats/{statsId} {
+      allow read: if isSignedIn() && (statsId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && statsId == request.auth.uid;
+      allow update: if isSignedIn() && (statsId == request.auth.uid || isStaff());
+      allow delete: if isAdmin();
+    }
+
+    // AI Tutor
+    match /aiSettings/system {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /aiConversations/{convId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow delete: if isSignedIn() && existing().studentId == request.auth.uid;
+
+      match /messages/{msgId} {
+        allow get: if isSignedIn() && (
+          isStaff() ||
+          (exists(/databases/$(database)/documents/aiConversations/$(convId)) &&
+           get(/databases/$(database)/documents/aiConversations/$(convId)).data.studentId == request.auth.uid)
+        );
+        allow list: if isStaff();
+        allow create: if isSignedIn() &&
+          exists(/databases/$(database)/documents/aiConversations/$(convId)) &&
+          get(/databases/$(database)/documents/aiConversations/$(convId)).data.studentId == request.auth.uid &&
+          incoming().role in ['user', 'ai'];
+        allow update: if isStaff();
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /aiMessages/{msgId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isStaff();
+      allow delete: if isAdmin();
+    }
+
+    match /aiErrorLogs/{logId} {
+      allow read: if isStaff();
+      allow create, update, delete: if isAdmin();
+    }
+    match /aiUsageLogs/{logId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().studentId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create, update, delete: if false; // Server Admin SDK only
+    }
+    match /aiDailyQuotas/{quotaId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().studentId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create, update, delete: if false; // Server Admin SDK only
+    }
+    match /studyPlans/{planId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow delete: if isAdmin();
+    }
+    match /studentAchievements/{achId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+    match /aiFeedback/{feedbackId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().studentId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+    match /studentMistakes/{mistakeId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isStaff() || (
+        isSignedIn() && incoming().studentId == request.auth.uid
+        && (!('source' in incoming()) || incoming().source != 'TEACHER_VERIFIED')
+        && (!('teacherVerified' in incoming()) || incoming().teacherVerified != true)
+      );
+      allow update: if isStaff() || (
+        isSignedIn() && existing().studentId == request.auth.uid
+        && !incoming().diff(existing()).affectedKeys().hasAny(["source", "teacherVerified", "verifiedBy", "verifiedByName", "teacherFeedback", "earnedMarks", "maxMarks", "mistakeType"])
+      );
+      allow delete: if isAdmin();
+    }
+    match /studentTopicMastery/{masteryId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create, update, delete: if isStaff();
+    }
+    match /smartStudySessions/{sessionId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow delete: if isAdmin();
+    }
+    match /textbooks/{textbookId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /textbookPages/{pageId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'));
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+
+    // Student Textbook Interaction (Private to each student & staff)
+    match /textbookHighlights/{highlightId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
+    }
+    match /textbookNotes/{noteId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
+    }
+    match /textbookBookmarks/{bookmarkId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && existing().studentId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().studentId == request.auth.uid || isAdmin());
+    }
+    match /studentTextbookProgress/{progressId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow delete: if isAdmin();
+    }
+    match /flashcards/{flashcardId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /flashcardReviews/{reviewId} {
+      allow get: if isSignedIn() && (resource == null || existing().studentId == request.auth.uid || isStaff());
+      allow list: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid;
+      allow update: if isSignedIn() && (existing().studentId == request.auth.uid || isStaff());
+      allow delete: if isAdmin();
+    }
+    match /ministerialBatches/{batchId} {
+      allow read: if isStaff();
+      allow create, update, delete: if isEditorOrAdmin();
+    }
+    match /studentSubmissions/{submissionId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().studentId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isSignedIn() && incoming().studentId == request.auth.uid
+        && incoming().status in ['DRAFT', 'WAITING_FOR_TEACHER']
+        && !incoming().keys().hasAny([
+          "teacherGrade", "earnedMarks", "percentage", "passed", "gradingStatus",
+          "mistakeClassification", "teacherFeedback", "stepNotes", "mistakeTags",
+          "gradedBy", "gradedByName", "gradedAt", "aiAnalysis"
+        ]);
+      allow update: if isStaff() || (
+        isSignedIn() && existing().studentId == request.auth.uid
+        && (existing().status == 'DRAFT' || existing().status == 'RESUBMISSION_REQUIRED')
+        && incoming().status in ['DRAFT', 'WAITING_FOR_TEACHER']
+        && !incoming().diff(existing()).affectedKeys().hasAny([
+          "teacherGrade", "earnedMarks", "percentage", "passed", "gradingStatus",
+          "mistakeClassification", "mastery", "teacherFeedback", "stepNotes",
+          "mistakeTags", "gradedBy", "gradedByName", "gradedAt", "aiAnalysis"
+        ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Phase 4: Parent Portal & Educational Supervisor Governance
+    match /parentStudentLinks/{linkId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        existing().parentId == request.auth.uid ||
+        existing().studentId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().parentId == request.auth.uid ||
+        existing().studentId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update, delete: if isAdmin();
+    }
+    match /parentLinkInvites/{inviteId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        existing().studentId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().studentId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update, delete: if isAdmin();
+    }
+    match /supervisorScopes/{supervisorId} {
+      allow read: if isSignedIn() && (
+        supervisorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update, delete: if isAdmin();
+    }
+    match /supervisorReviews/{reviewId} {
+      allow read: if isStaff();
+      allow create, update, delete: if isSupervisor();
+    }
+    match /supervisorRecommendations/{recId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().targetId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().targetId == request.auth.uid);
+      allow create, update, delete: if isSupervisor();
+    }
+
+    // Backend Google Drive PDF -> Gemini Structured Math Extractions
+    match /drivePdfExtractions/{extractionId} {
+      allow get: if isStaff() && isValidId(extractionId);
+      allow list: if isStaff();
+      allow create: if isEditorOrAdmin() && isValidId(extractionId) && isValidDrivePdfExtraction(incoming())
+        && incoming().createdBy == request.auth.uid;
+      allow update: if isEditorOrAdmin() && isValidId(extractionId) && isValidDrivePdfExtraction(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(extractionId);
+    }
+
+    match /mathEquations/{equationId} {
+      allow get: if (isStaff() || (isSignedIn() && (resource == null || existing().status == 'published'))) && isValidId(equationId);
+      allow list: if isStaff() || (isSignedIn() && existing().status == 'published');
+      allow create: if isEditorOrAdmin() && isValidId(equationId) && isValidMathEquation(incoming())
+        && incoming().createdBy == request.auth.uid;
+      allow update: if isEditorOrAdmin() && isValidId(equationId) && isValidMathEquation(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'latex', 'formattedMarkdown', 'category', 'topic',
+          'explanation', 'whenToUse', 'conditions', 'chapterId',
+          'unitId', 'lessonId', 'status', 'isPublished', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(equationId);
+    }
+  }
+}

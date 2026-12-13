@@ -1,0 +1,929 @@
+{
+  "entities": {
+    "UserRole": {
+      "title": "User Role",
+      "description": "Stores role assignments for users",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["student", "parent", "teacher", "supervisor", "editor", "admin", "super_admin"]
+        },
+        "createdAt": {
+          "type": "string"
+        }
+      },
+      "required": ["role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user account and persistent profile preferences tracked via Firebase Auth & Firestore",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "authProvider": { "type": "string", "maxLength": 64 },
+        "role": {
+          "type": "string",
+          "enum": ["student", "parent", "teacher", "supervisor", "editor", "admin", "super_admin"]
+        },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "governorate": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "school": { "type": "string", "maxLength": 200 },
+        "className": { "type": "string", "maxLength": 100 },
+        "grade": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "maxLength": 80 },
+        "section": { "type": "string", "maxLength": 64 },
+        "studyGoal": { "type": "string", "maxLength": 500 },
+        "loginCount": { "type": "number" },
+        "lastLoginAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student profile including gender, governorate, school, phone, academic branch, and activation metadata",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 150 },
+        "studentCode": { "type": "string", "maxLength": 64 },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "governorate": { "type": "string", "maxLength": 80 },
+        "school": { "type": "string", "maxLength": 200 },
+        "grade": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "maxLength": 64 },
+        "section": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "parentPhone": { "type": "string", "maxLength": 32 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended", "expired", "graduated", "archived"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["fullName", "email", "createdAt", "updatedAt"]
+    },
+    "StudentCode": {
+      "title": "Student Code",
+      "description": "Activation codes for students supporting high-scale unique generation and Excel roster pre-assignment",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["unused", "active", "used", "suspended", "expired", "revoked"] },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "usedBy": { "type": "string", "maxLength": 128 },
+        "activatedByName": { "type": "string", "maxLength": 120 },
+        "assignedStudentName": { "type": "string", "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "governorate": { "type": "string", "maxLength": 80 },
+        "school": { "type": "string", "maxLength": 200 },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "importSource": { "type": "string", "enum": ["manual", "bulk_generator", "excel", "csv", "google_sheets"] },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["code", "status", "createdAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Course chapter",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "termId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "order": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "order", "createdAt", "updatedAt"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Course unit within a chapter",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "termId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "order": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["chapterId", "title", "order", "createdAt", "updatedAt"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Lesson within a unit",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "termId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "learningObjectives": { "type": "array", "items": { "type": "string" } },
+        "textbookPageStart": { "type": "number" },
+        "textbookPageEnd": { "type": "number" },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "order": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["unitId", "title", "order", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "A question in the bank or ministerial",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "maxLength": 2000 },
+        "options": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "correctAnswerIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["text", "options", "correctAnswerIndex", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "An exam",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "durationMinutes": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "createdAt", "updatedAt"]
+    },
+    "ExamQuestion": {
+      "title": "Exam Question",
+      "description": "Mapping of questions to exams",
+      "type": "object",
+      "properties": {
+        "examId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["examId", "questionId", "order", "createdAt"]
+    },
+    "Attempt": {
+      "title": "Attempt",
+      "description": "Student exam attempt",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "score": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "examId", "status", "createdAt", "updatedAt"]
+    },
+    "StudentAnswer": {
+      "title": "Student Answer",
+      "description": "Individual answer to an exam question",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "selectedOptionIndex": { "type": "number" },
+        "isCorrect": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["attemptId", "questionId", "selectedOptionIndex", "isCorrect", "createdAt"]
+    },
+    "StudentProgress": {
+      "title": "Student Progress",
+      "description": "Tracks completed lessons",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["studentId", "lessonId", "completed", "createdAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Student notes",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "lessonId", "text", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Student bookmarks",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["studentId", "lessonId", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notifications",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["userId", "title", "message", "read", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "Activity Log",
+      "description": "System activity logs",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["userId", "action", "createdAt"]
+    },
+    "Textbook": {
+      "title": "Textbook",
+      "description": "Official curriculum textbook document linked to book edition, hierarchy, and optional multi-chapter PDF sources",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "grade": { "type": "string", "maxLength": 100 },
+        "academicYear": { "type": "string", "maxLength": 50 },
+        "edition": { "type": "string", "maxLength": 150 },
+        "editionId": { "type": "string", "maxLength": 128 },
+        "editionNumber": { "type": "string", "maxLength": 80 },
+        "publicationYear": { "type": "number" },
+        "hijriYear": { "type": "string", "maxLength": 32 },
+        "publisher": { "type": "string", "maxLength": 200 },
+        "language": { "type": "string", "maxLength": 32 },
+        "sourceMode": { "type": "string", "enum": ["single_pdf", "multi_chapter_pdf"] },
+        "expectedChaptersCount": { "type": "number" },
+        "chapterSources": { "type": "array", "items": { "type": "object" } },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "fileUrl": { "type": "string", "maxLength": 2000 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "pdfPageOffset": { "type": "number" },
+        "dedupKey": { "type": "string", "maxLength": 256 },
+        "indexingStatus": { "type": "string", "enum": ["empty", "partial", "needs_ocr", "has_failures", "indexed"] },
+        "status": { "type": "string", "enum": ["draft", "review", "approved", "published"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "status", "createdAt", "updatedAt"]
+    },
+    "TextbookPage": {
+      "title": "Textbook Page",
+      "description": "Pages and sections linked to curriculum hierarchy, edition, chapter PDF source, and dual PDF/printed page numbers",
+      "type": "object",
+      "properties": {
+        "textbookId": { "type": "string", "maxLength": 128 },
+        "editionId": { "type": "string", "maxLength": 128 },
+        "chapterSourceId": { "type": "string", "maxLength": 128 },
+        "chapterOrder": { "type": "number" },
+        "pdfFileName": { "type": "string", "maxLength": 255 },
+        "pdfFileHashSha256": { "type": "string", "maxLength": 128 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "termId": { "type": "string", "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "pageNumber": { "type": "number" },
+        "pdfPageNumber": { "type": "number" },
+        "printedPageNumber": { "type": "number" },
+        "detectedPrintedPageNumber": { "type": "number" },
+        "printedPageNumberSource": { "type": "string", "enum": ["detected", "offset", "manual"] },
+        "pdfPageOffsetApplied": { "type": "number" },
+        "heading": { "type": "string", "maxLength": 300 },
+        "extractedFormulas": { "type": "array", "items": { "type": "string" } },
+        "extractionMethod": { "type": "string", "enum": ["text", "ocr", "manual", "failed"] },
+        "extractionStatus": { "type": "string", "enum": ["indexed", "needs_ocr", "failed", "pending"] },
+        "failureReason": { "type": "string", "maxLength": 500 },
+        "dedupKey": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "enum": ["draft", "review", "approved", "published"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "extractedText": { "type": "string", "maxLength": 20000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["textbookId", "pageNumber", "createdAt"]
+    },
+    "Country": {
+      "title": "Country",
+      "description": "Supported country in educational hierarchy",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 10 },
+        "nameAr": { "type": "string", "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "order": { "type": "number" }
+      },
+      "required": ["code", "nameAr", "nameEn", "isActive"]
+    },
+    "EducationSystem": {
+      "title": "Education System",
+      "description": "Education system within a country (public, distinguished, private)",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 40 },
+        "nameAr": { "type": "string", "maxLength": 150 },
+        "nameEn": { "type": "string", "maxLength": 150 },
+        "language": { "type": "string", "enum": ["ar", "en", "ku"] },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["countryId", "code", "nameAr", "nameEn"]
+    },
+    "EducationalStage": {
+      "title": "Educational Stage",
+      "description": "Primary, middle, or preparatory stage",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 40 },
+        "nameAr": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["countryId", "systemId", "code", "nameAr"]
+    },
+    "GradeLevel": {
+      "title": "Grade Level",
+      "description": "School grade level 1-12",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "levelNumber": { "type": "number" },
+        "nameAr": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["countryId", "stageId", "levelNumber", "nameAr"]
+    },
+    "AcademicBranch": {
+      "title": "Academic Branch",
+      "description": "Academic stream (scientific, literary, vocational)",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 40 },
+        "nameAr": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["countryId", "code", "nameAr"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Curriculum subject",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "nameAr": { "type": "string", "maxLength": 150 },
+        "nameEn": { "type": "string", "maxLength": 150 },
+        "code": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] }
+      },
+      "required": ["countryId", "gradeId", "nameAr", "code"]
+    },
+    "AcademicTerm": {
+      "title": "Academic Term",
+      "description": "Semester or term inside a subject",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "termNumber": { "type": "number" },
+        "code": { "type": "string", "maxLength": 40 },
+        "nameAr": { "type": "string", "maxLength": 150 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] }
+      },
+      "required": ["countryId", "subjectId", "code", "nameAr", "status"]
+    },
+    "CurriculumBookEdition": {
+      "title": "Curriculum Book Edition",
+      "description": "Official textbook edition/printing version per subject",
+      "type": "object",
+      "properties": {
+        "countryId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] }
+      },
+      "required": ["countryId", "subjectId", "academicYear", "title", "status"]
+    },
+    "LearningObjective": {
+      "title": "Learning Objective",
+      "description": "Pedagogical objective linked to a lesson",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["lessonId", "code", "title"]
+    },
+    "CurriculumImportBatch": {
+      "title": "Curriculum Import Batch",
+      "description": "Tracked atomic import batch with rollback metadata",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "mode": { "type": "string", "enum": ["dry_run", "sandbox", "commit"] },
+        "status": { "type": "string", "enum": ["completed", "rolled_back", "failed"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["title", "mode", "status", "createdBy", "createdAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "5 minutes before the exam visual flashcards",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "originalImageUrl": { "type": "string", "maxLength": 500000 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 50 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["draft", "review", "approved", "published"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "topic", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "FlashcardReview": {
+      "title": "Flashcard Review",
+      "description": "Student review records for 5 minutes before exam flashcards",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "flashcardId": { "type": "string", "maxLength": 128 },
+        "mastered": { "type": "boolean" },
+        "reviewedAt": { "type": "string" }
+      },
+      "required": ["studentId", "flashcardId", "mastered", "reviewedAt"]
+    },
+    "MinisterialBatch": {
+      "title": "Ministerial Batch",
+      "description": "Import batches for ministerial questions and solutions",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "sourceType": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["imported", "processing", "review", "approved", "published"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "sourceType", "status", "createdAt", "updatedAt"]
+    },
+    "StudentSubmission": {
+      "title": "Student Submission",
+      "description": "Handwritten math solution papers submitted by students for teacher grading",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED", "AI_ANALYZED", "WAITING_FOR_TEACHER", "GRADED", "RESUBMISSION_REQUIRED"] },
+        "submittedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "questionId", "status", "submittedAt", "updatedAt"]
+    },
+    "ParentStudentLink": {
+      "title": "Parent Student Link",
+      "description": "Verified link between a parent account and a student account with explicit consent",
+      "type": "object",
+      "properties": {
+        "parentId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "relationship": { "type": "string", "enum": ["father", "mother", "guardian", "other"] },
+        "status": { "type": "string", "enum": ["pending_student_consent", "active", "rejected", "revoked"] },
+        "consentMethod": { "type": "string", "maxLength": 64 },
+        "requestedAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["parentId", "studentId", "relationship", "status", "createdAt", "updatedAt"]
+    },
+    "ParentLinkInvite": {
+      "title": "Parent Link Invite",
+      "description": "Single-use expiring verification code for linking a parent to a student",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "used", "expired", "revoked"] },
+        "expiresAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["code", "studentId", "createdBy", "status", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "SupervisorScope": {
+      "title": "Supervisor Scope",
+      "description": "Defines groups, schools, subjects, grades, branches, and teachers accessible to a supervisor",
+      "type": "object",
+      "properties": {
+        "supervisorId": { "type": "string", "maxLength": 128 },
+        "scopeMode": { "type": "string", "enum": ["scoped", "all"] },
+        "allowedSchools": { "type": "array", "items": { "type": "string" } },
+        "allowedGroupIds": { "type": "array", "items": { "type": "string" } },
+        "allowedSubjectIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["supervisorId", "scopeMode", "createdAt", "updatedAt"]
+    },
+    "SupervisorReview": {
+      "title": "Supervisor Review",
+      "description": "Pedagogical and scientific content review record by a supervisor",
+      "type": "object",
+      "properties": {
+        "supervisorId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["question", "lesson", "textbook", "exam", "ministerial_paper"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "decision": { "type": "string", "enum": ["approved", "needs_revision", "scientific_error", "pedagogical_note"] },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["supervisorId", "targetType", "targetId", "decision", "comment", "resolved", "createdAt", "updatedAt"]
+    },
+    "SupervisorRecommendation": {
+      "title": "Supervisor Recommendation",
+      "description": "Targeted educational recommendations created by a supervisor",
+      "type": "object",
+      "properties": {
+        "supervisorId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["student", "teacher", "group", "curriculum"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high"] },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "completed", "sent"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["supervisorId", "targetType", "targetId", "title", "message", "priority", "status", "createdAt"]
+    },
+    "StudentGroup": {
+      "title": "Student Group",
+      "description": "Classrooms or student cohorts",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 200 },
+        "school": { "type": "string", "maxLength": 200 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["name"]
+    },
+    "TopicMastery": {
+      "title": "Student Topic Mastery",
+      "description": "Authoritative per-student per-topic accuracy and mastery score",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "masteryScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["MASTERED", "DEVELOPING", "WEAK", "CRITICAL", "INSUFFICIENT_DATA"] }
+      },
+      "required": ["studentId", "topic"]
+    },
+    "AiConversation": {
+      "title": "AI Tutor Conversation",
+      "description": "Student AI Tutor session header",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "createdAtIso": { "type": "string" }
+      },
+      "required": ["studentId"]
+    },
+    "StudentTextbookAnnotation": {
+      "title": "Student Textbook Annotation",
+      "description": "Private highlight, note, bookmark, or progress on a textbook",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "textbookId": { "type": "string", "maxLength": 128 },
+        "pageNumber": { "type": "number" }
+      },
+      "required": ["studentId", "textbookId"]
+    },
+    "DrivePdfExtraction": {
+      "title": "Drive PDF Extraction",
+      "description": "Backend Gemini extraction job processing a Google Drive or uploaded PDF into topic-by-topic explanations, math equations, and questions",
+      "type": "object",
+      "properties": {
+        "driveFileId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 300 },
+        "sourceChannel": { "type": "string", "enum": ["google_drive", "local_upload"] },
+        "sourceType": { "type": "string", "enum": ["textbook", "ministerial", "solutions", "general_math"] },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "gradeId": { "type": "string", "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "documentSummary": { "type": "string", "maxLength": 5000 },
+        "topicsBreakdown": { "type": "array", "items": { "type": "object" } },
+        "equationsCount": { "type": "number" },
+        "questionsCount": { "type": "number" },
+        "modelUsed": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["completed", "published", "failed"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["driveFileId", "fileName", "sourceType", "equationsCount", "questionsCount", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MathEquation": {
+      "title": "Math Equation",
+      "description": "Structured mathematical equation or formula extracted from curriculum or ministerial PDFs via Gemini",
+      "type": "object",
+      "properties": {
+        "extractionId": { "type": "string", "maxLength": 128 },
+        "driveFileId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 250 },
+        "latex": { "type": "string", "maxLength": 4000 },
+        "formattedMarkdown": { "type": "string", "maxLength": 4500 },
+        "category": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "explanation": { "type": "string", "maxLength": 3000 },
+        "whenToUse": { "type": "string", "maxLength": 1500 },
+        "conditions": { "type": "string", "maxLength": 1500 },
+        "sourcePageNumber": { "type": "number" },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["extractionId", "title", "latex", "topic", "status", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Persistent user account metadata, sign-in tracking, and editable profile settings"
+    },
+    "userRoles/{userId}": {
+      "schema": "UserRole",
+      "description": "Stores the RBAC role for each user"
+    },
+    "students/{studentId}": {
+      "schema": "Student",
+      "description": "Student profiles"
+    },
+    "studentCodes/{codeId}": {
+      "schema": "StudentCode",
+      "description": "Activation codes"
+    },
+    "chapters/{chapterId}": {
+      "schema": "Chapter",
+      "description": "Chapters"
+    },
+    "units/{unitId}": {
+      "schema": "Unit",
+      "description": "Units"
+    },
+    "lessons/{lessonId}": {
+      "schema": "Lesson",
+      "description": "Lessons"
+    },
+    "questionBank/{questionId}": {
+      "schema": "Question",
+      "description": "Question bank"
+    },
+    "ministerialQuestions/{questionId}": {
+      "schema": "Question",
+      "description": "Ministerial questions"
+    },
+    "exams/{examId}": {
+      "schema": "Exam",
+      "description": "Exams"
+    },
+    "examQuestions/{examQuestionId}": {
+      "schema": "ExamQuestion",
+      "description": "Exam to Question mapping"
+    },
+    "attempts/{attemptId}": {
+      "schema": "Attempt",
+      "description": "Exam attempts"
+    },
+    "studentAnswers/{answerId}": {
+      "schema": "StudentAnswer",
+      "description": "Student answers for attempts"
+    },
+    "studentProgress/{progressId}": {
+      "schema": "StudentProgress",
+      "description": "Student completion tracking"
+    },
+    "notes/{noteId}": {
+      "schema": "Note",
+      "description": "Student personal notes"
+    },
+    "bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "Student lesson bookmarks"
+    },
+    "notifications/{notificationId}": {
+      "schema": "Notification",
+      "description": "System notifications"
+    },
+    "activityLogs/{logId}": {
+      "schema": "ActivityLog",
+      "description": "Audit trails and logs"
+    },
+    "textbooks/{textbookId}": {
+      "schema": "Textbook",
+      "description": "Official textbooks"
+    },
+    "textbookPages/{pageId}": {
+      "schema": "TextbookPage",
+      "description": "Textbook pages and indexed excerpts"
+    },
+    "flashcards/{flashcardId}": {
+      "schema": "Flashcard",
+      "description": "5 minutes before exam visual flashcards"
+    },
+    "flashcardReviews/{reviewId}": {
+      "schema": "FlashcardReview",
+      "description": "Student flashcard review tracking"
+    },
+    "ministerialBatches/{batchId}": {
+      "schema": "MinisterialBatch",
+      "description": "Batches of ministerial questions"
+    },
+    "studentSubmissions/{submissionId}": {
+      "schema": "StudentSubmission",
+      "description": "Student paper solution submissions"
+    },
+    "parentStudentLinks/{linkId}": {
+      "schema": "ParentStudentLink",
+      "description": "Parent-to-student relationships and consent states"
+    },
+    "parentLinkInvites/{inviteId}": {
+      "schema": "ParentLinkInvite",
+      "description": "Expiring verification codes for parent linking"
+    },
+    "supervisorScopes/{supervisorId}": {
+      "schema": "SupervisorScope",
+      "description": "Authoritative scope boundaries for educational supervisors"
+    },
+    "supervisorReviews/{reviewId}": {
+      "schema": "SupervisorReview",
+      "description": "Content and scientific quality reviews by supervisors"
+    },
+    "supervisorRecommendations/{recommendationId}": {
+      "schema": "SupervisorRecommendation",
+      "description": "Pedagogical recommendations from supervisors"
+    },
+    "studentGroups/{groupId}": {
+      "schema": "StudentGroup",
+      "description": "Student classrooms and cohorts"
+    },
+    "studentTopicMastery/{masteryId}": {
+      "schema": "TopicMastery",
+      "description": "Topic mastery analytics computed by server"
+    },
+    "aiConversations/{convId}": {
+      "schema": "AiConversation",
+      "description": "Student AI Tutor conversations"
+    },
+    "textbookHighlights/{highlightId}": {
+      "schema": "StudentTextbookAnnotation",
+      "description": "Private textbook highlights"
+    },
+    "textbookNotes/{noteId}": {
+      "schema": "StudentTextbookAnnotation",
+      "description": "Private textbook notes"
+    },
+    "textbookBookmarks/{bookmarkId}": {
+      "schema": "StudentTextbookAnnotation",
+      "description": "Private textbook bookmarks"
+    },
+    "studentTextbookProgress/{progressId}": {
+      "schema": "StudentTextbookAnnotation",
+      "description": "Student textbook reading progress"
+    },
+    "countries/{countryId}": {
+      "schema": "Country",
+      "description": "Countries in curriculum hierarchy"
+    },
+    "educationSystems/{systemId}": {
+      "schema": "EducationSystem",
+      "description": "Education systems per country"
+    },
+    "educationalStages/{stageId}": {
+      "schema": "EducationalStage",
+      "description": "Educational stages per system"
+    },
+    "gradeLevels/{gradeId}": {
+      "schema": "GradeLevel",
+      "description": "Grades per stage"
+    },
+    "academicBranches/{branchId}": {
+      "schema": "AcademicBranch",
+      "description": "Academic streams and branches"
+    },
+    "subjects/{subjectId}": {
+      "schema": "Subject",
+      "description": "Subjects per grade/branch"
+    },
+    "terms/{termId}": {
+      "schema": "AcademicTerm",
+      "description": "Academic terms / semesters"
+    },
+    "curriculumBookEditions/{editionId}": {
+      "schema": "CurriculumBookEdition",
+      "description": "Official textbook editions"
+    },
+    "learningObjectives/{objId}": {
+      "schema": { "$ref": "LearningObjective" },
+      "description": "Lesson learning objectives"
+    },
+    "curriculumImportBatches/{batchId}": {
+      "schema": "CurriculumImportBatch",
+      "description": "Tracked curriculum import batches for atomic rollback"
+    },
+    "drivePdfExtractions/{extractionId}": {
+      "schema": "DrivePdfExtraction",
+      "description": "Structured backend Gemini PDF extraction jobs sourced from Google Drive"
+    },
+    "mathEquations/{equationId}": {
+      "schema": "MathEquation",
+      "description": "Structured mathematical formulas and equations extracted from PDFs with LaTeX and variables"
+    }
+  }
+}

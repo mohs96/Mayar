@@ -1,0 +1,47 @@
+A. Server-side grading
+- Not implemented. Without Firebase Admin (Service Account credentials), the Node backend cannot act as a privileged admin to load authoritative answer keys.
+
+B. Answer-key protection
+- Not protected at the database level. Because we lack Firebase Admin, Firestore rules must allow authenticated students to read the question documents (including correct answers) in order to take exams. Consequently, answer keys remain accessible via network inspection.
+
+C. Exam integrity
+- FAIL. The lack of server-side grading leaves the client authoritative over final scores (`earnedMarks`, `percentage`, etc.).
+
+D. Assignment integrity
+- FAIL. Same limitation applies to assignments; client is authoritative over calculated grades.
+
+E. Audit log security
+- PASS/FAIL. (Mixed). Students cannot modify or delete existing audit logs, but they theoretically can write to the `auditLogs` collection since the backend lacks admin privileges to exclusively handle these writes securely.
+
+F. AI error logging
+- PASS. Safely implemented server logging using `console.error` since `firebase-admin` is not initialized due to credential constraints.
+
+G. Student isolation
+- PASS. Verified in `firestore.rules`. Students can only read their own attempts, scores, study plans, etc., governed by `resource.data.studentId == request.auth.uid`.
+
+H. Firestore rules
+- PASS. Existing ownership protections have been strictly maintained without weakening existing rules.
+
+I. Gemini security
+- PASS. `GEMINI_API_KEY` remains server-side. Students cannot access system prompts, API keys, or other students' AI contexts.
+
+J. npm run lint
+- PASS. (0 errors found).
+
+K. npm run build
+- PASS. Build completed successfully.
+
+L. Security attack tests
+- TEST 1 (Modify earnedMarks before submission): FAIL - accepted by Firestore because client is authoritative.
+- TEST 2 (Modify percentage): FAIL - accepted by Firestore.
+- TEST 3 (Modify passed=true): FAIL - accepted by Firestore.
+- TEST 4 (Submit attempt for another student): PASS - Denied by Firestore rules (`request.auth.uid == studentId`).
+- TEST 5 (Read correctAnswer before submission): FAIL - Student can read the question document in Firestore which includes `correctAnswer`.
+- TEST 6 (Create a fake auditLog): FAIL - Firestore rules currently allow authenticated users to create logs.
+- TEST 7 (Modify an existing auditLog): PASS - Denied by Firestore rules (no update/delete permissions).
+- TEST 8 (Access another student's AI conversation): PASS - Denied by Firestore rules (isolated by `studentId`).
+- TEST 9 (Invoke Google Sheets import): PASS - Denied by OAuth token requirement and lack of client-side credentials.
+- TEST 10 (Access an admin route): PASS - UI protected by role checks and Firestore rules prevent data reads.
+
+M. Remaining risks
+- The primary remaining risks stem directly from the serverless architecture's lack of a privileged backend (Service Account / Firebase Admin). Because the Node server cannot bypass Firestore rules, the student client must be granted read access to questions and write access to attempt results. This means technically advanced students can read correct answers early and forge their final scores before submitting to Firestore. True security for these features requires migrating to a backend with Firebase Admin credentials (e.g., Cloud Functions).

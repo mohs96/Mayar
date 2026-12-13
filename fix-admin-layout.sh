@@ -1,0 +1,3 @@
+#!/bin/bash
+sed -i 's/import { Users, KeyRound, BookOpen, Database, BarChart3, Settings, ShieldAlert, LogOut, CheckSquare, Activity, Bell, Calendar as CalendarIcon } from .lucide-react.;/import { Users, KeyRound, BookOpen, Database, BarChart3, Settings, ShieldAlert, LogOut, CheckSquare, Activity, Bell, Bot, Calendar as CalendarIcon } from "lucide-react";/g' src/layouts/AdminLayout.tsx
+sed -i 's/{ icon: Bell, label: .الإشعارات., path: .\/admin\/notifications. },/{ icon: Bell, label: "الإشعارات", path: "\/admin\/notifications" },\n    { icon: Bot, label: "مراقبة المعلم الذكي", path: "\/admin\/ai" },/g' src/layouts/AdminLayout.tsx
