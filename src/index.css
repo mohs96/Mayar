@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-tajawal: "Tajawal", sans-serif;
@@ -15,12 +16,55 @@
   --color-primary-700: #1d4ed8;
   --color-primary-800: #1e40af;
   --color-primary-900: #1e3a8a;
-  
-  --color-secondary-500: #06b6d4; /* سماوي */
-  
-  --color-success-500: #10b981; /* أخضر للنجاح */
-  --color-warning-500: #f59e0b; /* برتقالي للتنبيه */
-  --color-danger-500:  #ef4444; /* أحمر للأخطاء */
+
+  --color-secondary-500: #0284c7;
+
+  --color-success-50: #ecfdf5;
+  --color-success-500: #10b981;
+  --color-success-600: #059669;
+  --color-success-700: #047857;
+
+  --color-warning-50: #fffbeb;
+  --color-warning-100: #fef3c7;
+  --color-warning-500: #f59e0b;
+  --color-warning-600: #d97706;
+  --color-warning-700: #b45309;
+
+  --color-danger-50: #fef2f2;
+  --color-danger-100: #fee2e2;
+  --color-danger-200: #fecaca;
+  --color-danger-500: #ef4444;
+  --color-danger-600: #dc2626;
+  --color-danger-700: #b91c1c;
+  --color-danger-800: #991b1b;
+
+  --color-surface-canvas: var(--miyar-surface-canvas);
+  --color-surface-card: var(--miyar-surface-card);
+  --color-surface-subtle: var(--miyar-surface-subtle);
+  --color-border-hairline: var(--miyar-border-hairline);
+}
+
+:root {
+  --miyar-surface-canvas: #f8fafc;
+  --miyar-surface-card: #ffffff;
+  --miyar-surface-subtle: #f1f5f9;
+  --miyar-border-hairline: #e2e8f0;
+  --miyar-text-primary: #0f172a;
+  --miyar-text-secondary: #334155;
+  --miyar-text-muted: #64748b;
+  --miyar-ring-focus: #1d4ed8;
+}
+
+/* Dark mode design tokens prepared for opt-in activation without forcing it now */
+.dark {
+  --miyar-surface-canvas: #0f172a;
+  --miyar-surface-card: #1e293b;
+  --miyar-surface-subtle: #162033;
+  --miyar-border-hairline: #334155;
+  --miyar-text-primary: #f8fafc;
+  --miyar-text-secondary: #cbd5e1;
+  --miyar-text-muted: #94a3b8;
+  --miyar-ring-focus: #60a5fa;
 }
 
 @layer base {
@@ -33,7 +77,23 @@
   }
 
   body {
-    @apply font-tajawal text-slate-900 bg-slate-50;
+    font-family: var(--font-tajawal);
+    color: var(--miyar-text-primary);
+    background-color: var(--miyar-surface-canvas);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-cairo);
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--miyar-ring-focus);
+    outline-offset: 2px;
   }
 }
 
@@ -49,6 +109,7 @@
   --color-primary-700: #1e40af;
   --color-primary-800: #1e3a8a;
   --color-primary-900: #0f172a;
+  --miyar-ring-focus: #1d4ed8;
 }
 
 :root[data-student-gender="female"] {
@@ -62,6 +123,7 @@
   --color-primary-700: #9d174d;
   --color-primary-800: #831843;
   --color-primary-900: #500724;
+  --miyar-ring-focus: #be185d;
 }
 
 .pb-safe {
@@ -119,3 +181,13 @@
   padding: 0.35rem 0.25rem;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

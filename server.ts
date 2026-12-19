@@ -4,6 +4,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { aiTutorRouter } from "./server/routes/aiTutor";
 import { aiLearningRouter } from "./server/routes/aiLearning";
+import { aiEngineRouter } from "./server/routes/aiEngine";
 import { gradingRouter } from "./server/routes/grading";
 import { authRouter } from "./server/routes/auth";
 import { parentRouter } from "./server/routes/parent";
@@ -14,9 +15,18 @@ import { driveRouter } from "./server/routes/drive";
 import { drivePdfRouter } from "./server/routes/drivePdfExtraction";
 import { studentsRouter } from "./server/routes/students";
 import { uploadsRouter } from "./server/routes/uploads";
+import { educationalFilesRouter } from "./server/routes/educationalFiles";
 import { supabaseRouter } from "./server/routes/supabase";
+import {
+  attachLiveTranslateWss,
+  LIVE_TRANSLATE_MODEL,
+  liveAi,
+  PRESET_VOICE_OPTIONS,
+  SUPPORTED_TRANSLATION_LANGUAGES,
+} from "./server/live/liveTranslateBridge";
 
 import { authenticateFirebaseUser, requireRoles } from "./server/middleware/auth";
+import { authenticatePlatformUser } from "./server/middleware/platformAuth";
 import { extractGoogleAccessToken } from "./server/lib/driveClient";
 import {
   aiEndpointLimiter,
@@ -54,8 +64,9 @@ async function startServer() {
       maxAge: '7d',
     })
   );
-  // Large 1 GB binary chunked upload router mounted before JSON parser & global rate limiter
+  // Large 1 GB binary chunked upload routers mounted before JSON parser & global rate limiter
   app.use("/api/uploads", uploadsRouter);
+  app.use("/api/educational-files", educationalFilesRouter);
 
   app.use(express.json({ limit: '35mb' }));
   app.use('/api', sanitizeIncomingPayloads);
@@ -66,6 +77,7 @@ async function startServer() {
   app.use("/api/ai/tutor", aiEndpointLimiter, aiTutorRouter);
   app.use("/api/ai-tutor", aiEndpointLimiter, aiTutorRouter);
   app.use("/api/ai/learning", aiEndpointLimiter, aiLearningRouter);
+  app.use("/api/ai/engine", aiEndpointLimiter, aiEngineRouter);
   app.use("/api/grading", gradingRouter);
   app.use("/api/parent", parentRouter);
   app.use("/api/supervisor", supervisorRouter);
@@ -78,6 +90,15 @@ async function startServer() {
   // API Routes
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', message: 'API is running' });
+  });
+
+  app.get('/api/live-translate/options', authenticatePlatformUser, (_req, res) => {
+    res.json({
+      configured: Boolean(liveAi),
+      model: LIVE_TRANSLATE_MODEL,
+      languages: SUPPORTED_TRANSLATION_LANGUAGES,
+      voices: PRESET_VOICE_OPTIONS,
+    });
   });
 
   app.post(
@@ -172,9 +193,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
+  attachLiveTranslateWss(httpServer);
 }
 
 startServer();

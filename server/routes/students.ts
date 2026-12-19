@@ -1,5 +1,6 @@
 import express, { Response } from 'express';
 import crypto from 'crypto';
+import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '../lib/firebaseAdmin';
 import {
   AuthenticatedRequest,
@@ -233,13 +234,20 @@ studentsRouter.post(
     const defaultGovernorate = String(body.defaultGovernorate || '').trim().slice(0, 80);
     const defaultBranch = String(body.defaultBranch || '').trim().slice(0, 64);
     const expiresAt = parseOptionalExpiresAt(body.expiresAt);
+    const requestedBatchId = String(body.batchId || '').trim();
+    const appendToBatch = Boolean(body.appendToBatch && requestedBatchId);
 
     if (body.expiresAt && !expiresAt) {
       return res.status(400).json({ error: 'صيغة تاريخ انتهاء الصلاحية غير صالحة.' });
     }
+    if (requestedBatchId && !/^BATCH-[A-Z0-9-]+$/.test(requestedBatchId)) {
+      return res.status(400).json({ error: 'صيغة معرف الدفعة غير صالحة.' });
+    }
 
     const nowIso = new Date().toISOString();
-    const batchId = `BATCH-${Date.now().toString(36).toUpperCase()}-${generateRandomSegment(4)}`;
+    const batchId =
+      requestedBatchId ||
+      `BATCH-${Date.now().toString(36).toUpperCase()}-${generateRandomSegment(4)}`;
 
     try {
       let groupName = '';
@@ -252,131 +260,152 @@ studentsRouter.post(
 
       const generatedSet = new Set<string>();
       const acceptedCodes: string[] = [];
-
-      // Verify zero collisions with Firestore in parallel 500-doc getAll() windows
-      const CHECK_CHUNK = 500;
-      const CHECK_CONCURRENCY = 5;
       const segLen = count > 25000 ? 5 : 4;
-      let safetyRounds = 0;
+      const maxAttempts = Math.min(count + 2000, count * 2 + 100);
+      let attempts = 0;
 
-      while (acceptedCodes.length < count && safetyRounds < 150) {
-        safetyRounds++;
-        const remaining = count - acceptedCodes.length;
-        const roundTotal = Math.min(CHECK_CHUNK * CHECK_CONCURRENCY, Math.ceil(remaining * 1.04));
-        const subChunks: string[][] = [];
-
-        let generatedThisRound = 0;
-        while (generatedThisRound < roundTotal) {
-          const sliceSize = Math.min(CHECK_CHUNK, roundTotal - generatedThisRound);
-          const candidates: string[] = [];
-          while (candidates.length < sliceSize) {
-            const candidate = generateUniqueCandidateCode(prefix, academicYear, segLen);
-            if (!generatedSet.has(candidate)) {
-              generatedSet.add(candidate);
-              candidates.push(candidate);
-            }
-          }
-          subChunks.push(candidates);
-          generatedThisRound += sliceSize;
-        }
-
-        const snapResults = await Promise.all(
-          subChunks.map(async (candidates) => {
-            const refs = candidates.map((c) => adminDb!.collection('studentCodes').doc(c));
-            const snaps = await adminDb!.getAll(...refs);
-            return { candidates, snaps };
-          })
-        );
-
-        for (const { candidates, snaps } of snapResults) {
-          for (let i = 0; i < snaps.length && acceptedCodes.length < count; i++) {
-            if (!snaps[i].exists) {
-              acceptedCodes.push(candidates[i]);
-            }
-          }
+      // Generate unique candidates locally (32^8 > 1.09 trillion combinations)
+      const candidates: string[] = [];
+      while (candidates.length < count && attempts < maxAttempts) {
+        attempts++;
+        const candidate = generateUniqueCandidateCode(prefix, academicYear, segLen);
+        if (!generatedSet.has(candidate)) {
+          generatedSet.add(candidate);
+          candidates.push(candidate);
         }
       }
 
-      if (acceptedCodes.length < count) {
+      if (candidates.length < count) {
         return res.status(500).json({
-          error: 'تعذر إتمام توليد كامل العدد الفريد المطلوب. يرجى المحاولة مجدداً.',
+          error: 'تعذر توليد كامل العدد الفريد المطلوب من الأكواد. يرجى المحاولة مجدداً.',
         });
       }
 
-      // Write via parallel 450-op WriteBatches (deterministic for 10,000–50,000 docs)
-      const WRITE_CHUNK = 450;
-      const chunks: string[][] = [];
-      for (let i = 0; i < acceptedCodes.length; i += WRITE_CHUNK) {
-        chunks.push(acceptedCodes.slice(i, i + WRITE_CHUNK));
-      }
+      // Stream writes via Firestore BulkWriter with automatic adaptive concurrency
+      // and collision retry if ALREADY_EXISTS (gRPC code 6) occurs.
+      const bulkWriter = adminDb.bulkWriter();
+      let fatalWriteError: Error | null = null;
 
-      const WRITE_CONCURRENCY = 8;
-      for (let i = 0; i < chunks.length; i += WRITE_CONCURRENCY) {
-        const windowChunks = chunks.slice(i, i + WRITE_CONCURRENCY);
-        await Promise.all(
-          windowChunks.map(async (chunkCodes) => {
-            const batch = adminDb!.batch();
-            for (const codeStr of chunkCodes) {
-              const ref = adminDb!.collection('studentCodes').doc(codeStr);
-              batch.create(ref, {
-                id: codeStr,
-                code: codeStr,
-                status: 'unused',
-                academicYear,
-                batchId,
-                importSource: 'bulk_generator',
-                ...(groupId ? { groupId } : {}),
-                ...(defaultGovernorate ? { governorate: defaultGovernorate } : {}),
-                ...(defaultBranch ? { branch: defaultBranch } : {}),
-                ...(expiresAt ? { expiresAt } : {}),
-                ...(notes ? { notes } : {}),
-                createdBy: req.user.uid,
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              });
-            }
-            await batch.commit();
+      const buildCodePayload = (codeStr: string) => ({
+        id: codeStr,
+        code: codeStr,
+        status: 'unused',
+        academicYear,
+        batchId,
+        importSource: 'bulk_generator',
+        ...(groupId ? { groupId } : {}),
+        ...(defaultGovernorate ? { governorate: defaultGovernorate } : {}),
+        ...(defaultBranch ? { branch: defaultBranch } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(notes ? { notes } : {}),
+        createdBy: req.user.uid,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      const pendingWrites: Promise<void>[] = [];
+      const scheduleCreate = (codeStr: string, retryDepth = 0) => {
+        const ref = adminDb!.collection('studentCodes').doc(codeStr);
+        const p = bulkWriter
+          .create(ref, buildCodePayload(codeStr))
+          .then(() => {
+            acceptedCodes.push(codeStr);
           })
-        );
+          .catch((err: any) => {
+            // ALREADY_EXISTS (code 6): swap in a fresh entropy code cleanly
+            if (err?.code === 6 && retryDepth < 5) {
+              let replacement = '';
+              for (let r = 0; r < 10; r++) {
+                const next = generateUniqueCandidateCode(prefix, academicYear, segLen);
+                if (!generatedSet.has(next)) {
+                  generatedSet.add(next);
+                  replacement = next;
+                  break;
+                }
+              }
+              if (replacement) {
+                return scheduleCreate(replacement, retryDepth + 1);
+              }
+            }
+            if (!fatalWriteError) {
+              fatalWriteError = err instanceof Error ? err : new Error(String(err));
+            }
+          });
+        pendingWrites.push(p);
+      };
+
+      for (const candidate of candidates) {
+        scheduleCreate(candidate);
       }
 
-      // Store batch summary + audit log
-      await Promise.all([
-        adminDb.collection('studentCodeBatches').doc(batchId).set({
-          id: batchId,
-          batchId,
-          label:
-            batchLabel ||
-            `دفعة ${prefix}${academicYear ? '-' + academicYear : ''} (${acceptedCodes.length.toLocaleString('en-US')} كود)`,
-          count: acceptedCodes.length,
-          prefix,
-          academicYear,
-          ...(groupId ? { groupId, groupName } : {}),
-          ...(defaultGovernorate ? { governorate: defaultGovernorate } : {}),
-          ...(expiresAt ? { expiresAt } : {}),
-          importSource: 'bulk_generator',
-          notes: notes || '',
-          createdBy: req.user.uid,
-          createdByEmail: req.user.email || '',
-          createdAt: nowIso,
-        }),
-        adminDb.collection('auditLogs').add({
-          actorUid: req.user.uid,
-          actorRole: req.userRole || 'admin',
-          action: 'BULK_GENERATE_UNIQUE_CODES',
-          targetType: 'studentCodes',
-          targetId: batchId,
-          metadata: {
-            count: acceptedCodes.length,
-            prefix,
-            academicYear,
-            groupId: groupId || null,
-            expiresAt: expiresAt || null,
-            batchLabel: batchLabel || null,
+      await Promise.all(pendingWrites);
+      await bulkWriter.close();
+
+      if (fatalWriteError && acceptedCodes.length === 0) {
+        throw fatalWriteError;
+      }
+
+      const batchRef = adminDb.collection('studentCodeBatches').doc(batchId);
+      if (appendToBatch) {
+        await batchRef.set(
+          {
+            id: batchId,
+            batchId,
+            count: FieldValue.increment(acceptedCodes.length),
+            updatedAt: nowIso,
           },
-          createdAt: nowIso,
-        }),
-      ]);
+          { merge: true }
+        );
+      } else {
+        await Promise.all([
+          batchRef.set(
+            {
+              id: batchId,
+              batchId,
+              label:
+                batchLabel ||
+                `دفعة ${prefix}${academicYear ? '-' + academicYear : ''} (${Math.max(
+                  acceptedCodes.length,
+                  Math.floor(Number(body.totalExpectedCount || 0))
+                ).toLocaleString('en-US')} كود)`,
+              count: acceptedCodes.length,
+              prefix,
+              academicYear,
+              ...(groupId ? { groupId, groupName } : {}),
+              ...(defaultGovernorate ? { governorate: defaultGovernorate } : {}),
+              ...(expiresAt ? { expiresAt } : {}),
+              importSource: 'bulk_generator',
+              notes: notes || '',
+              createdBy: req.user.uid,
+              createdByEmail: req.user.email || '',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ),
+          adminDb.collection('auditLogs').add({
+            actorUid: req.user.uid,
+            actorRole: req.userRole || 'admin',
+            action: 'BULK_GENERATE_UNIQUE_CODES',
+            targetType: 'studentCodes',
+            targetId: batchId,
+            metadata: {
+              count: acceptedCodes.length,
+              prefix,
+              academicYear,
+              groupId: groupId || null,
+              expiresAt: expiresAt || null,
+              batchLabel: batchLabel || null,
+            },
+            createdAt: nowIso,
+          }),
+        ]);
+      }
+
+      // If caller passed totalExpectedCount across chunks, ensure label reflects final batch count
+      if (appendToBatch && batchLabel) {
+        await batchRef.set({ label: batchLabel }, { merge: true }).catch(() => {});
+      }
 
       return res.json({
         success: true,
@@ -391,6 +420,12 @@ studentsRouter.post(
       });
     } catch (err: any) {
       console.error('Error in bulk-generate student codes:', err);
+      const errMsg = String(err?.message || '');
+      if (errMsg.toLowerCase().includes('quota exceeded') || err?.code === 8) {
+        return res.status(429).json({
+          error: 'تم تجاوز حصة الكتابة اليومية المجانية في قاعدة البيانات. يرجى تقليل حجم الدفعة أو ترقية الخطة.',
+        });
+      }
       return res.status(500).json({
         error: err?.message || 'حدث خطأ أثناء توليد دفعة الأكواد على الخادم.',
       });

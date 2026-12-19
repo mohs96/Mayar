@@ -67,8 +67,11 @@ import { StudentCalendar } from './pages/student/StudentCalendar';
 import { StudentAiTutor } from './pages/student/StudentAiTutor';
 import { StudentTextbooks } from './pages/student/StudentTextbooks';
 import { StudentTextbookReader } from './pages/student/StudentTextbookReader';
+import { StudentEducationalFiles } from './pages/student/StudentEducationalFiles';
 import { StudentChartsStudio } from './pages/student/StudentChartsStudio';
+import { LiveTranslatePage } from './pages/shared/LiveTranslatePage';
 import { AdminContentStudio } from './pages/admin/AdminContentStudio';
+import { AdminEducationalFiles } from './pages/admin/AdminEducationalFiles';
 import { RoleGuard } from "./components/guards/RoleGuard";
 import { AdminAiMonitoring } from "./pages/admin/AdminAiMonitoring";
 import { StudentProfile } from "./pages/student/StudentProfile";
@@ -125,7 +128,9 @@ export default function App() {
             <Route path="flashcards" element={<StudentFlashcards />} />
             <Route path="textbooks" element={<StudentTextbooks />} />
             <Route path="textbooks/:id" element={<StudentTextbookReader />} />
+            <Route path="files" element={<StudentEducationalFiles />} />
             <Route path="charts-studio" element={<StudentChartsStudio />} />
+            <Route path="live-translate" element={<LiveTranslatePage />} />
             <Route path="search" element={<StudentSearch />} />
             <Route path="profile" element={<StudentProfile />} />
           </Route>
@@ -167,7 +172,9 @@ export default function App() {
             <Route path="grading" element={<TeacherGradingCenter />} />
             <Route path="teacher-dashboard" element={<TeacherDashboard />} />
             <Route path="content-studio" element={<AdminContentStudio />} />
+            <Route path="files" element={<AdminEducationalFiles />} />
             <Route path="charts-studio" element={<StudentChartsStudio />} />
+            <Route path="live-translate" element={<LiveTranslatePage />} />
             <Route path="analytics/students" element={<AdminStudentAnalytics />} />
             <Route path="analytics/academic" element={<AdminAcademicAnalytics />} />
             <Route path="questions/analytics" element={<AdminQuestionAnalytics />} />

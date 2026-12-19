@@ -1,16 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../../store/authStore';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
 import { Loader2, Search, BookOpen, FileText, ExternalLink, Zap, ShieldAlert } from 'lucide-react';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../firebase/config';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Lesson, Question, Flashcard } from '../../types';
 import { questionBankService } from '../../services/questionBankService';
 
 export function StudentSearch() {
   const { user } = useAuthStore();
-  const [searchQuery, setSearchQuery] = useState('');
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const urlQuery = searchParams.get('q') ?? '';
+  const [searchQuery, setSearchQuery] = useState(urlQuery);
+  const lastHandledNavRef = useRef({ key: location.key, q: urlQuery });
+
+  useEffect(() => {
+    const prev = lastHandledNavRef.current;
+    if (prev.key !== location.key || prev.q !== urlQuery) {
+      lastHandledNavRef.current = { key: location.key, q: urlQuery };
+      setSearchQuery((current) => (current === urlQuery ? current : urlQuery));
+    }
+  }, [location.key, urlQuery]);
+
   const [isSearching, setIsSearching] = useState(false);
   const [results, setResults] = useState<{
     lessons: Lesson[];

@@ -15,20 +15,20 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', isLoading, children, ...props }, ref) => {
     
-    const baseStyles = "inline-flex items-center justify-center rounded-lg font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none";
+    const baseStyles = "inline-flex items-center justify-center rounded-xl font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer";
     
     const variants = {
-      primary: "bg-primary-600 text-white hover:bg-primary-700",
-      secondary: "bg-secondary-500 text-white hover:bg-secondary-600",
-      danger: "bg-danger-500 text-white hover:bg-danger-600",
-      outline: "border-2 border-slate-200 bg-transparent hover:bg-slate-50 text-slate-900",
+      primary: "bg-primary-600 text-white hover:bg-primary-700 active:bg-primary-800 shadow-xs",
+      secondary: "bg-secondary-500 text-white hover:bg-sky-700 shadow-xs",
+      danger: "bg-danger-600 text-white hover:bg-danger-700 shadow-xs",
+      outline: "border border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400 text-slate-800",
       ghost: "bg-transparent hover:bg-slate-100 text-slate-700"
     };
 
     const sizes = {
-      sm: "h-9 px-3 text-sm",
-      md: "h-11 px-5 text-base",
-      lg: "h-14 px-8 text-lg"
+      sm: "h-9 px-3.5 text-sm",
+      md: "h-11 px-5 text-sm sm:text-base",
+      lg: "h-12 px-7 text-base"
     };
 
     return (
@@ -39,7 +39,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         {...props}
       >
         {isLoading ? (
-          <span className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          <span className="ml-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
         ) : null}
         {children}
       </button>

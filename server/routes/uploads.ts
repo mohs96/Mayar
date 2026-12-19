@@ -1,8 +1,9 @@
 import crypto from 'crypto';
-import express, { Response, Router } from 'express';
+import express, { RequestHandler, Response, Router } from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { adminDb } from '../lib/firebaseAdmin';
 import {
   AuthenticatedRequest,
   authenticateFirebaseUser,
@@ -190,7 +191,7 @@ export async function getCompletedUploadFile(
       fs.promises.stat(filePath),
     ]);
     const meta = JSON.parse(rawMeta) as Omit<CompletedUploadRecord, 'filePath'>;
-    if (!allowCrossUser && requesterUid && meta.ownerUid !== requesterUid) {
+    if (!allowCrossUser && (!requesterUid || meta.ownerUid !== requesterUid)) {
       return null;
     }
     return {
@@ -201,6 +202,304 @@ export async function getCompletedUploadFile(
   } catch {
     return null;
   }
+}
+
+export interface TextbookReferenceStatus {
+  linked: boolean;
+  published: boolean;
+}
+
+export interface UploadsRouterDeps {
+  authenticateUser?: RequestHandler;
+  requireRolesMiddleware?: (roles: string[]) => RequestHandler;
+  resolveUserRole?: (user: any) => Promise<string | null>;
+  inspectTextbookReference?: (
+    uploadId: string,
+    includeUnpublished: boolean
+  ) => Promise<TextbookReferenceStatus>;
+}
+
+const ADMIN_ROLES = new Set(['admin', 'super_admin']);
+const STAFF_ROLES = new Set(['super_admin', 'admin', 'supervisor', 'teacher', 'editor']);
+const UPLOADER_STAFF_ROLES = new Set(['super_admin', 'admin', 'editor', 'teacher']);
+
+export function extractUploadIdFromFileRef(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let pathname = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      pathname = new URL(trimmed).pathname;
+    } catch {
+      return null;
+    }
+  } else {
+    pathname = trimmed.split(/[?#]/)[0];
+  }
+
+  const match = pathname.match(
+    /^\/api\/uploads\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i
+  );
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function defaultResolveUserRole(user: any): Promise<string | null> {
+  const verifiedUid = String(user?.uid || '').trim();
+  if (!verifiedUid || !adminDb) return null;
+
+  const roleDoc = await adminDb.collection('userRoles').doc(verifiedUid).get();
+  if (roleDoc.exists) {
+    const role = String(roleDoc.data()?.role || '').trim();
+    return role || null;
+  }
+
+  const emailLower = String(user?.email || '').toLowerCase();
+  if (emailLower === 'mohsenhasan96@gmail.com' && user?.email_verified === true) {
+    return 'super_admin';
+  }
+
+  return 'student';
+}
+
+export interface BookDocumentPointer {
+  collection: 'textbooks' | 'curriculumBookEditions';
+  docId: string;
+}
+
+const MAX_POINTER_CACHE_ENTRIES = 2000;
+const defaultBookPointerCache = new Map<string, BookDocumentPointer>();
+
+function setBoundedPointer(
+  cache: Map<string, BookDocumentPointer>,
+  uploadId: string,
+  pointer: BookDocumentPointer
+): void {
+  if (cache.has(uploadId)) {
+    cache.delete(uploadId);
+  } else if (cache.size >= MAX_POINTER_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
+  cache.set(uploadId, pointer);
+}
+
+export function matchBookDocumentReference(
+  collectionName: 'textbooks' | 'curriculumBookEditions',
+  data: any,
+  normalizedUploadId: string
+): boolean {
+  if (!data || typeof data !== 'object') return false;
+
+  if (collectionName === 'curriculumBookEditions') {
+    return (
+      extractUploadIdFromFileRef(data.pdfFileUrl) === normalizedUploadId ||
+      extractUploadIdFromFileRef(data.pdfUrl) === normalizedUploadId ||
+      extractUploadIdFromFileRef(data.fileUrl) === normalizedUploadId
+    );
+  }
+
+  if (extractUploadIdFromFileRef(data.pdfUrl) === normalizedUploadId) return true;
+  if (extractUploadIdFromFileRef(data.fileUrl) === normalizedUploadId) return true;
+
+  if (Array.isArray(data.chapterSources)) {
+    for (const src of data.chapterSources) {
+      if (extractUploadIdFromFileRef(src?.pdfUrl) === normalizedIdSafe(normalizedUploadId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizedIdSafe(id: string): string {
+  return String(id || '').trim().toLowerCase();
+}
+
+export async function inspectTextbookReferenceWithDb(
+  db: FirebaseFirestore.Firestore | null,
+  uploadId: string,
+  _includeUnpublished: boolean,
+  pointerCache: Map<string, BookDocumentPointer> = defaultBookPointerCache
+): Promise<TextbookReferenceStatus> {
+  if (!db) {
+    throw new Error('DATABASE_UNAVAILABLE');
+  }
+
+  const normalizedId = normalizedIdSafe(uploadId);
+  const canonicalPath = `/api/uploads/files/${normalizedId}`;
+
+  let linked = false;
+
+  const verifyBookDoc = async (
+    collectionName: 'textbooks' | 'curriculumBookEditions',
+    docSnap: { id: string; exists?: boolean; data: () => any }
+  ): Promise<TextbookReferenceStatus> => {
+    const exists = docSnap.exists === undefined ? true : Boolean(docSnap.exists);
+    if (!exists) return { linked: false, published: false };
+    const data = docSnap.data();
+    if (!matchBookDocumentReference(collectionName, data, normalizedId)) {
+      return { linked: false, published: false };
+    }
+    const isPublished = data?.status === 'published';
+    if (isPublished) {
+      setBoundedPointer(pointerCache, normalizedId, {
+        collection: collectionName,
+        docId: docSnap.id,
+      });
+    }
+    return {
+      linked: true,
+      published: isPublished,
+    };
+  };
+
+  // Tier 0: Pointer-only memory hint -> ALWAYS performs live 1-doc read & live status verification
+  const cachedPointer = pointerCache.get(normalizedId);
+  if (cachedPointer) {
+    const liveSnap = await db
+      .collection(cachedPointer.collection)
+      .doc(cachedPointer.docId)
+      .get();
+    const verified = await verifyBookDoc(cachedPointer.collection, liveSnap);
+    if (verified.published) {
+      return verified;
+    }
+    // Cached target is no longer published or link was removed; evict stale pointer and continue
+    pointerCache.delete(normalizedId);
+    if (verified.linked) {
+      linked = true;
+    }
+  }
+
+  const absorbSnapshot = async (
+    collectionName: 'textbooks' | 'curriculumBookEditions',
+    snap: { docs: Array<{ id: string; data: () => any }> }
+  ): Promise<boolean> => {
+    for (const docSnap of snap.docs) {
+      const check = await verifyBookDoc(collectionName, docSnap);
+      if (check.linked) {
+        linked = true;
+        if (check.published) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const runPaginatedTargetedQuery = async (
+    collectionName: 'textbooks' | 'curriculumBookEditions',
+    baseQuery: FirebaseFirestore.Query,
+    pageSize = 10,
+    maxPages = 20
+  ): Promise<boolean> => {
+    let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      let pagedQuery = baseQuery.limit(pageSize);
+      if (cursor) {
+        pagedQuery = pagedQuery.startAfter(cursor);
+      }
+      const snap = await pagedQuery.get();
+      if (await absorbSnapshot(collectionName, snap)) {
+        return true;
+      }
+      if (snap.docs.length < pageSize) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return false;
+  };
+
+  // Tier 1: Dedicated uploadFileRefs/{uploadId} pointer -> verified live against target book doc
+  const refSnap = await db.collection('uploadFileRefs').doc(normalizedId).get();
+  if (refSnap.exists) {
+    const refData = refSnap.data() || {};
+    const targetCollection =
+      refData.targetCollection === 'curriculumBookEditions'
+        ? 'curriculumBookEditions'
+        : refData.targetCollection === 'textbooks'
+        ? 'textbooks'
+        : null;
+    const targetDocId = typeof refData.targetDocId === 'string' ? refData.targetDocId.trim() : '';
+
+    if (targetCollection && targetDocId) {
+      const targetSnap = await db.collection(targetCollection).doc(targetDocId).get();
+      const verified = await verifyBookDoc(targetCollection, targetSnap);
+      if (verified.published) {
+        return verified;
+      }
+      // If linked as draft (or link removed), do NOT return early; another published book may reference uploadId
+      if (verified.linked) {
+        linked = true;
+      }
+    }
+  }
+
+  // Tier 2: Targeted indexed equality / array-contains queries with cursor pagination (never truncated at 10 docs)
+  const textbooksCol = db.collection('textbooks');
+  const targetedTextbookQueries: Array<FirebaseFirestore.Query> = [
+    textbooksCol
+      .where('pdfUrl', '==', canonicalPath)
+      .select('status', 'pdfUrl', 'fileUrl', 'chapterSources'),
+    textbooksCol
+      .where('fileUrl', '==', canonicalPath)
+      .select('status', 'pdfUrl', 'fileUrl', 'chapterSources'),
+    textbooksCol
+      .where('chapterSourceUploadIds', 'array-contains', normalizedId)
+      .select('status', 'pdfUrl', 'fileUrl', 'chapterSources'),
+  ];
+
+  for (const baseQuery of targetedTextbookQueries) {
+    if (await runPaginatedTargetedQuery('textbooks', baseQuery, 10, 20)) {
+      return { linked: true, published: true };
+    }
+  }
+
+  const editionsCol = db.collection('curriculumBookEditions');
+  const targetedEditionQueries: Array<FirebaseFirestore.Query> = [
+    editionsCol
+      .where('pdfFileUrl', '==', canonicalPath)
+      .select('status', 'pdfFileUrl', 'pdfUrl', 'fileUrl'),
+    editionsCol
+      .where('pdfUrl', '==', canonicalPath)
+      .select('status', 'pdfFileUrl', 'pdfUrl', 'fileUrl'),
+    editionsCol
+      .where('fileUrl', '==', canonicalPath)
+      .select('status', 'pdfFileUrl', 'pdfUrl', 'fileUrl'),
+  ];
+
+  for (const baseQuery of targetedEditionQueries) {
+    if (await runPaginatedTargetedQuery('curriculumBookEditions', baseQuery, 10, 20)) {
+      return { linked: true, published: true };
+    }
+  }
+
+  // Tier 3: Bounded legacy compatibility for multi_chapter_pdf books without uploadFileRefs/chapterSourceUploadIds
+  // Always checked if no published match was found yet (even if linked as draft in Tier 1/2)
+  if (
+    await runPaginatedTargetedQuery(
+      'textbooks',
+      textbooksCol
+        .where('sourceMode', '==', 'multi_chapter_pdf')
+        .select('status', 'chapterSources'),
+      25,
+      20
+    )
+  ) {
+    return { linked: true, published: true };
+  }
+
+  return { linked, published: false };
+}
+
+async function defaultInspectTextbookReference(
+  uploadId: string,
+  includeUnpublished: boolean
+): Promise<TextbookReferenceStatus> {
+  return inspectTextbookReferenceWithDb(adminDb, uploadId, includeUnpublished);
 }
 
 export async function cleanupCompletedUploadIfTransient(uploadId: string): Promise<void> {
@@ -269,18 +568,24 @@ const cleanupTimer = setInterval(() => {
 }, 30 * 60 * 1000);
 cleanupTimer.unref?.();
 
-export const uploadsRouter = Router();
+export function createUploadsRouter(deps: UploadsRouterDeps = {}): Router {
+  const router = Router();
+  const authenticateUser = deps.authenticateUser || authenticateFirebaseUser;
+  const withRoles = deps.requireRolesMiddleware || requireRoles;
+  const resolveUserRole = deps.resolveUserRole || defaultResolveUserRole;
+  const inspectTextbookReference =
+    deps.inspectTextbookReference || defaultInspectTextbookReference;
 
-uploadsRouter.use(authenticateFirebaseUser);
+  router.use(authenticateUser);
 
-/**
- * POST /api/uploads/init
- * Initializes a streaming chunked upload session supporting PDFs up to 1 GB.
- */
-uploadsRouter.post(
-  '/init',
-  express.json({ limit: '64kb' }),
-  requireRoles(uploaderRoles),
+  /**
+   * POST /api/uploads/init
+   * Initializes a streaming chunked upload session supporting PDFs up to 1 GB.
+   */
+  router.post(
+    '/init',
+    express.json({ limit: '64kb' }),
+    withRoles(uploaderRoles),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const body = req.body || {};
@@ -345,10 +650,10 @@ uploadsRouter.post(
  * PUT /api/uploads/:uploadId/chunk
  * Receives raw binary octet-stream chunks sequentially and streams them directly to disk.
  */
-uploadsRouter.put(
-  '/:uploadId/chunk',
-  chunkUploadLimiter,
-  requireRoles(uploaderRoles),
+  router.put(
+    '/:uploadId/chunk',
+    chunkUploadLimiter,
+    withRoles(uploaderRoles),
   express.raw({ type: 'application/octet-stream', limit: '16mb' }),
   async (req: AuthenticatedRequest, res: Response) => {
     let validId: string;
@@ -466,10 +771,10 @@ uploadsRouter.put(
  * POST /api/uploads/:uploadId/complete
  * Verifies assembled byte length, computes streaming SHA-256, and finalizes the uploaded PDF on disk.
  */
-uploadsRouter.post(
-  '/:uploadId/complete',
-  express.json({ limit: '32kb' }),
-  requireRoles(uploaderRoles),
+  router.post(
+    '/:uploadId/complete',
+    express.json({ limit: '32kb' }),
+    withRoles(uploaderRoles),
   async (req: AuthenticatedRequest, res: Response) => {
     let validId: string;
     try {
@@ -545,9 +850,9 @@ uploadsRouter.post(
  * DELETE /api/uploads/:uploadId
  * Cancels an in-progress upload or removes a staged file cleanly.
  */
-uploadsRouter.delete(
-  '/:uploadId',
-  requireRoles(uploaderRoles),
+  router.delete(
+    '/:uploadId',
+    withRoles(uploaderRoles),
   async (req: AuthenticatedRequest, res: Response) => {
     let validId: string;
     try {
@@ -580,67 +885,143 @@ uploadsRouter.delete(
   }
 );
 
-/**
- * GET /api/uploads/files/:uploadId
- * Streams stored large PDFs with HTTP Byte-Range (206 Partial Content) support for PDF.js.
- */
-uploadsRouter.get('/files/:uploadId', async (req: AuthenticatedRequest, res: Response) => {
-  const record = await getCompletedUploadFile(req.params.uploadId, undefined, true);
-  if (!record) {
-    return res.status(404).json({ error: 'الملف المطلوب غير متوفر.' });
-  }
-
-  const totalSize = record.sizeBytes;
-  const safeAsciiName = record.fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Disposition', `inline; filename="${safeAsciiName}"`);
-  res.setHeader('Cache-Control', 'private, max-age=3600');
-
-  const rangeHeader = req.headers.range;
-  if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
-    const [rawStart, rawEnd] = rangeHeader.replace('bytes=', '').split('-');
-    let start = rawStart ? Number.parseInt(rawStart, 10) : 0;
-    let end = rawEnd ? Number.parseInt(rawEnd, 10) : totalSize - 1;
-
-    if (rawStart === '' && rawEnd) {
-      // Suffix byte range: bytes=-500
-      const suffixLen = Number.parseInt(rawEnd, 10);
-      start = Math.max(0, totalSize - suffixLen);
-      end = totalSize - 1;
+  /**
+   * GET /api/uploads/files/:uploadId
+   * Streams authorized PDFs with HTTP Byte-Range (206 Partial Content) support for PDF.js.
+   * Default-deny authorization: checks authoritative Firestore role, ownership, and publication status.
+   */
+  router.get('/files/:uploadId', async (req: AuthenticatedRequest, res: Response) => {
+    const requesterUid = String(req.user?.uid || '').trim();
+    if (!requesterUid) {
+      return res.status(401).json({ error: 'Unauthenticated' });
     }
 
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start < 0 ||
-      end < start ||
-      start >= totalSize
-    ) {
-      res.setHeader('Content-Range', `bytes */${totalSize}`);
-      return res.status(416).end();
+    let validId: string;
+    try {
+      validId = assertValidUploadId(req.params.uploadId);
+    } catch {
+      return res.status(404).json({ error: 'الملف المطلوب غير متوفر.' });
     }
 
-    end = Math.min(end, totalSize - 1);
-    const chunkSize = end - start + 1;
+    const safeResolveRole = async (): Promise<string | null> => {
+      try {
+        return await resolveUserRole(req.user);
+      } catch {
+        return null;
+      }
+    };
 
-    res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-    res.setHeader('Content-Length', String(chunkSize));
+    const record = await getCompletedUploadFile(validId, undefined, true);
+    if (!record) {
+      // If an incomplete draft upload session exists, deny non-admin / non-owner callers with 403
+      const sessionMeta = await loadSessionMeta(validId);
+      if (sessionMeta) {
+        const role = await safeResolveRole();
+        const isAdmin = role !== null && ADMIN_ROLES.has(role);
+        const isOwner =
+          role !== null &&
+          UPLOADER_STAFF_ROLES.has(role) &&
+          sessionMeta.ownerUid === requesterUid;
+        if (!isAdmin && !isOwner) {
+          return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف.' });
+        }
+      }
+      return res.status(404).json({ error: 'الملف المطلوب غير متوفر.' });
+    }
 
-    const stream = fs.createReadStream(record.filePath, { start, end });
+    const role = await safeResolveRole();
+    if (!role) {
+      return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف.' });
+    }
+
+    const isAdmin = ADMIN_ROLES.has(role);
+    const isStaff = STAFF_ROLES.has(role);
+    const isOwner = UPLOADER_STAFF_ROLES.has(role) && record.ownerUid === requesterUid;
+
+    let textbookRef: TextbookReferenceStatus = { linked: false, published: false };
+    if (record.purpose === 'textbook_file') {
+      try {
+        textbookRef = await inspectTextbookReference(validId, isStaff && !isAdmin);
+      } catch {
+        // Default-deny for non-admin if publication status cannot be verified
+        if (!isAdmin && !isOwner) {
+          return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف.' });
+        }
+        textbookRef = { linked: false, published: false };
+      }
+    }
+
+    const isPublishedTextbook = record.purpose === 'textbook_file' && textbookRef.published;
+    const isAuthorized =
+      isAdmin ||
+      isOwner ||
+      (isStaff && record.purpose === 'textbook_file' && textbookRef.linked) ||
+      isPublishedTextbook;
+
+    if (!isAuthorized) {
+      return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف.' });
+    }
+
+    const totalSize = record.sizeBytes;
+    const safeAsciiName = record.fileName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${safeAsciiName}"`);
+    res.setHeader(
+      'Cache-Control',
+      isPublishedTextbook ? 'private, max-age=3600' : 'private, no-store'
+    );
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const [rawStart, rawEnd] = rangeHeader.replace('bytes=', '').split('-');
+      let start = rawStart ? Number.parseInt(rawStart, 10) : 0;
+      let end = rawEnd ? Number.parseInt(rawEnd, 10) : totalSize - 1;
+
+      if (rawStart === '' && rawEnd) {
+        // Suffix byte range: bytes=-500
+        const suffixLen = Number.parseInt(rawEnd, 10);
+        start = Math.max(0, totalSize - suffixLen);
+        end = totalSize - 1;
+      }
+
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end < start ||
+        start >= totalSize
+      ) {
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+
+      end = Math.min(end, totalSize - 1);
+      const chunkSize = end - start + 1;
+
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunkSize));
+
+      const stream = fs.createReadStream(record.filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      return stream.pipe(res);
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(totalSize));
+    const stream = fs.createReadStream(record.filePath);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
     return stream.pipe(res);
-  }
-
-  res.status(200);
-  res.setHeader('Content-Length', String(totalSize));
-  const stream = fs.createReadStream(record.filePath);
-  stream.on('error', () => {
-    if (!res.headersSent) res.status(500).end();
   });
-  return stream.pipe(res);
-});
+
+  return router;
+}
+
+export const uploadsRouter = createUploadsRouter();

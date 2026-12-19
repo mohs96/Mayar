@@ -276,7 +276,10 @@ export const studentService = {
     if (params?.status) sp.set('status', params.status);
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
+    const timer = setTimeout(
+      () => controller.abort(new DOMException('Export request timed out', 'AbortError')),
+      120_000
+    );
     try {
       const res = await fetch(`/api/students/codes/export?${sp.toString()}`, {
         headers: await getAuthHeaders(),
@@ -287,6 +290,11 @@ export const studentService = {
         throw new Error(data?.error || 'تعذر تصدير الأكواد.');
       }
       return Array.isArray(data?.rows) ? data.rows : [];
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        throw new Error('انتهت مهلة تصدير الأكواد من الخادم. يرجى تحديد دفعة أصغر أو المحاولة مجدداً.');
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -303,23 +311,71 @@ export const studentService = {
     expiresAt?: string;
     notes?: string;
   }): Promise<BulkGenerateCodesResponse> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 180_000);
-    try {
-      const res = await fetch('/api/students/codes/bulk-generate', {
-        method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify(params),
-        signal: controller.signal,
-      });
-      const data = await parseJsonResponse(res).catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'تعذر توليد دفعة الأكواد على الخادم.');
+    const CHUNK_SIZE = 2000;
+    const totalRequested = Math.max(1, Math.floor(Number(params.count || 0)));
+
+    const sendChunk = async (
+      chunkCount: number,
+      batchId?: string,
+      appendToBatch = false
+    ): Promise<BulkGenerateCodesResponse> => {
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new DOMException('Bulk generation chunk timed out', 'AbortError')),
+        120_000
+      );
+      try {
+        const res = await fetch('/api/students/codes/bulk-generate', {
+          method: 'POST',
+          headers: await getAuthHeaders(),
+          body: JSON.stringify({
+            ...params,
+            count: chunkCount,
+            totalExpectedCount: totalRequested,
+            ...(batchId ? { batchId, appendToBatch } : {}),
+          }),
+          signal: controller.signal,
+        });
+        const data = await parseJsonResponse(res).catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'تعذر توليد دفعة الأكواد على الخادم.');
+        }
+        return data as BulkGenerateCodesResponse;
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          throw new Error(
+            'انتهت مهلة الاتصال بالخادم أثناء توليد دفعة الأكواد. يرجى تقليل العدد أو المحاولة مجدداً.'
+          );
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      return data as BulkGenerateCodesResponse;
-    } finally {
-      clearTimeout(timer);
+    };
+
+    if (totalRequested <= CHUNK_SIZE) {
+      return sendChunk(totalRequested);
     }
+
+    const firstSize = Math.min(CHUNK_SIZE, totalRequested);
+    const firstRes = await sendChunk(firstSize);
+    const allCodes = [...(firstRes.codes || [])];
+    let remaining = totalRequested - firstSize;
+
+    while (remaining > 0) {
+      const nextSize = Math.min(CHUNK_SIZE, remaining);
+      const chunkRes = await sendChunk(nextSize, firstRes.batchId, true);
+      if (Array.isArray(chunkRes.codes)) {
+        allCodes.push(...chunkRes.codes);
+      }
+      remaining -= nextSize;
+    }
+
+    return {
+      ...firstRes,
+      count: allCodes.length,
+      codes: allCodes,
+    };
   },
 
   async updateCodeStatus(code: string, status: 'unused' | 'revoked'): Promise<void> {

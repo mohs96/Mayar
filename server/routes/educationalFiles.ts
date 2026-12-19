@@ -1,0 +1,1919 @@
+import crypto from 'node:crypto';
+import express, { Response, Router } from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  ALLOWED_EXTENSIONS_LIST,
+  buildR2ObjectKey,
+  CONTROL_CHARS_RE,
+  EDUCATIONAL_FILE_RULES,
+  EducationalFileCategory,
+  isCanonicalMimeForRecord,
+  isValidR2ObjectKey,
+  SAFE_UUID_RE,
+  validateDeclaredFile,
+  verifyCompletedFileIntegrity,
+  verifyMagicHeader,
+} from '../lib/fileValidator';
+import {
+  createPresignedR2DownloadUrl,
+  deleteObjectFromR2,
+  getR2BucketName,
+  getR2ConfigurationStatus,
+  uploadFileStreamToR2,
+} from '../lib/r2Storage';
+import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import {
+  authenticatePlatformUser,
+  PlatformAuthenticatedRequest,
+  requirePlatformRoles,
+} from '../middleware/platformAuth';
+import { createRateLimiter, extractClientIp } from '../middleware/security';
+
+const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks
+const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB hard cap per request
+const VALID_SOURCE_TYPES = new Set([
+  'textbook',
+  'teacher_notes',
+  'ministerial',
+  'worksheet',
+  'solution',
+  'reference',
+  'other',
+]);
+const VALID_VISIBILITIES = new Set(['private', 'published', 'archived']);
+
+const STAGING_ROOT_DIR = path.resolve(os.tmpdir(), 'mear-r2-staging');
+fs.mkdirSync(STAGING_ROOT_DIR, { recursive: true });
+
+interface R2UploadSessionMeta {
+  uploadId: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerName: string | null;
+  ownerRole: 'teacher' | 'admin';
+  supabaseUserId: string | null;
+
+  originalFileName: string;
+  sanitizedFileName: string;
+  fileExtension: string;
+  fileCategory: EducationalFileCategory;
+  canonicalMime: string;
+  declaredBytes: number;
+  receivedBytes: number;
+  chunkCount: number;
+
+  // Classification & metadata
+  title: string;
+  description: string | null;
+  subjectId: string | null;
+  subjectName: string;
+  chapterId: string | null;
+  chapterName: string | null;
+  unitId: string | null;
+  lessonId: string | null;
+  lectureName: string | null;
+  topic: string;
+  sourceType: string;
+  sourceName: string;
+  pageNumber: number | null;
+  pageRange: string | null;
+  visibility: 'private' | 'published' | 'archived';
+
+  // Optional replace target
+  replaceFileId: string | null;
+  replaceExpectedVersion?: number | null;
+
+  createdAt: number;
+  updatedAt: number;
+}
+
+const activeSessions = new Map<string, R2UploadSessionMeta>();
+const sessionLocks = new Map<string, Promise<void>>();
+
+const r2ChunkLimiter = createRateLimiter({
+  name: 'r2_educational_chunks',
+  windowMs: 60_000,
+  maxRequests: 2000,
+  message: 'تم إرسال عدد كبير جداً من أجزاء الرفع دفعة واحدة، يرجى التمهل لحظة.',
+  keyGenerator: (req) =>
+    `r2chunk:${extractClientIp(req)}:${(req as PlatformAuthenticatedRequest).platformUser?.uid || 'anon'}`,
+});
+
+function resolveConfinedPath(baseDir: string, childName: string): string {
+  const resolved = path.resolve(baseDir, childName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new Error('INVALID_STAGING_PATH');
+  }
+  return resolved;
+}
+
+function assertValidUuid(rawId: unknown): string {
+  const clean = String(rawId || '').trim();
+  if (!SAFE_UUID_RE.test(clean)) {
+    throw new Error('INVALID_UUID');
+  }
+  return clean;
+}
+
+function getSessionPaths(uploadId: string) {
+  const validId = assertValidUuid(uploadId);
+  const dir = resolveConfinedPath(STAGING_ROOT_DIR, validId);
+  return {
+    dir,
+    partPath: resolveConfinedPath(dir, 'payload.part'),
+    metaPath: resolveConfinedPath(dir, 'meta.json'),
+  };
+}
+
+async function loadSessionMeta(uploadId: string): Promise<R2UploadSessionMeta | null> {
+  const cached = activeSessions.get(uploadId);
+  if (cached) return cached;
+  try {
+    const { metaPath } = getSessionPaths(uploadId);
+    const raw = await fs.promises.readFile(metaPath, 'utf8');
+    const parsed = JSON.parse(raw) as R2UploadSessionMeta;
+    activeSessions.set(uploadId, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function persistSessionMeta(meta: R2UploadSessionMeta): Promise<void> {
+  const { metaPath } = getSessionPaths(meta.uploadId);
+  activeSessions.set(meta.uploadId, meta);
+  await fs.promises.writeFile(metaPath, JSON.stringify(meta), 'utf8');
+}
+
+async function withSessionLock<T>(uploadId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sessionLocks.get(uploadId) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  sessionLocks.set(uploadId, next);
+  try {
+    await prev;
+    return await fn();
+  } finally {
+    release();
+    if (sessionLocks.get(uploadId) === next) {
+      sessionLocks.delete(uploadId);
+    }
+  }
+}
+
+function cleanText(val: unknown, maxLen = 200): string {
+  return String(val ?? '')
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+    .trim();
+}
+
+function cleanNullableText(val: unknown, maxLen = 200): string | null {
+  const s = cleanText(val, maxLen);
+  return s ? s : null;
+}
+
+function parsePageNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 1 || num > 10000) {
+    return null;
+  }
+  return num;
+}
+
+function parseOptionalExpectedVersion(
+  raw: unknown
+): { ok: boolean; value?: number | null; error?: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: null };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1) {
+    return { ok: false, error: 'رقم الإصدار المتوقع (expectedVersion) غير صالح.' };
+  }
+  return { ok: true, value: num };
+}
+
+function resolveVerifiedActorRole(
+  user: PlatformAuthenticatedRequest['platformUser']
+): 'teacher' | 'admin' | null {
+  if (!user) return null;
+  if (user.role === 'admin' || user.role === 'teacher') {
+    return user.role;
+  }
+  return null;
+}
+
+async function pruneStaleR2Sessions(): Promise<void> {
+  const now = Date.now();
+  const TTL_MS = 6 * 60 * 60 * 1000;
+  try {
+    const entries = await fs.promises.readdir(STAGING_ROOT_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !SAFE_UUID_RE.test(entry.name)) continue;
+      const { dir, metaPath } = getSessionPaths(entry.name);
+      const stat = await fs.promises.stat(metaPath).catch(() => null);
+      if (!stat || now - stat.mtimeMs > TTL_MS) {
+        activeSessions.delete(entry.name);
+        await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+const r2CleanupTimer = setInterval(() => {
+  void pruneStaleR2Sessions();
+}, 30 * 60 * 1000);
+r2CleanupTimer.unref?.();
+
+function canMutateFile(user: PlatformAuthenticatedRequest['platformUser'], fileRow: any): boolean {
+  if (!user || !fileRow) return false;
+  if (user.role === 'admin') return true;
+  if (user.role === 'teacher') {
+    return fileRow.uploaded_by_uid === user.uid;
+  }
+  return false;
+}
+
+const PUBLIC_FILE_COLUMN_LIST = [
+  'id',
+  'title',
+  'description',
+  'subject_id',
+  'subject_name',
+  'chapter_id',
+  'chapter_name',
+  'unit_id',
+  'lesson_id',
+  'lecture_name',
+  'topic',
+  'source_type',
+  'source_name',
+  'original_filename',
+  'sanitized_filename',
+  'page_number',
+  'page_range',
+  'file_category',
+  'file_extension',
+  'mime_type',
+  'size_bytes',
+  'checksum_sha256',
+  'integrity_verified',
+  'storage_provider',
+  'is_private',
+  'visibility',
+  'version',
+  'replaced_at',
+  'uploaded_by_uid',
+  'uploader_name',
+  'uploader_role',
+  'created_at',
+  'updated_at',
+] as const;
+
+const PUBLIC_FILE_COLUMNS = PUBLIC_FILE_COLUMN_LIST.join(', ');
+
+const INTERNAL_MUTATION_FETCH_COLUMNS =
+  'id, title, subject_name, source_name, original_filename, visibility, uploaded_by_uid, r2_object_key, version';
+
+const INTERNAL_SIGNED_URL_FETCH_COLUMNS =
+  'id, original_filename, sanitized_filename, file_category, file_extension, mime_type, storage_provider, r2_bucket, r2_object_key, is_private, integrity_verified, visibility, version, uploaded_by_uid';
+
+export function isEducationalFilesEnabled(): boolean {
+  return String(process.env.EDUCATIONAL_FILES_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+export function isStudentPreviewsEnabled(): boolean {
+  return (
+    String(process.env.EDUCATIONAL_FILES_STUDENT_PREVIEWS_ENABLED || '').trim().toLowerCase() ===
+    'true'
+  );
+}
+
+/**
+ * Runtime allowlist sanitizer ensuring internal R2 coordinates and internal user IDs
+ * (`r2_bucket`, `r2_object_key`, `r2_etag`, `uploaded_by_supabase_id`, `updated_by_uid`,
+ * `preview_object_prefix`, `previous_object_key`) can never leak into any HTTP JSON response.
+ */
+export function sanitizePublicFileRow(
+  row: Record<string, any>,
+  permissions: { canEdit: boolean; canDelete: boolean }
+): Record<string, any> {
+  const safe: Record<string, any> = {};
+  for (const col of PUBLIC_FILE_COLUMN_LIST) {
+    if (Object.prototype.hasOwnProperty.call(row, col)) {
+      safe[col] = row[col];
+    }
+  }
+  safe.canEdit = permissions.canEdit;
+  safe.canDelete = permissions.canDelete;
+  return safe;
+}
+
+export function validateStoredFileForSignedUrl(
+  fileRow: Record<string, any> | null | undefined,
+  expectedBucket: string
+): { ok: boolean; reason?: string } {
+  if (!fileRow) {
+    return { ok: false, reason: 'missing_row' };
+  }
+  if (fileRow.storage_provider !== 'cloudflare_r2') {
+    return { ok: false, reason: 'invalid_storage_provider' };
+  }
+  if (fileRow.is_private !== true) {
+    return { ok: false, reason: 'object_not_private' };
+  }
+  if (!expectedBucket || fileRow.r2_bucket !== expectedBucket) {
+    return { ok: false, reason: 'bucket_mismatch' };
+  }
+  if (!isValidR2ObjectKey(fileRow.r2_object_key)) {
+    return { ok: false, reason: 'invalid_object_key' };
+  }
+  if (
+    !isCanonicalMimeForRecord({
+      fileCategory: fileRow.file_category,
+      fileExtension: fileRow.file_extension,
+      mimeType: fileRow.mime_type,
+    })
+  ) {
+    return { ok: false, reason: 'invalid_mime_type' };
+  }
+  if (fileRow.integrity_verified !== true) {
+    return { ok: false, reason: 'integrity_not_verified' };
+  }
+  const versionNum = Number(fileRow.version);
+  if (!Number.isInteger(versionNum) || versionNum < 1) {
+    return { ok: false, reason: 'invalid_version' };
+  }
+  return { ok: true };
+}
+
+export interface EducationalFilesRouterDeps {
+  authenticateMiddleware?: express.RequestHandler;
+  getSupabaseAdmin?: typeof getSupabaseAdminClient;
+  getR2Status?: typeof getR2ConfigurationStatus;
+  getR2Bucket?: typeof getR2BucketName;
+  uploadToR2?: typeof uploadFileStreamToR2;
+  deleteFromR2?: typeof deleteObjectFromR2;
+  createSignedUrl?: typeof createPresignedR2DownloadUrl;
+  isFeatureEnabled?: () => boolean;
+  isPreviewsEnabled?: () => boolean;
+}
+
+const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205']);
+const MISSING_COLUMN_CODES = new Set(['42703', 'PGRST204']);
+let lastMissingTableWarnAt = 0;
+
+const RESERVED_AUDIT_METADATA_KEYS = new Set([
+  'actor_uid',
+  'actor_role',
+  'actorUid',
+  'actorRole',
+  'action',
+  'file_id',
+  'fileId',
+  'file_version',
+  'fileVersion',
+  'version',
+  'previousVersion',
+  'previous_object_key',
+  'previousObjectKey',
+  'new_object_key',
+  'newObjectKey',
+  'r2_object_key',
+  'r2ObjectKey',
+  'r2_bucket',
+  'r2Bucket',
+  'r2_etag',
+  'r2Etag',
+  'sha256',
+  'sizeBytes',
+  'originalFileName',
+  'title',
+  'updatedFields',
+]);
+const MAX_AUDIT_METADATA_BYTES = 16384;
+
+export function buildSafeAuditMetadata(
+  raw?: Record<string, unknown>
+): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (RESERVED_AUDIT_METADATA_KEYS.has(key)) continue;
+    if (value === undefined) continue;
+    safe[key] = typeof value === 'string' ? cleanText(value, 200) : value;
+  }
+  const serializedBytes = Buffer.byteLength(JSON.stringify(safe), 'utf8');
+  if (serializedBytes > MAX_AUDIT_METADATA_BYTES) {
+    throw new Error('AUDIT_METADATA_TOO_LARGE');
+  }
+  return safe;
+}
+
+function sanitizeErrorSummary(err: any): {
+  code: string | null;
+  message: string;
+  details: string | null;
+  hint: string | null;
+} {
+  const scrub = (val: unknown, max = 240): string =>
+    String(val ?? '')
+      .replace(CONTROL_CHARS_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/(bearer\s+|sb_secret_|eyJ)[A-Za-z0-9._-]+/gi, '[REDACTED]')
+      .trim()
+      .slice(0, max);
+
+  return {
+    code: err?.code ? scrub(err.code, 40) : null,
+    message: scrub(err?.message || 'Unknown error', 240),
+    details: err?.details ? scrub(err.details, 180) : null,
+    hint: err?.hint ? scrub(err.hint, 180) : null,
+  };
+}
+
+function isMissingEducationalFilesTableError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  if (MISSING_COLUMN_CODES.has(code)) return false;
+  if (MISSING_TABLE_CODES.has(code)) return true;
+  const msg = `${String(err?.message || '')} ${String(err?.details || '')}`.toLowerCase();
+  return (
+    msg.includes('educational_files') &&
+    ((msg.includes('relation ') && msg.includes('does not exist')) ||
+      msg.includes('could not find the table') ||
+      (msg.includes('table ') && msg.includes('schema cache')))
+  );
+}
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  return MISSING_COLUMN_CODES.has(code);
+}
+
+function sanitizePostgrestSearch(raw: unknown): string {
+  return cleanText(raw, 100)
+    .replace(/[,()*%\\.:'"`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function classifyDbMutationError(
+  err: any,
+  action: 'insert' | 'replace' | 'update' | 'delete'
+): {
+  status: number;
+  code: string;
+  error: string;
+  summary: ReturnType<typeof sanitizeErrorSummary>;
+} {
+  const summary = sanitizeErrorSummary(err);
+  const pgCode = String(summary.code || '').toUpperCase();
+  const msgLower = `${summary.message} ${summary.details || ''}`.toLowerCase();
+  const msgUpper = `${summary.message} ${summary.details || ''}`.toUpperCase();
+
+  if (pgCode === 'PGRST202' || pgCode === '42883') {
+    return {
+      status: 503,
+      code: 'SCHEMA_MISSING',
+      error: 'دالة قاعدة البيانات المطلوبة غير متوفرة في Supabase بعد. يرجى استكمال ترحيل المخطط المعتمد.',
+      summary,
+    };
+  }
+
+  if (isMissingEducationalFilesTableError(err)) {
+    return {
+      status: 503,
+      code: 'SCHEMA_MISSING',
+      error:
+        'جدول educational_files غير منشأ في Supabase بعد. يرجى استكمال ترحيل المخطط المعتمد.',
+      summary,
+    };
+  }
+
+  if (isMissingColumnError(err)) {
+    return {
+      status: 503,
+      code: 'SCHEMA_OUTDATED',
+      error:
+        'بنية جدول educational_files غير محدثة في Supabase (عمود مفقود). يرجى استكمال ترحيل المخطط المعتمد.',
+      summary,
+    };
+  }
+
+  if (pgCode === 'P0002' || msgUpper.includes('EDU_FILE_NOT_FOUND')) {
+    return {
+      status: 404,
+      code: 'FILE_NOT_FOUND',
+      error: 'الملف غير موجود.',
+      summary,
+    };
+  }
+
+  if (pgCode === '40001' || msgUpper.includes('EDU_FILE_VERSION_CONFLICT')) {
+    return {
+      status: 409,
+      code: 'VERSION_CONFLICT',
+      error: 'تم تعديل أو استبدال هذا الملف من جلسة أخرى. يرجى تحديث القائمة والمحاولة مجدداً.',
+      summary,
+    };
+  }
+
+  if (
+    msgUpper.includes('EDU_FILE_FORBIDDEN') ||
+    msgUpper.includes('EDU_FILE_FORBIDDEN_ACTOR_ROLE')
+  ) {
+    return {
+      status: 403,
+      code: 'FORBIDDEN',
+      error: 'غير مصرح لك بتنفيذ هذه العملية على هذا الملف.',
+      summary,
+    };
+  }
+
+  if (pgCode === '23505') {
+    return {
+      status: 409,
+      code: 'DUPLICATE_FILE',
+      error: 'يوجد سجل مطابق لهذا الملف مسبقاً في قاعدة البيانات.',
+      summary,
+    };
+  }
+
+  if (pgCode === '23503') {
+    return {
+      status: 400,
+      code: 'REFERENCE_ERROR',
+      error: 'تعذر ربط بيانات الملف بمرجع غير موجود في قاعدة البيانات (تحقق من حساب المالك أو التصنيف).',
+      summary,
+    };
+  }
+
+  if (
+    msgLower.includes('educational_file_audit_logs') ||
+    msgUpper.includes('EDU_FILE_AUDIT_IMMUTABLE')
+  ) {
+    return {
+      status: 500,
+      code: 'AUDIT_LOG_FAILED',
+      error: 'تعذر تسجيل عملية التدقيق، وتم التراجع عن التغيير.',
+      summary,
+    };
+  }
+
+  if (
+    pgCode === '22023' ||
+    pgCode === '23502' ||
+    pgCode === '23514' ||
+    pgCode === '22P02' ||
+    msgUpper.includes('EDU_FILE_INVALID_') ||
+    msgUpper.includes('EDU_FILE_EMPTY_PATCH') ||
+    msgUpper.includes('EDU_FILE_FORBIDDEN_PATCH_FIELD') ||
+    msgUpper.includes('EDU_FILE_REPLACE_REQUIRES_NEW_OBJECT_KEY') ||
+    msgUpper.includes('EDU_FILE_AUDIT_METADATA_TOO_LARGE') ||
+    msgUpper.includes('EDU_FILE_STALE_PREVIEW_REJECTED')
+  ) {
+    return {
+      status: 400,
+      code: 'INVALID_RECORD',
+      error:
+        action === 'replace'
+          ? 'بيانات تحديث الملف غير مطابقة لقيود قاعدة البيانات.'
+          : action === 'update'
+            ? 'بيانات تعديل الملف غير مطابقة لقيود قاعدة البيانات.'
+            : action === 'delete'
+              ? 'تعذر تنفيذ طلب الحذف بسبب معاملات غير صالحة.'
+              : 'بيانات الملف المرفوع غير مطابقة لقيود قاعدة البيانات.',
+      summary,
+    };
+  }
+
+  if (pgCode === '42501') {
+    return {
+      status: 503,
+      code: 'DB_PERMISSION_DENIED',
+      error: 'رفضت قاعدة البيانات العملية بسبب صلاحيات RLS أو مفتاح الخادم (تحقق من SUPABASE_SECRET_KEY).',
+      summary,
+    };
+  }
+
+  const isTransient =
+    msgLower.includes('fetch failed') ||
+    msgLower.includes('timeout') ||
+    msgLower.includes('econnreset') ||
+    msgLower.includes('network');
+
+  return {
+    status: isTransient ? 503 : 500,
+    code: isTransient ? 'DB_UNAVAILABLE' : 'DB_WRITE_FAILED',
+    error: isTransient
+      ? 'تعذر الاتصال بقاعدة بيانات Supabase حالياً، يرجى المحاولة بعد قليل.'
+      : action === 'replace'
+        ? 'تعذر تحديث سجل الملف في Supabase.'
+        : action === 'update'
+          ? 'تعذر تعديل بيانات الملف في Supabase.'
+          : action === 'delete'
+            ? 'تعذر حذف سجل الملف من قاعدة البيانات.'
+            : 'تعذر حفظ بيانات الملف في قاعدة بيانات Supabase.',
+    summary,
+  };
+}
+
+async function writeEducationalFileAuditLog(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  entry: {
+    file_id: string | null;
+    file_version?: number | null;
+    action: 'UPLOAD' | 'REPLACE' | 'UPDATE_METADATA' | 'DELETE' | 'SIGNED_URL_ISSUED';
+    actor_uid: string;
+    actor_role: string;
+    previous_object_key?: string | null;
+    new_object_key?: string | null;
+    metadata: Record<string, unknown>;
+  }
+): Promise<{ ok: boolean; summary?: ReturnType<typeof sanitizeErrorSummary> }> {
+  try {
+    const safeMetadata = buildSafeAuditMetadata(entry.metadata);
+    const result = await supabaseAdmin.from('educational_file_audit_logs').insert({
+      ...entry,
+      metadata: safeMetadata,
+    });
+    if (result?.error) {
+      return { ok: false, summary: sanitizeErrorSummary(result.error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, summary: sanitizeErrorSummary(err) };
+  }
+}
+
+export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = {}): Router {
+  const router = Router();
+  const authMw = deps.authenticateMiddleware || authenticatePlatformUser;
+  const resolveSupabase = deps.getSupabaseAdmin || getSupabaseAdminClient;
+  const resolveR2Status = deps.getR2Status || getR2ConfigurationStatus;
+  const resolveR2Bucket = deps.getR2Bucket || getR2BucketName;
+  const runUploadToR2 = deps.uploadToR2 || uploadFileStreamToR2;
+  const runDeleteFromR2 = deps.deleteFromR2 || deleteObjectFromR2;
+  const runCreateSignedUrl = deps.createSignedUrl || createPresignedR2DownloadUrl;
+  const checkEnabled = deps.isFeatureEnabled || isEducationalFilesEnabled;
+  const checkPreviewsEnabled = deps.isPreviewsEnabled || isStudentPreviewsEnabled;
+
+  const requireFeatureEnabled: express.RequestHandler = (_req, res, next) => {
+    if (!checkEnabled()) {
+      return res.status(503).json({
+        code: 'FEATURE_DISABLED',
+        error: 'ميزة الملفات التعليمية معطلة حالياً على الخادم.',
+      });
+    }
+    return next();
+  };
+
+  router.use(authMw);
+
+  /**
+   * GET /api/educational-files/status
+   * Strictly staff/admin-only readiness summary without exposing infrastructure details or missing key names.
+   */
+  router.get(
+    '/status',
+    requirePlatformRoles(['teacher', 'admin']),
+    (_req: PlatformAuthenticatedRequest, res: Response) => {
+      return res.json({
+        enabled: checkEnabled(),
+        studentPreviewsEnabled: checkPreviewsEnabled(),
+        allowedExtensions: ALLOWED_EXTENSIONS_LIST,
+        limits: {
+          pdfMaxBytes: EDUCATIONAL_FILE_RULES['.pdf'].maxBytes,
+          docxMaxBytes: EDUCATIONAL_FILE_RULES['.docx'].maxBytes,
+          imageMaxBytes: EDUCATIONAL_FILE_RULES['.png'].maxBytes,
+        },
+      });
+    }
+  );
+
+  router.use(requireFeatureEnabled);
+
+  /**
+   * GET /api/educational-files
+   * Lists educational files with classification filters (Subject, Chapter, Lecture, Topic, Category).
+   * Students strictly see ONLY published files.
+   */
+  router.get(
+    '/',
+    requirePlatformRoles(['student', 'teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+    const user = req.platformUser!;
+    const subject = cleanText(req.query.subject, 120);
+    const chapterId = cleanText(req.query.chapterId, 120);
+    const chapterName = cleanText(req.query.chapterName, 120);
+    const lecture = cleanText(req.query.lecture, 120);
+    const topic = cleanText(req.query.topic, 120).replace(/[%_\\]/g, '').trim();
+    const category = cleanText(req.query.category, 20);
+    const sourceType = cleanText(req.query.sourceType, 40);
+    const requestedVisibility = cleanText(req.query.visibility, 20);
+    const search = sanitizePostgrestSearch(req.query.search);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 60) || 60));
+    const offset = Math.max(0, Number(req.query.offset || 0) || 0);
+
+    try {
+      let query = supabaseAdmin
+        .from('educational_files')
+        .select(PUBLIC_FILE_COLUMNS, { count: 'exact' })
+        .order('created_at', { ascending: false })
+        .range(offset, offset + limit - 1);
+
+      if (user.role === 'student') {
+        query = query.eq('visibility', 'published');
+      } else if (requestedVisibility && VALID_VISIBILITIES.has(requestedVisibility)) {
+        query = query.eq('visibility', requestedVisibility);
+      }
+
+      if (subject && subject !== 'all') {
+        query = query.eq('subject_name', subject);
+      }
+      if (chapterId && chapterId !== 'all') {
+        query = query.eq('chapter_id', chapterId);
+      }
+      if (chapterName && chapterName !== 'all') {
+        query = query.eq('chapter_name', chapterName);
+      }
+      if (lecture && lecture !== 'all') {
+        query = query.eq('lecture_name', lecture);
+      }
+      if (topic && topic !== 'all') {
+        query = query.ilike('topic', `%${topic}%`);
+      }
+      if (category && ['pdf', 'docx', 'image'].includes(category)) {
+        query = query.eq('file_category', category);
+      }
+      if (sourceType && VALID_SOURCE_TYPES.has(sourceType)) {
+        query = query.eq('source_type', sourceType);
+      }
+      if (search) {
+        query = query.or(
+          `title.ilike.%${search}%,original_filename.ilike.%${search}%,source_name.ilike.%${search}%,topic.ilike.%${search}%,lecture_name.ilike.%${search}%`
+        );
+      }
+
+      const { data, count, error } = await query;
+      if (error) {
+        const summary = sanitizeErrorSummary(error);
+
+        if (isMissingEducationalFilesTableError(error)) {
+          if (Date.now() - lastMissingTableWarnAt > 60_000) {
+            lastMissingTableWarnAt = Date.now();
+            console.warn(
+              '[EducationalFiles GET] Table educational_files missing.',
+              JSON.stringify(summary)
+            );
+          }
+          return res.status(503).json({
+            code: 'SCHEMA_MISSING',
+            schemaReady: false,
+            error:
+              user.role === 'student'
+                ? 'مكتبة الملفات التعليمية غير متاحة حالياً، يرجى المحاولة لاحقاً.'
+                : 'جدول educational_files غير منشأ في Supabase بعد. يرجى استكمال ترحيل المخطط المعتمد.',
+          });
+        }
+
+        if (isMissingColumnError(error)) {
+          console.warn('[EducationalFiles GET] Schema mismatch:', JSON.stringify(summary));
+          return res.status(503).json({
+            code: 'SCHEMA_OUTDATED',
+            error:
+              user.role === 'student'
+                ? 'مكتبة الملفات التعليمية قيد التحديث حالياً، يرجى المحاولة لاحقاً.'
+                : 'بنية جدول educational_files غير محدثة في Supabase. يرجى استكمال ترحيل المخطط المعتمد.',
+          });
+        }
+
+        if (summary.code === 'PGRST100') {
+          console.warn('[EducationalFiles GET] Invalid query filter:', JSON.stringify(summary));
+          return res.status(400).json({ error: 'معاملات البحث أو التصفية غير صالحة.' });
+        }
+
+        const msgLower = summary.message.toLowerCase();
+        const isTransientUpstream =
+          msgLower.includes('fetch failed') ||
+          msgLower.includes('timeout') ||
+          msgLower.includes('econnreset') ||
+          msgLower.includes('network');
+
+        console.error('[EducationalFiles GET] Supabase error:', JSON.stringify(summary));
+        return res.status(isTransientUpstream ? 503 : 500).json({
+          error: isTransientUpstream
+            ? 'تعذر الاتصال بقاعدة بيانات الملفات التعليمية حالياً، يرجى المحاولة بعد قليل.'
+            : 'تعذر جلب قائمة الملفات التعليمية من قاعدة البيانات.',
+        });
+      }
+
+      const files = (data || []).map((row: any) =>
+        sanitizePublicFileRow(row, {
+          canEdit: canMutateFile(user, row),
+          canDelete: canMutateFile(user, row),
+        })
+      );
+
+      return res.json({
+        files,
+        total: count ?? files.length,
+        limit,
+        offset,
+        schemaReady: true,
+      });
+    } catch (err) {
+      console.error('[EducationalFiles GET] error:', JSON.stringify(sanitizeErrorSummary(err)));
+      return res.status(500).json({ error: 'حدث خطأ أثناء تحميل الملفات التعليمية.' });
+    }
+  }
+);
+
+/**
+ * POST /api/educational-files/uploads/init
+ * Initializes a validated chunked upload targeting Cloudflare R2 + Supabase.
+ * Supports creating a new file OR replacing an existing file (`replaceFileId`).
+ */
+  router.post(
+    '/uploads/init',
+    express.json({ limit: '128kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      const r2 = resolveR2Status();
+      if (!r2.configured) {
+        return res.status(503).json({
+          error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم.',
+          code: 'R2_NOT_CONFIGURED',
+        });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+    // Fail fast before staging chunks or uploading to R2 if the table/schema is missing or outdated
+    try {
+      const { error: schemaErr } = await supabaseAdmin
+        .from('educational_files')
+        .select(
+          'id, uploaded_by_supabase_id, r2_object_key, r2_etag, integrity_verified, version, replaced_at, updated_by_uid',
+          { count: 'exact', head: true }
+        );
+      if (schemaErr) {
+        if (isMissingEducationalFilesTableError(schemaErr) || isMissingColumnError(schemaErr)) {
+          const classified = classifyDbMutationError(schemaErr, 'insert');
+          console.warn(
+            '[EducationalFiles Upload Init] Schema check failed:',
+            JSON.stringify(classified.summary)
+          );
+          return res.status(classified.status).json({
+            code: classified.code,
+            error: classified.error,
+          });
+        }
+      }
+    } catch (schemaProbeErr) {
+      console.warn(
+        '[EducationalFiles Upload Init] Schema probe warning:',
+        JSON.stringify(sanitizeErrorSummary(schemaProbeErr))
+      );
+    }
+
+    const user = req.platformUser!;
+    const body = req.body || {};
+
+    const validation = validateDeclaredFile({
+      fileName: String(body.fileName || ''),
+      mimeType: String(body.mimeType || ''),
+      totalBytes: Number(body.totalBytes),
+    });
+
+    if ('error' in validation) {
+      return res.status(validation.status).json({ error: validation.error });
+    }
+
+    let replaceFileId: string | null = null;
+    let replaceExpectedVersion: number | null = null;
+    if (body.replaceFileId) {
+      try {
+        replaceFileId = assertValidUuid(body.replaceFileId);
+      } catch {
+        return res.status(400).json({ error: 'معرف الملف المستهدف للاستبدال غير صالح.' });
+      }
+
+      const parsedExpected = parseOptionalExpectedVersion(body.expectedVersion);
+      if (!parsedExpected.ok) {
+        return res.status(400).json({
+          code: 'INVALID_EXPECTED_VERSION',
+          error: parsedExpected.error,
+        });
+      }
+      replaceExpectedVersion = parsedExpected.value ?? null;
+
+      const { data: existingRow, error: fetchErr } = await supabaseAdmin
+        .from('educational_files')
+        .select('id, uploaded_by_uid, r2_object_key, version')
+        .eq('id', replaceFileId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return res.status(500).json({ error: 'تعذر التحقق من الملف المستهدف للاستبدال.' });
+      }
+      if (!existingRow) {
+        return res.status(404).json({ error: 'الملف المطلوب استبداله غير موجود.' });
+      }
+      if (!canMutateFile(user, existingRow)) {
+        return res.status(403).json({ error: 'غير مصرح لك باستبدال هذا الملف (يتطلب صلاحية المالك أو الإدارة).' });
+      }
+      if (
+        replaceExpectedVersion !== null &&
+        Number(existingRow.version) !== replaceExpectedVersion
+      ) {
+        return res.status(409).json({
+          code: 'VERSION_CONFLICT',
+          error: 'تم تعديل أو استبدال هذا الملف من جلسة أخرى. يرجى تحديث القائمة والمحاولة مجدداً.',
+        });
+      }
+    }
+
+    const subjectName = cleanText(body.subjectName, 120) || 'الرياضيات (السادس العلمي)';
+    const topic = cleanText(body.topic, 160) || 'عام';
+    const sourceName = cleanText(body.sourceName, 160) || 'المصدر الرسمي';
+    const rawSourceType = cleanText(body.sourceType, 40) || 'textbook';
+    const sourceType = VALID_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'other';
+    const rawVisibility = cleanText(body.visibility, 20) || 'published';
+    const visibility = VALID_VISIBILITIES.has(rawVisibility)
+      ? (rawVisibility as 'private' | 'published' | 'archived')
+      : 'published';
+
+    const title =
+      cleanText(body.title, 200) ||
+      cleanText(validation.originalFileName.replace(/\.[^.]+$/, ''), 200) ||
+      'ملف تعليمي';
+
+    const uploadId = crypto.randomUUID();
+    const { dir, partPath } = getSessionPaths(uploadId);
+
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(partPath, Buffer.alloc(0));
+
+      const now = Date.now();
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+      }
+
+      const meta: R2UploadSessionMeta = {
+        uploadId,
+        ownerUid: user.uid,
+        ownerEmail: user.email,
+        ownerName: cleanNullableText(user.displayName, 160),
+        ownerRole: actorRole,
+        supabaseUserId: user.supabaseUserId,
+
+        originalFileName: validation.originalFileName,
+        sanitizedFileName: validation.sanitizedFileName,
+        fileExtension: validation.rule.extension,
+        fileCategory: validation.rule.category,
+        canonicalMime: validation.rule.canonicalMime,
+        declaredBytes: Number(body.totalBytes),
+        receivedBytes: 0,
+        chunkCount: 0,
+
+        title,
+        description: cleanNullableText(body.description, 1000),
+        subjectId: cleanNullableText(body.subjectId, 120),
+        subjectName,
+        chapterId: cleanNullableText(body.chapterId, 120),
+        chapterName: cleanNullableText(body.chapterName, 160),
+        unitId: cleanNullableText(body.unitId, 120),
+        lessonId: cleanNullableText(body.lessonId, 120),
+        lectureName: cleanNullableText(body.lectureName, 160),
+        topic,
+        sourceType,
+        sourceName,
+        pageNumber: parsePageNumber(body.pageNumber),
+        pageRange: cleanNullableText(body.pageRange, 60),
+        visibility,
+
+        replaceFileId,
+        replaceExpectedVersion,
+
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await persistSessionMeta(meta);
+
+      return res.json({
+        uploadId,
+        chunkSize: CHUNK_SIZE_BYTES,
+        category: validation.rule.category,
+        maxBytesForType: validation.rule.maxBytes,
+        originalFileName: validation.originalFileName,
+      });
+    } catch (err) {
+      console.error(
+        '[EducationalFiles Upload Init] error:',
+        JSON.stringify(sanitizeErrorSummary(err))
+      );
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+      return res.status(500).json({ error: 'تعذر تهيئة جلسة الرفع على الخادم.' });
+    }
+  }
+);
+
+/**
+ * PUT /api/educational-files/uploads/:uploadId/chunk
+ * Receives binary octet-stream chunks, verifies magic bytes on chunk 0, and stages cleanly.
+ */
+  router.put(
+    '/uploads/:uploadId/chunk',
+    r2ChunkLimiter,
+    requirePlatformRoles(['teacher', 'admin']),
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  async (req: PlatformAuthenticatedRequest, res: Response) => {
+    let validId: string;
+    try {
+      validId = assertValidUuid(req.params.uploadId);
+    } catch {
+      return res.status(400).json({ error: 'معرف جلسة الرفع غير صالح.' });
+    }
+
+    const chunkBuffer = req.body;
+    if (!Buffer.isBuffer(chunkBuffer) || chunkBuffer.length === 0) {
+      return res.status(400).json({ error: 'بيانات الجزء المرفوع فارغة أو غير صالحة.' });
+    }
+    if (chunkBuffer.length > MAX_CHUNK_BYTES) {
+      return res.status(413).json({ error: 'حجم الدفعة يتجاوز الحد الأقصى المسموح به.' });
+    }
+
+    const rawOffset = req.headers['x-chunk-offset'] ?? req.query.offset;
+    const offset = Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < 0) {
+      return res.status(400).json({ error: 'إزاحة البايتات (offset) غير صالحة.' });
+    }
+
+    const user = req.platformUser!;
+
+    try {
+      const result = await withSessionLock(validId, async () => {
+        const meta = await loadSessionMeta(validId);
+        if (!meta) {
+          return { status: 404 as const, body: { error: 'جلسة الرفع غير موجودة أو انتهت صلاحيتها.' } };
+        }
+
+        if (meta.ownerUid !== user.uid && user.role !== 'admin') {
+          return { status: 403 as const, body: { error: 'غير مصرح لك بالوصول إلى جلسة الرفع هذه.' } };
+        }
+
+        // Idempotent retry protection
+        if (offset < meta.receivedBytes && offset + chunkBuffer.length <= meta.receivedBytes) {
+          return {
+            status: 200 as const,
+            body: {
+              uploadId: validId,
+              receivedBytes: meta.receivedBytes,
+              declaredBytes: meta.declaredBytes,
+              percent: Math.min(100, Math.round((meta.receivedBytes / meta.declaredBytes) * 100)),
+            },
+          };
+        }
+
+        if (offset !== meta.receivedBytes) {
+          return {
+            status: 409 as const,
+            body: { error: 'تسلسل أجزاء الملف غير متزامن.', expectedOffset: meta.receivedBytes },
+          };
+        }
+
+        if (offset + chunkBuffer.length > meta.declaredBytes) {
+          return {
+            status: 413 as const,
+            body: { error: 'حجم البيانات المستلمة يتجاوز حجم الملف المعلن.' },
+          };
+        }
+
+        if (offset === 0 && !verifyMagicHeader(meta.fileExtension, chunkBuffer)) {
+          const { dir } = getSessionPaths(validId);
+          activeSessions.delete(validId);
+          await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+          return {
+            status: 400 as const,
+            body: {
+              error: `محتوى الملف لا يطابق الصيغة المعلنة (${meta.fileExtension.toUpperCase()}). تم رفض الملف لأسباب أمنية.`,
+            },
+          };
+        }
+
+        const { partPath } = getSessionPaths(validId);
+        const fh = await fs.promises.open(partPath, 'r+');
+        try {
+          await fh.write(chunkBuffer, 0, chunkBuffer.length, offset);
+        } finally {
+          await fh.close();
+        }
+
+        meta.receivedBytes = offset + chunkBuffer.length;
+        meta.chunkCount += 1;
+        meta.updatedAt = Date.now();
+        await persistSessionMeta(meta);
+
+        return {
+          status: 200 as const,
+          body: {
+            uploadId: validId,
+            receivedBytes: meta.receivedBytes,
+            declaredBytes: meta.declaredBytes,
+            percent: Math.min(100, Math.round((meta.receivedBytes / meta.declaredBytes) * 100)),
+          },
+        };
+      });
+
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('[EducationalFiles Chunk] error:', JSON.stringify(sanitizeErrorSummary(err)));
+      return res.status(500).json({ error: 'تعذر حفظ جزء الملف على الخادم.' });
+    }
+  }
+);
+
+/**
+ * POST /api/educational-files/uploads/:uploadId/complete
+ * Verifies integrity & SHA-256, uploads stream to Cloudflare R2, saves record in Supabase,
+ * and cleans up old R2 object if replacing an existing file.
+ */
+  router.post(
+    '/uploads/:uploadId/complete',
+    express.json({ limit: '32kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      let validId: string;
+      try {
+        validId = assertValidUuid(req.params.uploadId);
+      } catch {
+        return res.status(400).json({ error: 'معرف جلسة الرفع غير صالح.' });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+    const user = req.platformUser!;
+    const actorRole = resolveVerifiedActorRole(user);
+    if (!actorRole) {
+      return res.status(403).json({ error: 'غير مصرح لك بإتمام رفع الملفات.' });
+    }
+    const expectedSha256 = cleanText(req.body?.expectedSha256, 64).toLowerCase();
+    const parsedCompleteExpectedVersion = parseOptionalExpectedVersion(req.body?.expectedVersion);
+    if (!parsedCompleteExpectedVersion.ok) {
+      return res.status(400).json({
+        code: 'INVALID_EXPECTED_VERSION',
+        error: parsedCompleteExpectedVersion.error,
+      });
+    }
+
+    try {
+      const outcome = await withSessionLock(validId, async () => {
+        const meta = await loadSessionMeta(validId);
+        if (!meta) {
+          return { status: 404 as const, body: { error: 'جلسة الرفع غير موجودة.' } };
+        }
+
+        if (meta.ownerUid !== user.uid && actorRole !== 'admin') {
+          return { status: 403 as const, body: { error: 'غير مصرح لك بإتمام جلسة الرفع هذه.' } };
+        }
+
+        const { dir, partPath } = getSessionPaths(validId);
+        try {
+          const stat = await fs.promises.stat(partPath).catch(() => null);
+          if (!stat || stat.size !== meta.declaredBytes || meta.receivedBytes !== meta.declaredBytes) {
+            return {
+              status: 400 as const,
+              body: { error: 'الملف المرفوع غير مكتمل. يرجى إعادة المحاولة.' },
+            };
+          }
+
+          const integrity = await verifyCompletedFileIntegrity(partPath, meta.fileExtension);
+          if ('reason' in integrity) {
+            return { status: 400 as const, body: { error: integrity.reason } };
+          }
+
+          if (expectedSha256 && /^[a-f0-9]{64}$/.test(expectedSha256) && expectedSha256 !== integrity.sha256) {
+            return {
+              status: 400 as const,
+              body: { error: 'فشل التحقق من سلامة الملف (عدم تطابق بصمة SHA-256).' },
+            };
+          }
+
+          // For replacement, verify target exists, ownership, and optimistic version BEFORE uploading to R2
+          let replaceTarget: Record<string, any> | null = null;
+          let expectedVersionForReplace: number | null = null;
+          if (meta.replaceFileId) {
+            const { data: existingRow, error: existingErr } = await supabaseAdmin
+              .from('educational_files')
+              .select('id, uploaded_by_uid, r2_object_key, version')
+              .eq('id', meta.replaceFileId)
+              .maybeSingle();
+
+            if (existingErr) {
+              const classified = classifyDbMutationError(existingErr, 'replace');
+              return {
+                status: classified.status,
+                body: { code: classified.code, error: classified.error },
+              };
+            }
+            if (!existingRow) {
+              return {
+                status: 404 as const,
+                body: { code: 'FILE_NOT_FOUND', error: 'الملف المطلوب استبداله غير موجود.' },
+              };
+            }
+            if (!canMutateFile(user, existingRow)) {
+              return {
+                status: 403 as const,
+                body: { error: 'تعذر التحقق من صلاحية الاستبدال.' },
+              };
+            }
+
+            expectedVersionForReplace =
+              parsedCompleteExpectedVersion.value ??
+              meta.replaceExpectedVersion ??
+              Number(existingRow.version || 1);
+
+            if (
+              !Number.isInteger(expectedVersionForReplace) ||
+              expectedVersionForReplace < 1
+            ) {
+              return {
+                status: 400 as const,
+                body: {
+                  code: 'INVALID_EXPECTED_VERSION',
+                  error: 'رقم الإصدار المتوقع (expectedVersion) غير صالح.',
+                },
+              };
+            }
+
+            if (Number(existingRow.version) !== expectedVersionForReplace) {
+              return {
+                status: 409 as const,
+                body: {
+                  code: 'VERSION_CONFLICT',
+                  error: 'تم تعديل أو استبدال هذا الملف من جلسة أخرى. يرجى تحديث القائمة والمحاولة مجدداً.',
+                },
+              };
+            }
+
+            replaceTarget = existingRow;
+          }
+
+          const objectKey = buildR2ObjectKey({
+            category: meta.fileCategory,
+            subjectName: meta.subjectName,
+            sanitizedFileName: meta.sanitizedFileName,
+          });
+
+          const r2Result = await runUploadToR2({
+            objectKey,
+            filePath: partPath,
+            contentType: meta.canonicalMime,
+            contentLength: stat.size,
+            metadata: {
+              'sha256': integrity.sha256,
+              'uploader-uid': user.uid,
+              'category': meta.fileCategory,
+            },
+          });
+
+          const normalizedUploaderName = cleanNullableText(meta.ownerName, 160);
+          const safeAuditMetadata = buildSafeAuditMetadata({
+            uploadId: meta.uploadId,
+          });
+
+          // Commit atomically via Supabase SECURITY DEFINER RPC; on failure delete ONLY the newly uploaded object
+          if (meta.replaceFileId && replaceTarget && expectedVersionForReplace !== null) {
+            const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+              'edu_file_replace_with_audit',
+              {
+                p_file_id: meta.replaceFileId,
+                p_expected_version: expectedVersionForReplace,
+                p_title: cleanText(meta.title, 200) || 'ملف تعليمي',
+                p_description: cleanNullableText(meta.description, 1000),
+                p_subject_id: cleanNullableText(meta.subjectId, 120),
+                p_subject_name: cleanText(meta.subjectName, 120) || 'الرياضيات (السادس العلمي)',
+                p_chapter_id: cleanNullableText(meta.chapterId, 120),
+                p_chapter_name: cleanNullableText(meta.chapterName, 160),
+                p_unit_id: cleanNullableText(meta.unitId, 120),
+                p_lesson_id: cleanNullableText(meta.lessonId, 120),
+                p_lecture_name: cleanNullableText(meta.lectureName, 160),
+                p_topic: cleanText(meta.topic, 160) || 'عام',
+                p_source_type: meta.sourceType,
+                p_source_name: cleanText(meta.sourceName, 160) || 'المصدر الرسمي',
+                p_original_filename: meta.originalFileName,
+                p_sanitized_filename: meta.sanitizedFileName,
+                p_page_number: meta.pageNumber,
+                p_page_range: cleanNullableText(meta.pageRange, 60),
+                p_file_category: meta.fileCategory,
+                p_file_extension: meta.fileExtension,
+                p_mime_type: meta.canonicalMime,
+                p_size_bytes: stat.size,
+                p_checksum_sha256: integrity.sha256,
+                p_integrity_verified: true,
+                p_r2_bucket: r2Result.bucket,
+                p_r2_object_key: r2Result.objectKey,
+                p_r2_etag: r2Result.etag,
+                p_visibility: meta.visibility,
+                p_actor_uid: user.uid,
+                p_actor_role: actorRole,
+                p_audit_metadata: safeAuditMetadata,
+              }
+            );
+
+            const rpcPayload = rpcData as Record<string, any> | null;
+            const updatedRow =
+              rpcPayload && typeof rpcPayload.file === 'object' && rpcPayload.file !== null
+                ? (rpcPayload.file as Record<string, any>)
+                : null;
+
+            if (rpcErr || !updatedRow) {
+              if (
+                r2Result.objectKey !== replaceTarget.r2_object_key &&
+                isValidR2ObjectKey(r2Result.objectKey)
+              ) {
+                await runDeleteFromR2(r2Result.objectKey).catch((cleanupErr) => {
+                  console.warn(
+                    '[EducationalFiles Replace] Failed to roll back new R2 key:',
+                    JSON.stringify(sanitizeErrorSummary(cleanupErr))
+                  );
+                });
+              }
+              const classified = classifyDbMutationError(
+                rpcErr || new Error('Invalid RPC response payload'),
+                'replace'
+              );
+              console.error(
+                '[EducationalFiles Replace RPC Error]:',
+                JSON.stringify(classified.summary)
+              );
+              return {
+                status: classified.status,
+                body: {
+                  code: classified.code,
+                  error: classified.error,
+                },
+              };
+            }
+
+            // Best-effort post-commit removal of previous R2 object (never leaked in HTTP response)
+            const previousObjectKey =
+              typeof rpcPayload?.previous_object_key === 'string'
+                ? rpcPayload.previous_object_key
+                : replaceTarget.r2_object_key;
+            if (
+              previousObjectKey &&
+              previousObjectKey !== r2Result.objectKey &&
+              isValidR2ObjectKey(previousObjectKey)
+            ) {
+              await runDeleteFromR2(previousObjectKey).catch((e) => {
+                console.warn(
+                  '[EducationalFiles Replace] Failed to remove old R2 key:',
+                  JSON.stringify(sanitizeErrorSummary(e))
+                );
+              });
+            }
+
+            return {
+              status: 200 as const,
+              body: {
+                file: sanitizePublicFileRow(updatedRow, {
+                  canEdit: true,
+                  canDelete: true,
+                }),
+                replaced: true,
+              },
+            };
+          }
+
+          const safeSupabaseUserId =
+            meta.supabaseUserId && SAFE_UUID_RE.test(meta.supabaseUserId)
+              ? meta.supabaseUserId
+              : null;
+
+          const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+            'edu_file_create_with_audit',
+            {
+              p_title: cleanText(meta.title, 200) || 'ملف تعليمي',
+              p_description: cleanNullableText(meta.description, 1000),
+              p_subject_id: cleanNullableText(meta.subjectId, 120),
+              p_subject_name: cleanText(meta.subjectName, 120) || 'الرياضيات (السادس العلمي)',
+              p_chapter_id: cleanNullableText(meta.chapterId, 120),
+              p_chapter_name: cleanNullableText(meta.chapterName, 160),
+              p_unit_id: cleanNullableText(meta.unitId, 120),
+              p_lesson_id: cleanNullableText(meta.lessonId, 120),
+              p_lecture_name: cleanNullableText(meta.lectureName, 160),
+              p_topic: cleanText(meta.topic, 160) || 'عام',
+              p_source_type: meta.sourceType,
+              p_source_name: cleanText(meta.sourceName, 160) || 'المصدر الرسمي',
+              p_original_filename: meta.originalFileName,
+              p_sanitized_filename: meta.sanitizedFileName,
+              p_page_number: meta.pageNumber,
+              p_page_range: cleanNullableText(meta.pageRange, 60),
+              p_file_category: meta.fileCategory,
+              p_file_extension: meta.fileExtension,
+              p_mime_type: meta.canonicalMime,
+              p_size_bytes: stat.size,
+              p_checksum_sha256: integrity.sha256,
+              p_integrity_verified: true,
+              p_r2_bucket: r2Result.bucket,
+              p_r2_object_key: r2Result.objectKey,
+              p_r2_etag: r2Result.etag,
+              p_visibility: meta.visibility,
+              p_actor_uid: user.uid,
+              p_actor_role: actorRole,
+              p_uploader_name: normalizedUploaderName,
+              p_uploaded_by_supabase_id: safeSupabaseUserId,
+              p_audit_metadata: safeAuditMetadata,
+            }
+          );
+
+          const insertedRow =
+            rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
+              ? (rawInsertedRow as Record<string, any>)
+              : null;
+
+          if (rpcErr || !insertedRow || !insertedRow.id) {
+            if (isValidR2ObjectKey(r2Result.objectKey)) {
+              await runDeleteFromR2(r2Result.objectKey).catch((cleanupErr) => {
+                console.warn(
+                  '[EducationalFiles Insert] Failed to roll back new R2 key:',
+                  JSON.stringify(sanitizeErrorSummary(cleanupErr))
+                );
+              });
+            }
+            const classified = classifyDbMutationError(
+              rpcErr || new Error('Invalid RPC response payload'),
+              'insert'
+            );
+            console.error(
+              '[EducationalFiles Insert RPC Error]:',
+              JSON.stringify(classified.summary)
+            );
+            return {
+              status: classified.status,
+              body: {
+                code: classified.code,
+                error: classified.error,
+              },
+            };
+          }
+
+          return {
+            status: 201 as const,
+            body: {
+              file: sanitizePublicFileRow(insertedRow, {
+                canEdit: true,
+                canDelete: true,
+              }),
+              replaced: false,
+            },
+          };
+        } finally {
+          activeSessions.delete(validId);
+          await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
+      });
+
+      return res.status(outcome.status).json(outcome.body);
+    } catch (err: any) {
+      console.error('[EducationalFiles Complete] error:', JSON.stringify(sanitizeErrorSummary(err)));
+      return res.status(500).json({ error: err?.message || 'تعذر إتمام رفع الملف إلى Cloudflare R2.' });
+    }
+  }
+);
+
+/**
+ * DELETE /api/educational-files/uploads/:uploadId
+ * Cancels an in-progress staged upload cleanly.
+ */
+  router.delete(
+    '/uploads/:uploadId',
+    requirePlatformRoles(['teacher', 'admin']),
+  async (req: PlatformAuthenticatedRequest, res: Response) => {
+    let validId: string;
+    try {
+      validId = assertValidUuid(req.params.uploadId);
+    } catch {
+      return res.status(400).json({ error: 'معرف جلسة الرفع غير صالح.' });
+    }
+
+    try {
+      const meta = await loadSessionMeta(validId);
+      if (meta && meta.ownerUid !== req.platformUser!.uid && req.platformUser!.role !== 'admin') {
+        return res.status(403).json({ error: 'غير مصرح لك بإلغاء جلسة الرفع هذه.' });
+      }
+      const { dir } = getSessionPaths(validId);
+      activeSessions.delete(validId);
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+      return res.json({ success: true });
+    } catch {
+      return res.status(500).json({ error: 'تعذر إلغاء جلسة الرفع.' });
+    }
+  }
+);
+
+/**
+ * POST /api/educational-files/:id/signed-url
+ * Strictly staff-only (teacher/admin). Students are DENIED (403) for BOTH inline and attachment modes.
+ * Validates storage invariants and writes audit log fail-closed BEFORE issuing a short-lived R2 URL.
+ */
+  router.post(
+    '/:id/signed-url',
+    express.json({ limit: '16kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      let fileId: string;
+      try {
+        fileId = assertValidUuid(req.params.id);
+      } catch {
+        return res.status(400).json({ error: 'معرف الملف غير صالح.' });
+      }
+
+      const r2 = resolveR2Status();
+      if (!r2.configured) {
+        return res.status(503).json({ error: 'خدمة التخزين Cloudflare R2 غير مهيأة على الخادم.' });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const user = req.platformUser!;
+      const mode = req.body?.mode === 'attachment' ? 'attachment' : 'inline';
+
+      try {
+        const { data: fileRow, error } = await supabaseAdmin
+          .from('educational_files')
+          .select(INTERNAL_SIGNED_URL_FETCH_COLUMNS)
+          .eq('id', fileId)
+          .maybeSingle();
+
+        if (error) {
+          return res.status(500).json({ error: 'تعذر التحقق من بيانات الملف.' });
+        }
+        if (!fileRow) {
+          return res.status(404).json({ error: 'الملف غير موجود.' });
+        }
+
+        // Teachers may only access signed URLs for their own files or published files; admins access all
+        if (
+          user.role === 'teacher' &&
+          fileRow.uploaded_by_uid !== user.uid &&
+          fileRow.visibility !== 'published'
+        ) {
+          return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف الخاص.' });
+        }
+
+        const expectedBucket = resolveR2Bucket();
+        const metadataCheck = validateStoredFileForSignedUrl(fileRow, expectedBucket);
+        if (!metadataCheck.ok) {
+          console.error(
+            '[EducationalFiles Signed URL] Invalid storage metadata:',
+            JSON.stringify({ fileId, reason: metadataCheck.reason })
+          );
+          return res.status(500).json({
+            code: 'INVALID_STORAGE_METADATA',
+            error: 'بيانات التخزين لهذا الملف غير صالحة لإصدار رابط مؤقت.',
+          });
+        }
+
+        // Write audit record BEFORE generating/returning the signed URL (fail-closed)
+        const auditRes = await writeEducationalFileAuditLog(supabaseAdmin, {
+          file_id: fileRow.id,
+          file_version: Number(fileRow.version),
+          action: 'SIGNED_URL_ISSUED',
+          actor_uid: user.uid,
+          actor_role: user.role,
+          new_object_key: fileRow.r2_object_key,
+          metadata: { mode },
+        });
+
+        if (!auditRes.ok) {
+          console.error(
+            '[EducationalFiles Audit Error] SIGNED_URL_ISSUED:',
+            JSON.stringify(auditRes.summary)
+          );
+          return res.status(503).json({
+            code: 'AUDIT_LOG_FAILED',
+            error: 'تعذر توثيق عملية الوصول في سجل التدقيق.',
+          });
+        }
+
+        const signed = await runCreateSignedUrl({
+          objectKey: fileRow.r2_object_key,
+          fileName: fileRow.original_filename || fileRow.sanitized_filename,
+          mimeType: fileRow.mime_type,
+          expectedBucket,
+          disposition: mode,
+        });
+
+        return res.json({
+          url: signed.url,
+          expiresInSeconds: signed.expiresInSeconds,
+          expiresAt: signed.expiresAt,
+          fileName: fileRow.original_filename,
+          mimeType: fileRow.mime_type,
+          fileCategory: fileRow.file_category,
+        });
+      } catch (err) {
+        console.error('[EducationalFiles Signed URL] error:', JSON.stringify(sanitizeErrorSummary(err)));
+        return res.status(500).json({ error: 'تعذر توليد الرابط المؤقت الآمن للملف.' });
+      }
+    }
+  );
+
+/**
+ * PATCH /api/educational-files/:id
+ * Updates allowlisted metadata atomically via edu_file_update_metadata_with_audit (Teacher owner or Admin).
+ */
+  router.patch(
+    '/:id',
+    express.json({ limit: '64kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      let fileId: string;
+      try {
+        fileId = assertValidUuid(req.params.id);
+      } catch {
+        return res.status(400).json({ error: 'معرف الملف غير صالح.' });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const user = req.platformUser!;
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: 'غير مصرح لك بتعديل الملفات.' });
+      }
+
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {};
+      const parsedExpected = parseOptionalExpectedVersion(body.expectedVersion);
+      if (!parsedExpected.ok) {
+        return res.status(400).json({
+          code: 'INVALID_EXPECTED_VERSION',
+          error: parsedExpected.error,
+        });
+      }
+
+      try {
+        const { data: existing, error: fetchErr } = await supabaseAdmin
+          .from('educational_files')
+          .select(INTERNAL_MUTATION_FETCH_COLUMNS)
+          .eq('id', fileId)
+          .maybeSingle();
+
+      if (fetchErr) {
+        return res.status(500).json({ error: 'تعذر جلب سجل الملف.' });
+      }
+      if (!existing) {
+        return res.status(404).json({ error: 'الملف غير موجود.' });
+      }
+      if (!canMutateFile(user, existing)) {
+        return res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الملف.' });
+      }
+
+      const patch: Record<string, any> = {};
+
+      if (body.title !== undefined) {
+        const title = cleanText(body.title, 200);
+        if (!title) return res.status(400).json({ error: 'عنوان الملف لا يمكن أن يكون فارغاً.' });
+        patch.title = title;
+      }
+      if (body.description !== undefined) patch.description = cleanNullableText(body.description, 1000);
+      if (body.subjectId !== undefined) patch.subject_id = cleanNullableText(body.subjectId, 120);
+      if (body.subjectName !== undefined) patch.subject_name = cleanText(body.subjectName, 120) || existing.subject_name;
+      if (body.chapterId !== undefined) patch.chapter_id = cleanNullableText(body.chapterId, 120);
+      if (body.chapterName !== undefined) patch.chapter_name = cleanNullableText(body.chapterName, 160);
+      if (body.unitId !== undefined) patch.unit_id = cleanNullableText(body.unitId, 120);
+      if (body.lessonId !== undefined) patch.lesson_id = cleanNullableText(body.lessonId, 120);
+      if (body.lectureName !== undefined) patch.lecture_name = cleanNullableText(body.lectureName, 160);
+      if (body.topic !== undefined) patch.topic = cleanText(body.topic, 160) || 'عام';
+      if (body.sourceType !== undefined && VALID_SOURCE_TYPES.has(String(body.sourceType))) {
+        patch.source_type = String(body.sourceType);
+      }
+      if (body.sourceName !== undefined) patch.source_name = cleanText(body.sourceName, 160) || existing.source_name;
+      if (body.pageNumber !== undefined) patch.page_number = parsePageNumber(body.pageNumber);
+      if (body.pageRange !== undefined) patch.page_range = cleanNullableText(body.pageRange, 60);
+      if (body.visibility !== undefined && VALID_VISIBILITIES.has(String(body.visibility))) {
+        patch.visibility = String(body.visibility);
+      }
+
+      if (Object.keys(patch).length === 0) {
+        return res.status(400).json({
+          code: 'EMPTY_PATCH',
+          error: 'لا توجد حقول صالحة لتحديث بيانات الملف.',
+        });
+      }
+
+      const { data: rawUpdated, error: rpcErr } = await supabaseAdmin.rpc(
+        'edu_file_update_metadata_with_audit',
+        {
+          p_file_id: fileId,
+          p_patch: patch,
+          p_actor_uid: user.uid,
+          p_actor_role: actorRole,
+          p_expected_version: parsedExpected.value ?? null,
+          p_audit_metadata: buildSafeAuditMetadata({}),
+        }
+      );
+
+      const updated =
+        rawUpdated && typeof rawUpdated === 'object' && !Array.isArray(rawUpdated)
+          ? (rawUpdated as Record<string, any>)
+          : null;
+
+      if (rpcErr || !updated || !updated.id) {
+        const classified = classifyDbMutationError(
+          rpcErr || new Error('Invalid RPC response payload'),
+          'update'
+        );
+        console.error(
+          '[EducationalFiles PATCH RPC Error]:',
+          JSON.stringify(classified.summary)
+        );
+        return res.status(classified.status).json({
+          code: classified.code,
+          error: classified.error,
+        });
+      }
+
+      return res.json({
+        file: sanitizePublicFileRow(updated, {
+          canEdit: true,
+          canDelete: true,
+        }),
+      });
+    } catch (err) {
+      console.error('[EducationalFiles PATCH] error:', JSON.stringify(sanitizeErrorSummary(err)));
+      return res.status(500).json({ error: 'حدث خطأ أثناء تعديل بيانات الملف.' });
+    }
+  }
+);
+
+/**
+ * DELETE /api/educational-files/:id
+ * Commits catalog deletion + audit atomically via edu_file_delete_with_audit FIRST,
+ * then removes the private R2 object best-effort (Teacher owner or Admin).
+ */
+  router.delete(
+    '/:id',
+    express.json({ limit: '16kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      let fileId: string;
+      try {
+        fileId = assertValidUuid(req.params.id);
+      } catch {
+        return res.status(400).json({ error: 'معرف الملف غير صالح.' });
+      }
+
+      const r2 = resolveR2Status();
+      if (!r2.configured) {
+        return res.status(503).json({ error: 'خدمة التخزين Cloudflare R2 غير مهيأة على الخادم.' });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const user = req.platformUser!;
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: 'غير مصرح لك بحذف الملفات.' });
+      }
+
+      const rawExpectedVersion = req.body?.expectedVersion ?? req.query?.expectedVersion;
+      const parsedExpected = parseOptionalExpectedVersion(rawExpectedVersion);
+      if (!parsedExpected.ok) {
+        return res.status(400).json({
+          code: 'INVALID_EXPECTED_VERSION',
+          error: parsedExpected.error,
+        });
+      }
+
+      try {
+        const { data: existing, error: fetchErr } = await supabaseAdmin
+          .from('educational_files')
+          .select(INTERNAL_MUTATION_FETCH_COLUMNS)
+          .eq('id', fileId)
+          .maybeSingle();
+
+        if (fetchErr) {
+          return res.status(500).json({ error: 'تعذر التحقق من سجل الملف.' });
+        }
+        if (!existing) {
+          return res.status(404).json({ error: 'الملف غير موجود.' });
+        }
+        if (!canMutateFile(user, existing)) {
+          return res.status(403).json({ error: 'غير مصرح لك بحذف هذا الملف (يتطلب صلاحية المالك أو الإدارة).' });
+        }
+
+        if (existing.r2_object_key && !isValidR2ObjectKey(existing.r2_object_key)) {
+          console.error(
+            '[EducationalFiles DELETE] Invalid object key refused:',
+            JSON.stringify({ fileId })
+          );
+          return res.status(500).json({
+            code: 'INVALID_STORAGE_METADATA',
+            error: 'بيانات التخزين لهذا الملف غير صالحة للحذف الآمن.',
+          });
+        }
+
+        const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+          'edu_file_delete_with_audit',
+          {
+            p_file_id: fileId,
+            p_actor_uid: user.uid,
+            p_actor_role: actorRole,
+            p_expected_version: parsedExpected.value ?? null,
+            p_audit_metadata: buildSafeAuditMetadata({}),
+          }
+        );
+
+        const rpcPayload =
+          rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
+            ? (rpcData as Record<string, any>)
+            : null;
+
+        if (rpcErr || !rpcPayload || rpcPayload.deleted !== true) {
+          const classified = classifyDbMutationError(
+            rpcErr || new Error('Invalid RPC response payload'),
+            'delete'
+          );
+          console.error(
+            '[EducationalFiles DELETE RPC Error]:',
+            JSON.stringify(classified.summary)
+          );
+          return res.status(classified.status).json({
+            code: classified.code,
+            error: classified.error,
+          });
+        }
+
+        // Best-effort post-commit R2 deletion; never leak previous_object_key in HTTP response
+        const previousObjectKey =
+          typeof rpcPayload.previous_object_key === 'string'
+            ? rpcPayload.previous_object_key
+            : existing.r2_object_key;
+        if (previousObjectKey && isValidR2ObjectKey(previousObjectKey)) {
+          await runDeleteFromR2(previousObjectKey).catch((e) => {
+            console.warn(
+              '[EducationalFiles DELETE] Post-commit R2 cleanup warning:',
+              JSON.stringify(sanitizeErrorSummary(e))
+            );
+          });
+        } else if (previousObjectKey) {
+          console.warn(
+            '[EducationalFiles DELETE] Skipped invalid post-commit R2 key:',
+            JSON.stringify({ fileId })
+          );
+        }
+
+        return res.json({ success: true, id: fileId });
+      } catch (err) {
+        console.error('[EducationalFiles DELETE] error:', JSON.stringify(sanitizeErrorSummary(err)));
+        return res.status(500).json({ error: 'حدث خطأ أثناء حذف الملف.' });
+      }
+    }
+  );
+
+  return router;
+}
+
+export const educationalFilesRouter = createEducationalFilesRouter();
+
+export { getR2BucketName };

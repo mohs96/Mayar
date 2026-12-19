@@ -79,9 +79,9 @@ export function getStudentPersona(gender?: StudentGender | string, fullName?: st
         'اختبري مستواكِ وقيّمي جاهزيتكِ للوزاري عبر اختبارات إلكترونية وهجينة شاملة.',
       profileSubtitle:
         'إدارة بياناتكِ الشخصية المحفوظة والتحكم الكامل بصلاحيات ارتباط ولي الأمر',
-      heroCardGradient: 'from-[#500724] via-primary-700 to-[#831843]',
-      aiCardGradient: 'from-[#3b0726] via-primary-900 to-slate-900',
-      shellBgClass: 'bg-[#fffbfc]',
+      heroCardGradient: 'from-[#500724] via-[#831843] to-[#9d174d]',
+      aiCardGradient: 'from-[#3b0726] via-[#500724] to-slate-900',
+      shellBgClass: 'bg-[#fcfafb]',
     };
   }
 
@@ -120,8 +120,8 @@ export function getStudentPersona(gender?: StudentGender | string, fullName?: st
       'اختبر مستواك وقيّم جاهزيتك للوزاري عبر اختبارات إلكترونية وهجينة شاملة.',
     profileSubtitle:
       'إدارة بياناتك الشخصية المحفوظة والتحكم الكامل بصلاحيات ارتباط ولي الأمر',
-    heroCardGradient: 'from-slate-900 via-primary-800 to-primary-900',
-    aiCardGradient: 'from-slate-950 via-primary-900 to-indigo-950',
-    shellBgClass: 'bg-slate-50',
+    heroCardGradient: 'from-slate-900 via-[#1e3a8a] to-[#1e40af]',
+    aiCardGradient: 'from-slate-950 via-slate-900 to-[#1e3a8a]',
+    shellBgClass: 'bg-surface-canvas',
   };
 }

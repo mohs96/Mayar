@@ -21,6 +21,8 @@ import {
   X,
   LayoutGrid,
   FileSpreadsheet,
+  Cloud,
+  Languages,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -39,7 +41,9 @@ export function AdminLayout() {
       { icon: CheckSquare, label: 'مركز تصحيح الحلول', path: '/admin/grading' },
       { icon: Users, label: 'لوحة الأستاذ', path: '/admin/teacher-dashboard' },
       { icon: Sparkles, label: 'استوديو المحتوى الذكي', path: '/admin/content-studio' },
+      { icon: Cloud, label: 'إدارة الملفات التعليمية (R2)', path: '/admin/files' },
       { icon: BarChart3, label: 'استوديو الرسوم والمخططات', path: '/admin/charts-studio' },
+      { icon: Languages, label: 'الترجمة الصوتية الفورية', path: '/admin/live-translate' },
       { icon: Users, label: 'الطلاب والمجموعات', path: '/admin/students' },
       { icon: KeyRound, label: 'توليد أكواد الطلاب', path: '/admin/students/codes' },
       { icon: FileSpreadsheet, label: 'استيراد شيت الطلاب', path: '/admin/students/import' },
