@@ -38,7 +38,7 @@ const SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 const SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
 
 /**
- * Pure Express app factory for both Vercel Serverless Functions (`api/index.cjs`)
+ * Pure Express app factory for both Vercel Serverless Functions (`api/index.js`)
  * and local/Cloud Run entry point (`server.ts`).
  * Contains NO top-level `vite` import, NO top-level `ws` import, and NO `app.listen()`.
  */
