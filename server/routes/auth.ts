@@ -1,6 +1,7 @@
 import express from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { codeActivationLimiter } from '../middleware/security';
 
@@ -62,8 +63,7 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
     // 1. Verified platform owner email receives super_admin
     // 2. All other new registrations strictly receive least-privilege 'student' role
     if (!roleDoc.exists) {
-      const emailLower = verifiedEmail.toLowerCase();
-      const isVerifiedOwner = emailLower === 'mohsenhasan96@gmail.com' && req.user.email_verified === true;
+      const isVerifiedOwner = isSuperAdminEmail(verifiedEmail, req.user.email_verified);
       const assignedRole = isVerifiedOwner ? 'super_admin' : 'student';
 
       await adminDb.collection('userRoles').doc(verifiedUid).set(

@@ -229,6 +229,268 @@ function sendChunkWithXhr(params: {
   });
 }
 
+function putFileToPresignedR2WithXhr(params: {
+  uploadUrl: string;
+  file: File;
+  requiredHeaders?: Record<string, string>;
+  signal?: AbortSignal;
+  onProgress: (loadedBytes: number) => void;
+}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', params.uploadUrl, true);
+    if (params.requiredHeaders) {
+      for (const [header, value] of Object.entries(params.requiredHeaders)) {
+        if (header && value) {
+          xhr.setRequestHeader(header, value);
+        }
+      }
+    }
+    xhr.timeout = 15 * 60 * 1000; // 15 minutes for very large PDFs
+
+    let settled = false;
+    const cleanup = () => {
+      if (params.signal) params.signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (!settled) {
+        settled = true;
+        xhr.abort();
+        cleanup();
+        reject(new DOMException('Upload cancelled', 'AbortError'));
+      }
+    };
+
+    if (params.signal) {
+      if (params.signal.aborted) {
+        reject(new DOMException('Upload cancelled', 'AbortError'));
+        return;
+      }
+      params.signal.addEventListener('abort', onAbort);
+    }
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable) {
+        params.onProgress(Math.min(params.file.size, evt.loaded));
+      }
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        const err: any = new Error(
+          xhr.status === 403
+            ? 'انتهت صلاحية رابط الرفع أو تم رفضه من Cloudflare R2 (403). يرجى إعادة المحاولة.'
+            : `فشل الرفع المباشر إلى Cloudflare R2 (رمز الحالة: ${xhr.status}).`
+        );
+        err.status = xhr.status;
+        reject(err);
+      }
+    };
+
+    xhr.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err: any = new Error(
+        'تعذر الرفع المباشر إلى Cloudflare R2. يرجى التحقق من اتصال الإنترنت وإعدادات CORS في دلو R2 للسماح بطريقة PUT ونطاق الموقع الحالي وترويسة Content-Type.'
+      );
+      err.isR2CorsOrNetworkError = true;
+      reject(err);
+    };
+
+    xhr.ontimeout = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('انتهت مهلة رفع الملف إلى Cloudflare R2. يرجى المحاولة مرة أخرى.'));
+    };
+
+    xhr.send(params.file);
+  });
+}
+
+async function uploadViaChunkedFallback(params: {
+  file: File;
+  canonicalMime: string;
+  metadata: EducationalFileUploadMetadata;
+  expectedSha256?: string;
+  token: string;
+  lastTokenAt: number;
+  options?: {
+    onProgress?: (progress: EducationalFileUploadProgress) => void;
+    signal?: AbortSignal;
+  };
+}): Promise<{ file: EducationalFileRecord; replaced: boolean }> {
+  const { file, canonicalMime, metadata, expectedSha256, options } = params;
+  const totalBytes = file.size;
+  let token = params.token;
+  let lastTokenAt = params.lastTokenAt;
+
+  const initRes = await fetch('/api/educational-files/uploads/init', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type || canonicalMime,
+      totalBytes,
+      ...metadata,
+    }),
+    signal: options?.signal,
+  });
+
+  const initData = await initRes.json().catch(() => ({}));
+  if (!initRes.ok || !initData?.uploadId) {
+    throw new Error(initData?.error || 'تعذر بدء جلسة الرفع الآمن.');
+  }
+
+  const uploadId = String(initData.uploadId);
+  const chunkSize = Math.max(512 * 1024, Number(initData.chunkSize || DEFAULT_CHUNK_SIZE_BYTES));
+  const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkSize));
+  const startedAt = Date.now();
+
+  try {
+    let offset = 0;
+    let chunkIdx = 0;
+
+    while (offset < totalBytes) {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Upload cancelled', 'AbortError');
+      }
+
+      if (Date.now() - lastTokenAt > 25 * 60 * 1000) {
+        token = await getActiveBearerToken(true);
+        lastTokenAt = Date.now();
+      }
+
+      const end = Math.min(totalBytes, offset + chunkSize);
+      const slice = file.slice(offset, end);
+      chunkIdx += 1;
+
+      let ok = false;
+      let attempts = 0;
+      let lastErr: any;
+
+      while (!ok && attempts < 3) {
+        attempts += 1;
+        try {
+          const chunkRes = await sendChunkWithXhr({
+            uploadId,
+            chunk: slice,
+            offset,
+            token,
+            signal: options?.signal,
+            onChunkProgress: (loadedInChunk) => {
+              const current = Math.min(totalBytes, offset + loadedInChunk);
+              const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+              const speed = current / elapsed;
+              const eta = speed > 0 ? Math.max(0, (totalBytes - current) / speed) : null;
+              const percent = Math.min(92, Math.max(3, Math.round((current / totalBytes) * 92)));
+
+              options?.onProgress?.({
+                phase: 'uploading',
+                uploadedBytes: current,
+                totalBytes,
+                percent,
+                speedBytesPerSec: speed,
+                etaSeconds: eta,
+                currentChunk: chunkIdx,
+                totalChunks,
+                fileName: file.name,
+                stageLabel: `جاري رفع الجزء ${chunkIdx} من ${totalChunks}...`,
+              });
+            },
+          });
+
+          offset = Math.max(end, chunkRes.receivedBytes);
+          ok = true;
+        } catch (err: any) {
+          if (err?.name === 'AbortError') throw err;
+          lastErr = err;
+          if (err?.status === 401 && attempts < 3) {
+            token = await getActiveBearerToken(true);
+            lastTokenAt = Date.now();
+            continue;
+          }
+          if (err?.status === 409 && typeof err?.expectedOffset === 'number') {
+            offset = err.expectedOffset;
+            break;
+          }
+          if (attempts < 3) {
+            await new Promise((r) => setTimeout(r, 700 * attempts));
+          }
+        }
+      }
+
+      if (!ok && offset < end) {
+        throw lastErr || new Error('فشل رفع أحد أجزاء الملف.');
+      }
+    }
+
+    options?.onProgress?.({
+      phase: 'verifying_r2',
+      uploadedBytes: totalBytes,
+      totalBytes,
+      percent: 95,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      currentChunk: totalChunks,
+      totalChunks,
+      fileName: file.name,
+      stageLabel: 'جاري التحقق من السلامة (SHA-256) والحفظ في Cloudflare R2 و Supabase...',
+    });
+
+    const completeRes = await fetch(
+      `/api/educational-files/uploads/${encodeURIComponent(uploadId)}/complete`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ expectedSha256 }),
+        signal: options?.signal,
+      }
+    );
+
+    const completeData = await completeRes.json().catch(() => ({}));
+    if (!completeRes.ok || !completeData?.file) {
+      throw new Error(completeData?.error || 'تعذر حفظ الملف في Cloudflare R2 و Supabase.');
+    }
+
+    options?.onProgress?.({
+      phase: 'completed',
+      uploadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      currentChunk: totalChunks,
+      totalChunks,
+      fileName: file.name,
+      stageLabel: 'تم الفحص والتخزين في R2 والتوثيق في Supabase بنجاح',
+    });
+
+    return {
+      file: completeData.file as EducationalFileRecord,
+      replaced: Boolean(completeData.replaced),
+    };
+  } catch (err) {
+    await fetch(`/api/educational-files/uploads/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => {});
+    throw err;
+  }
+}
+
 export const educationalFilesService = {
   async getStatus(): Promise<EducationalFilesSystemStatus> {
     const token = await getActiveBearerToken();
@@ -290,7 +552,6 @@ export const educationalFilesService = {
     }
   ): Promise<{ file: EducationalFileRecord; replaced: boolean }> {
     const totalBytes = file.size;
-    const estChunks = Math.max(1, Math.ceil(totalBytes / DEFAULT_CHUNK_SIZE_BYTES));
 
     options?.onProgress?.({
       phase: 'validating',
@@ -300,7 +561,7 @@ export const educationalFilesService = {
       speedBytesPerSec: 0,
       etaSeconds: null,
       currentChunk: 0,
-      totalChunks: estChunks,
+      totalChunks: 1,
       fileName: file.name,
       stageLabel: 'جاري فحص نوع الملف وحجمه وبنيته الأساسية...',
     });
@@ -316,17 +577,18 @@ export const educationalFilesService = {
       speedBytesPerSec: 0,
       etaSeconds: null,
       currentChunk: 0,
-      totalChunks: estChunks,
+      totalChunks: 1,
       fileName: file.name,
       stageLabel: metadata.replaceFileId
-        ? 'جاري تهيئة استبدال الملف على الخادم...'
-        : 'جاري تهيئة جلسة الرفع الآمن إلى Cloudflare R2...',
+        ? 'جاري تهيئة رابط استبدال الملف المباشر عبر Cloudflare R2...'
+        : 'جاري تهيئة رابط الرفع المباشر إلى Cloudflare R2...',
     });
 
     let token = await getActiveBearerToken();
-    let lastTokenAt = Date.now();
+    const lastTokenAt = Date.now();
 
-    const initRes = await fetch('/api/educational-files/uploads/init', {
+    // Primary stateless flow: presign-upload -> direct R2 PUT -> confirm-upload
+    const presignRes = await fetch('/api/educational-files/presign-upload', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -341,149 +603,110 @@ export const educationalFilesService = {
       signal: options?.signal,
     });
 
-    const initData = await initRes.json().catch(() => ({}));
-    if (!initRes.ok || !initData?.uploadId) {
-      throw new Error(initData?.error || 'تعذر بدء جلسة الرفع الآمن.');
+    // Fall back to legacy chunked upload only when presigned route is unavailable on an older local server
+    if (presignRes.status === 404 || presignRes.status === 405 || presignRes.status === 501) {
+      return uploadViaChunkedFallback({
+        file,
+        canonicalMime: validated.canonicalMime,
+        metadata,
+        expectedSha256,
+        token,
+        lastTokenAt,
+        options,
+      });
     }
 
-    const uploadId = String(initData.uploadId);
-    const chunkSize = Math.max(512 * 1024, Number(initData.chunkSize || DEFAULT_CHUNK_SIZE_BYTES));
-    const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkSize));
+    const presignData = await presignRes.json().catch(() => ({}));
+    if (!presignRes.ok || !presignData?.uploadUrl || !presignData?.uploadToken) {
+      throw new Error(presignData?.error || 'تعذر تهيئة رابط الرفع المباشر إلى Cloudflare R2.');
+    }
+
     const startedAt = Date.now();
+    await putFileToPresignedR2WithXhr({
+      uploadUrl: String(presignData.uploadUrl),
+      file,
+      requiredHeaders: presignData.requiredHeaders || { 'Content-Type': validated.canonicalMime },
+      signal: options?.signal,
+      onProgress: (loadedBytes) => {
+        const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        const speed = loadedBytes / elapsed;
+        const eta = speed > 0 ? Math.max(0, (totalBytes - loadedBytes) / speed) : null;
+        const percent = Math.min(92, Math.max(3, Math.round((loadedBytes / totalBytes) * 92)));
 
-    try {
-      let offset = 0;
-      let chunkIdx = 0;
+        options?.onProgress?.({
+          phase: 'uploading',
+          uploadedBytes: loadedBytes,
+          totalBytes,
+          percent,
+          speedBytesPerSec: speed,
+          etaSeconds: eta,
+          currentChunk: 1,
+          totalChunks: 1,
+          fileName: file.name,
+          stageLabel: 'جاري الرفع المباشر الآمن إلى Cloudflare R2...',
+        });
+      },
+    });
 
-      while (offset < totalBytes) {
-        if (options?.signal?.aborted) {
-          throw new DOMException('Upload cancelled', 'AbortError');
-        }
+    options?.onProgress?.({
+      phase: 'verifying_r2',
+      uploadedBytes: totalBytes,
+      totalBytes,
+      percent: 95,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      currentChunk: 1,
+      totalChunks: 1,
+      fileName: file.name,
+      stageLabel: 'جاري التحقق من الملف في Cloudflare R2 وحفظه في Supabase...',
+    });
 
-        if (Date.now() - lastTokenAt > 25 * 60 * 1000) {
-          token = await getActiveBearerToken(true);
-          lastTokenAt = Date.now();
-        }
-
-        const end = Math.min(totalBytes, offset + chunkSize);
-        const slice = file.slice(offset, end);
-        chunkIdx += 1;
-
-        let ok = false;
-        let attempts = 0;
-        let lastErr: any;
-
-        while (!ok && attempts < 3) {
-          attempts += 1;
-          try {
-            const chunkRes = await sendChunkWithXhr({
-              uploadId,
-              chunk: slice,
-              offset,
-              token,
-              signal: options?.signal,
-              onChunkProgress: (loadedInChunk) => {
-                const current = Math.min(totalBytes, offset + loadedInChunk);
-                const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
-                const speed = current / elapsed;
-                const eta = speed > 0 ? Math.max(0, (totalBytes - current) / speed) : null;
-                const percent = Math.min(92, Math.max(3, Math.round((current / totalBytes) * 92)));
-
-                options?.onProgress?.({
-                  phase: 'uploading',
-                  uploadedBytes: current,
-                  totalBytes,
-                  percent,
-                  speedBytesPerSec: speed,
-                  etaSeconds: eta,
-                  currentChunk: chunkIdx,
-                  totalChunks,
-                  fileName: file.name,
-                  stageLabel: `جاري رفع الجزء ${chunkIdx} من ${totalChunks}...`,
-                });
-              },
-            });
-
-            offset = Math.max(end, chunkRes.receivedBytes);
-            ok = true;
-          } catch (err: any) {
-            if (err?.name === 'AbortError') throw err;
-            lastErr = err;
-            if (err?.status === 401 && attempts < 3) {
-              token = await getActiveBearerToken(true);
-              lastTokenAt = Date.now();
-              continue;
-            }
-            if (err?.status === 409 && typeof err?.expectedOffset === 'number') {
-              offset = err.expectedOffset;
-              break;
-            }
-            if (attempts < 3) {
-              await new Promise((r) => setTimeout(r, 700 * attempts));
-            }
-          }
-        }
-
-        if (!ok && offset < end) {
-          throw lastErr || new Error('فشل رفع أحد أجزاء الملف.');
-        }
-      }
-
-      options?.onProgress?.({
-        phase: 'verifying_r2',
-        uploadedBytes: totalBytes,
-        totalBytes,
-        percent: 95,
-        speedBytesPerSec: 0,
-        etaSeconds: 0,
-        currentChunk: totalChunks,
-        totalChunks,
-        fileName: file.name,
-        stageLabel: 'جاري التحقق من السلامة (SHA-256) والحفظ في Cloudflare R2 و Supabase...',
-      });
-
-      const completeRes = await fetch(
-        `/api/educational-files/uploads/${encodeURIComponent(uploadId)}/complete`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ expectedSha256 }),
-          signal: options?.signal,
-        }
-      );
-
-      const completeData = await completeRes.json().catch(() => ({}));
-      if (!completeRes.ok || !completeData?.file) {
-        throw new Error(completeData?.error || 'تعذر حفظ الملف في Cloudflare R2 و Supabase.');
-      }
-
-      options?.onProgress?.({
-        phase: 'completed',
-        uploadedBytes: totalBytes,
-        totalBytes,
-        percent: 100,
-        speedBytesPerSec: 0,
-        etaSeconds: 0,
-        currentChunk: totalChunks,
-        totalChunks,
-        fileName: file.name,
-        stageLabel: 'تم الفحص والتخزين في R2 والتوثيق في Supabase بنجاح',
-      });
-
-      return {
-        file: completeData.file as EducationalFileRecord,
-        replaced: Boolean(completeData.replaced),
-      };
-    } catch (err) {
-      await fetch(`/api/educational-files/uploads/${encodeURIComponent(uploadId)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-      throw err;
+    if (Date.now() - lastTokenAt > 25 * 60 * 1000) {
+      token = await getActiveBearerToken(true);
     }
+
+    const sendConfirm = async (bearerToken: string) =>
+      fetch('/api/educational-files/confirm-upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearerToken}`,
+        },
+        body: JSON.stringify({
+          uploadToken: presignData.uploadToken,
+          ...(expectedSha256 ? { checksumSha256: expectedSha256 } : {}),
+        }),
+        signal: options?.signal,
+      });
+
+    let confirmRes = await sendConfirm(token);
+    if (confirmRes.status === 401) {
+      token = await getActiveBearerToken(true);
+      confirmRes = await sendConfirm(token);
+    }
+
+    const confirmData = await confirmRes.json().catch(() => ({}));
+    if (!confirmRes.ok || !confirmData?.file) {
+      throw new Error(confirmData?.error || 'تعذر تأكيد حفظ الملف في Cloudflare R2 و Supabase.');
+    }
+
+    options?.onProgress?.({
+      phase: 'completed',
+      uploadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      currentChunk: 1,
+      totalChunks: 1,
+      fileName: file.name,
+      stageLabel: 'تم الرفع المباشر والتخزين في R2 والتوثيق في Supabase بنجاح',
+    });
+
+    return {
+      file: confirmData.file as EducationalFileRecord,
+      replaced: Boolean(confirmData.replaced),
+    };
   },
 
   async getSignedUrl(

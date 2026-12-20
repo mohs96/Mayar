@@ -3,12 +3,18 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-server/server.cjs",
+    "copy:pdfjs": "node scripts/copyPdfjsAssets.mjs",
+    "prebuild": "npm run copy:pdfjs",
+    "build": "npm run copy:pdfjs && vite build",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-server/server.cjs",
     "start": "node dist-server/server.cjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.cjs",
+    "clean": "rm -rf dist dist-server server.cjs public/pdfjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
@@ -37,14 +43,12 @@
     "react-dom": "^19.0.1",
     "react-hook-form": "^7.87.0",
     "react-markdown": "^10.1.0",
-    "react-router": "^8.3.1",
     "react-router-dom": "^7.18.3",
     "recharts": "^3.10.1",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "tailwind-merge": "^3.6.0",
-    "vite": "^6.4.6",
     "xlsx": "^0.18.5",
     "zod": "^4.6.7",
     "zustand": "^5.0.15"

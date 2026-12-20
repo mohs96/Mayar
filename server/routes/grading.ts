@@ -1,6 +1,8 @@
 import express from 'express';
 import { GoogleGenAI, Type, Schema } from '@google/genai';
 import { adminDb, adminAuth, getAdminInitError } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
+import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
 import { authenticateFirebaseUser as authenticate, requireRoles } from '../middleware/auth';
 import { notifyExamResultPublished, notifyPaperGradingCompleted } from '../lib/smartNotifications';
 
@@ -36,8 +38,7 @@ function deterministicShuffle<T>(items: T[], seedStr: string): T[] {
 
 async function isStaffUser(uid: string, email?: string, emailVerified?: boolean): Promise<boolean> {
   if (!adminDb) return false;
-  const emailLower = (email || '').toLowerCase();
-  if (emailLower === 'mohsenhasan96@gmail.com' && emailVerified === true) return true;
+  if (isSuperAdminEmail(email, emailVerified)) return true;
   const roleDoc = await adminDb.collection('userRoles').doc(uid).get();
   if (!roleDoc.exists) return false;
   const role = roleDoc.data()?.role;
@@ -1041,7 +1042,7 @@ ${JSON.stringify(payload)}`;
         const aiPromise = (async () => {
           try {
             return await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
+              model: PRIMARY_GEMINI_MODEL,
               contents: prompt,
               config: {
                 responseMimeType: 'application/json',
@@ -1050,7 +1051,7 @@ ${JSON.stringify(payload)}`;
             });
           } catch {
             return await ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
+              model: FALLBACK_GEMINI_MODEL,
               contents: prompt,
               config: {
                 responseMimeType: 'application/json',

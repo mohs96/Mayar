@@ -1,6 +1,7 @@
 import express from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 import { authenticateFirebaseUser, AuthenticatedRequest } from '../middleware/auth';
 
 export const questionBankRouter = express.Router();
@@ -40,10 +41,9 @@ function deterministicShuffle<T>(items: T[], seedStr: string): T[] {
   return arr;
 }
 
-async function isStaffUser(uid: string, email?: string): Promise<boolean> {
+async function isStaffUser(uid: string, email?: string, emailVerified?: boolean): Promise<boolean> {
   if (!adminDb) return false;
-  const emailLower = (email || '').toLowerCase();
-  if (emailLower === 'mohsenhasan96@gmail.com') return true;
+  if (isSuperAdminEmail(email, emailVerified)) return true;
   const roleDoc = await adminDb.collection('userRoles').doc(uid).get();
   if (!roleDoc.exists) return false;
   const role = roleDoc.data()?.role;

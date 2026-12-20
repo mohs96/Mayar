@@ -1,6 +1,7 @@
 import express from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
+import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { cleanupCompletedUploadIfTransient, getCompletedUploadFile } from './uploads';
 
@@ -40,7 +41,7 @@ async function generateCurriculumJsonWithFallback(
   ai: GoogleGenAI,
   request: { contents: any; config?: any }
 ): Promise<{ text: string; modelUsed: string }> {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastError: any;
   for (let i = 0; i < models.length; i++) {
     try {

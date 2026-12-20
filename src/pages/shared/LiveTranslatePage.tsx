@@ -57,6 +57,8 @@ export function LiveTranslatePage() {
   );
   const [voices, setVoices] = useState<LiveTranslateVoice[]>(DEFAULT_VOICE_OPTIONS);
   const [serverConfigured, setServerConfigured] = useState<boolean>(true);
+  const [wsSupported, setWsSupported] = useState<boolean>(true);
+  const [externalWsUrl, setExternalWsUrl] = useState<string>('');
   const [loadingOptions, setLoadingOptions] = useState<boolean>(true);
 
   const [targetLang, setTargetLang] = useState<string>('en');
@@ -99,6 +101,8 @@ export function LiveTranslatePage() {
           setVoices(res.voices);
         }
         setServerConfigured(Boolean(res.configured));
+        setWsSupported(res.wsSupported !== false);
+        setExternalWsUrl(typeof res.wsUrl === 'string' ? res.wsUrl : '');
       })
       .catch(() => {
         // Keep safe built-in language/voice defaults if options endpoint is temporarily unreachable
@@ -205,6 +209,7 @@ export function LiveTranslatePage() {
         targetLang,
         voice: selectedVoice,
         echoTargetLanguage,
+        ...(externalWsUrl ? { wsUrl: externalWsUrl } : {}),
       });
     } catch (err: unknown) {
       const message =
@@ -345,7 +350,16 @@ export function LiveTranslatePage() {
         </div>
       </header>
 
-      {!serverConfigured && !loadingOptions && (
+      {!wsSupported && !loadingOptions && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-900 text-sm">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <p className="font-tajawal leading-relaxed">
+            الترجمة الصوتية الفورية تتطلب اتصال WebSocket مستمر، وهي غير مدعومة مباشرة على استضافة Vercel بدون رابط خادم وسيط خارجي (LIVE_TRANSLATE_WS_URL).
+          </p>
+        </div>
+      )}
+
+      {!serverConfigured && wsSupported && !loadingOptions && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-900 text-sm">
           <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
           <p className="font-tajawal leading-relaxed">

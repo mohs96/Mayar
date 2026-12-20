@@ -3,6 +3,7 @@ import fs from 'fs';
 import { FieldValue } from 'firebase-admin/firestore';
 import { GoogleGenAI, Schema, ThinkingLevel, Type } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
+import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from './aiEngine/geminiClient';
 import {
   DriveApiClientError,
   DriveFileMeta,
@@ -779,13 +780,13 @@ async function generatePdfExtractionWithFallback(
   ai: GoogleGenAI,
   parts: any[]
 ): Promise<{ text: string; modelUsed: string }> {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastError: any;
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const thinkingLevel =
-      model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM;
+      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM;
     const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
 
     try {
@@ -1003,7 +1004,7 @@ ${lessonsContext || 'غير محددة'}
     parts.push({ text: prompt });
 
     let rawJson = '{}';
-    let modelUsed = 'gemini-4-hydrogen';
+    let modelUsed = PRIMARY_GEMINI_MODEL;
     try {
       const generated = await generatePdfExtractionWithFallback(ai, parts);
       rawJson = generated.text;
@@ -1906,7 +1907,7 @@ ${input.focusNote ? `- تركيز إضافي من الأستاذ: ${input.focusN
 - استخدم حصراً $...$ و $$...$$ للمعادلات الرياضية، ولا تستخدم \\(...\\) أو \\[...\\].`;
 
   const ai = getGeminiClient();
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let rawText = '{}';
   let modelUsed = models[0];
   let lastError: any;
@@ -1914,7 +1915,7 @@ ${input.focusNote ? `- تركيز إضافي من الأستاذ: ${input.focusN
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const thinkingLevel =
-      model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
     try {
       const response = await withTimeout(

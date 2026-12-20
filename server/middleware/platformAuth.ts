@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { adminAuth, adminDb } from '../lib/firebaseAdmin';
 import { verifySupabaseAccessToken } from '../lib/supabaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 import type { SupabaseAppRole } from '../../src/types/supabase';
 
 export interface PlatformAuthenticatedUser {
@@ -50,11 +51,8 @@ export async function authenticatePlatformUser(
       const roleDoc = await adminDb.collection('userRoles').doc(decoded.uid).get();
       let rawRole = roleDoc.exists ? String(roleDoc.data()?.role || '') : '';
 
-      if (!rawRole) {
-        const emailLower = String(decoded.email || '').toLowerCase();
-        if (emailLower === 'mohsenhasan96@gmail.com' && decoded.email_verified === true) {
-          rawRole = 'super_admin';
-        }
+      if (!rawRole && isSuperAdminEmail(decoded.email, decoded.email_verified)) {
+        rawRole = 'super_admin';
       }
 
       if (!rawRole) {

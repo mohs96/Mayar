@@ -18,9 +18,11 @@ import {
 } from '../lib/fileValidator';
 import {
   createPresignedR2DownloadUrl,
+  createPresignedR2UploadUrl,
   deleteObjectFromR2,
   getR2BucketName,
   getR2ConfigurationStatus,
+  headObjectInR2,
   uploadFileStreamToR2,
 } from '../lib/r2Storage';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
@@ -45,7 +47,11 @@ const VALID_SOURCE_TYPES = new Set([
 const VALID_VISIBILITIES = new Set(['private', 'published', 'archived']);
 
 const STAGING_ROOT_DIR = path.resolve(os.tmpdir(), 'mear-r2-staging');
-fs.mkdirSync(STAGING_ROOT_DIR, { recursive: true });
+try {
+  fs.mkdirSync(STAGING_ROOT_DIR, { recursive: true });
+} catch {
+  // Ignore on read-only environments; presigned R2 uploads bypass local disk
+}
 
 interface R2UploadSessionMeta {
   uploadId: string;
@@ -230,10 +236,85 @@ async function pruneStaleR2Sessions(): Promise<void> {
   }
 }
 
-const r2CleanupTimer = setInterval(() => {
-  void pruneStaleR2Sessions();
-}, 30 * 60 * 1000);
-r2CleanupTimer.unref?.();
+if (!process.env.VERCEL) {
+  const r2CleanupTimer = setInterval(() => {
+    void pruneStaleR2Sessions();
+  }, 30 * 60 * 1000);
+  r2CleanupTimer.unref?.();
+}
+
+interface PresignUploadTokenPayload {
+  uploadId: string;
+  objectKey: string;
+  bucket: string;
+  ownerUid: string;
+  ownerRole: 'teacher' | 'admin';
+  supabaseUserId: string | null;
+  originalFileName: string;
+  sanitizedFileName: string;
+  fileExtension: string;
+  fileCategory: EducationalFileCategory;
+  canonicalMime: string;
+  declaredBytes: number;
+  title: string;
+  description: string | null;
+  subjectId: string | null;
+  subjectName: string;
+  chapterId: string | null;
+  chapterName: string | null;
+  unitId: string | null;
+  lessonId: string | null;
+  lectureName: string | null;
+  topic: string;
+  sourceType: string;
+  sourceName: string;
+  pageNumber: number | null;
+  pageRange: string | null;
+  visibility: 'private' | 'published' | 'archived';
+  replaceFileId: string | null;
+  replaceExpectedVersion: number | null;
+  exp: number;
+}
+
+function getPresignSigningSecret(): Buffer {
+  const secret =
+    String(process.env.R2_SECRET_ACCESS_KEY || '').trim() ||
+    String(process.env.SUPABASE_SECRET_KEY || '').trim() ||
+    crypto.randomBytes(32).toString('hex');
+  return crypto.createHash('sha256').update(`mear-presign:${secret}`).digest();
+}
+
+function signPresignToken(payload: PresignUploadTokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPresignSigningSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyPresignToken(token: unknown): PresignUploadTokenPayload | null {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getPresignSigningSecret())
+    .update(encoded)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PresignUploadTokenPayload;
+    if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+    if (!isValidR2ObjectKey(parsed.objectKey)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function canMutateFile(user: PlatformAuthenticatedRequest['platformUser'], fileRow: any): boolean {
   if (!user || !fileRow) return false;
@@ -849,11 +930,401 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
  * Initializes a validated chunked upload targeting Cloudflare R2 + Supabase.
  * Supports creating a new file OR replacing an existing file (`replaceFileId`).
  */
+  /**
+   * POST /api/educational-files/presign-upload
+   * Stateless direct browser-to-R2 upload initializer (bypasses Vercel's 4.5MB payload limit).
+   */
+  router.post(
+    '/presign-upload',
+    express.json({ limit: '128kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      const r2 = resolveR2Status();
+      if (!r2.configured) {
+        return res.status(503).json({
+          error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم.',
+          code: 'R2_NOT_CONFIGURED',
+        });
+      }
+
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const user = req.platformUser!;
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+      }
+
+      const body = req.body || {};
+      const validation = validateDeclaredFile({
+        fileName: String(body.fileName || ''),
+        mimeType: String(body.mimeType || ''),
+        totalBytes: Number(body.totalBytes),
+      });
+      if ('error' in validation) {
+        return res.status(validation.status).json({ error: validation.error });
+      }
+
+      let replaceFileId: string | null = null;
+      let replaceExpectedVersion: number | null = null;
+      if (body.replaceFileId) {
+        try {
+          replaceFileId = assertValidUuid(body.replaceFileId);
+        } catch {
+          return res.status(400).json({ error: 'معرف الملف المستهدف للاستبدال غير صالح.' });
+        }
+        const parsedExpected = parseOptionalExpectedVersion(body.expectedVersion);
+        if (!parsedExpected.ok) {
+          return res.status(400).json({
+            code: 'INVALID_EXPECTED_VERSION',
+            error: parsedExpected.error,
+          });
+        }
+        replaceExpectedVersion = parsedExpected.value ?? null;
+
+        const { data: existingRow, error: fetchErr } = await supabaseAdmin
+          .from('educational_files')
+          .select('id, uploaded_by_uid, r2_object_key, version')
+          .eq('id', replaceFileId)
+          .maybeSingle();
+
+        if (fetchErr) {
+          return res.status(500).json({ error: 'تعذر التحقق من الملف المستهدف للاستبدال.' });
+        }
+        if (!existingRow) {
+          return res.status(404).json({ error: 'الملف المطلوب استبداله غير موجود.' });
+        }
+        if (!canMutateFile(user, existingRow)) {
+          return res.status(403).json({ error: 'غير مصرح لك باستبدال هذا الملف (يتطلب صلاحية المالك أو الإدارة).' });
+        }
+        if (replaceExpectedVersion !== null && Number(existingRow.version) !== replaceExpectedVersion) {
+          return res.status(409).json({
+            code: 'VERSION_CONFLICT',
+            error: 'تم تعديل أو استبدال هذا الملف من جلسة أخرى. يرجى تحديث القائمة والمحاولة مجدداً.',
+          });
+        }
+      }
+
+      const subjectName = cleanText(body.subjectName, 120) || 'الرياضيات (السادس العلمي)';
+      const topic = cleanText(body.topic, 160) || 'عام';
+      const sourceName = cleanText(body.sourceName, 160) || 'المصدر الرسمي';
+      const rawSourceType = cleanText(body.sourceType, 40) || 'textbook';
+      const sourceType = VALID_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'other';
+      const rawVisibility = cleanText(body.visibility, 20) || 'published';
+      const visibility = VALID_VISIBILITIES.has(rawVisibility)
+        ? (rawVisibility as 'private' | 'published' | 'archived')
+        : 'published';
+      const title =
+        cleanText(body.title, 200) ||
+        cleanText(validation.originalFileName.replace(/\.[^.]+$/, ''), 200) ||
+        'ملف تعليمي';
+
+      const uploadId = crypto.randomUUID();
+      const declaredBytes = Math.floor(Number(body.totalBytes));
+      const objectKey = buildR2ObjectKey({
+        category: validation.rule.category,
+        subjectName,
+        sanitizedFileName: validation.sanitizedFileName,
+      });
+
+      try {
+        const presigned = await createPresignedR2UploadUrl({
+          objectKey,
+          mimeType: validation.rule.canonicalMime,
+          contentLength: declaredBytes,
+          expiresInSeconds: 600,
+        });
+
+        const uploadToken = signPresignToken({
+          uploadId,
+          objectKey: presigned.objectKey,
+          bucket: presigned.bucket,
+          ownerUid: user.uid,
+          ownerRole: actorRole,
+          supabaseUserId: user.supabaseUserId,
+          originalFileName: validation.originalFileName,
+          sanitizedFileName: validation.sanitizedFileName,
+          fileExtension: validation.rule.extension,
+          fileCategory: validation.rule.category,
+          canonicalMime: validation.rule.canonicalMime,
+          declaredBytes,
+          title,
+          description: cleanNullableText(body.description, 1000),
+          subjectId: cleanNullableText(body.subjectId, 120),
+          subjectName,
+          chapterId: cleanNullableText(body.chapterId, 120),
+          chapterName: cleanNullableText(body.chapterName, 160),
+          unitId: cleanNullableText(body.unitId, 120),
+          lessonId: cleanNullableText(body.lessonId, 120),
+          lectureName: cleanNullableText(body.lectureName, 160),
+          topic,
+          sourceType,
+          sourceName,
+          pageNumber: parsePageNumber(body.pageNumber),
+          pageRange: cleanNullableText(body.pageRange, 60),
+          visibility,
+          replaceFileId,
+          replaceExpectedVersion,
+          exp: Date.now() + presigned.expiresInSeconds * 1000,
+        });
+
+        return res.json({
+          uploadId,
+          uploadToken,
+          uploadUrl: presigned.url,
+          objectKey: presigned.objectKey,
+          expiresInSeconds: presigned.expiresInSeconds,
+          expiresAt: presigned.expiresAt,
+          requiredHeaders: {
+            'Content-Type': validation.rule.canonicalMime,
+          },
+          category: validation.rule.category,
+          maxBytesForType: validation.rule.maxBytes,
+          originalFileName: validation.originalFileName,
+        });
+      } catch (err) {
+        console.error('[EducationalFiles Presign] error:', JSON.stringify(sanitizeErrorSummary(err)));
+        return res.status(500).json({ error: 'تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2.' });
+      }
+    }
+  );
+
+  /**
+   * POST /api/educational-files/confirm-upload
+   * Verifies the signed uploadToken and actual R2 object size before committing atomically to Supabase.
+   */
+  router.post(
+    '/confirm-upload',
+    express.json({ limit: '64kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const payload = verifyPresignToken(req.body?.uploadToken);
+      if (!payload) {
+        return res.status(400).json({
+          code: 'INVALID_UPLOAD_TOKEN',
+          error: 'رمز تأكيد الرفع غير صالح أو منتهي الصلاحية.',
+        });
+      }
+
+      const user = req.platformUser!;
+      if (payload.ownerUid !== user.uid && user.role !== 'admin') {
+        return res.status(403).json({ error: 'غير مصرح لك بتأكيد عملية الرفع هذه.' });
+      }
+
+      if (payload.bucket !== resolveR2Bucket()) {
+        return res.status(400).json({ error: 'وجهة التخزين غير متطابقة.' });
+      }
+
+      const providedSha256 =
+        typeof req.body?.checksumSha256 === 'string' && /^[a-f0-9]{64}$/i.test(req.body.checksumSha256.trim())
+          ? req.body.checksumSha256.trim().toLowerCase()
+          : '';
+
+      try {
+        const head = await headObjectInR2(payload.objectKey);
+        if (!head.exists) {
+          return res.status(404).json({
+            code: 'R2_OBJECT_NOT_FOUND',
+            error: 'لم يتم العثور على الملف في مساحة التخزين. يرجى إعادة المحاولة.',
+          });
+        }
+        if (typeof head.contentLength === 'number' && head.contentLength !== payload.declaredBytes) {
+          await runDeleteFromR2(payload.objectKey).catch(() => {});
+          return res.status(400).json({
+            code: 'SIZE_MISMATCH',
+            error: 'حجم الملف المرفوع لا يطابق الحجم المعلن، وتم إلغاء العملية لأسباب أمنية.',
+          });
+        }
+
+        const safeAuditMetadata = buildSafeAuditMetadata({
+          uploadId: payload.uploadId,
+          uploadMode: 'presigned_r2_put',
+        });
+
+        if (payload.replaceFileId) {
+          const { data: existingRow, error: fetchErr } = await supabaseAdmin
+            .from('educational_files')
+            .select(INTERNAL_MUTATION_FETCH_COLUMNS)
+            .eq('id', payload.replaceFileId)
+            .maybeSingle();
+
+          if (fetchErr || !existingRow) {
+            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            return res.status(fetchErr ? 500 : 404).json({
+              error: fetchErr ? 'تعذر التحقق من الملف المستهدف.' : 'الملف المطلوب استبداله غير موجود.',
+            });
+          }
+          if (!canMutateFile(user, existingRow)) {
+            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            return res.status(403).json({ error: 'تعذر التحقق من صلاحية الاستبدال.' });
+          }
+
+          const expectedVersionForReplace =
+            payload.replaceExpectedVersion ?? Number(existingRow.version || 1);
+
+          const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+            'edu_file_replace_with_audit',
+            {
+              p_file_id: payload.replaceFileId,
+              p_expected_version: expectedVersionForReplace,
+              p_title: payload.title,
+              p_description: payload.description,
+              p_subject_id: payload.subjectId,
+              p_subject_name: payload.subjectName,
+              p_chapter_id: payload.chapterId,
+              p_chapter_name: payload.chapterName,
+              p_unit_id: payload.unitId,
+              p_lesson_id: payload.lessonId,
+              p_lecture_name: payload.lectureName,
+              p_topic: payload.topic,
+              p_source_type: payload.sourceType,
+              p_source_name: payload.sourceName,
+              p_original_filename: payload.originalFileName,
+              p_sanitized_filename: payload.sanitizedFileName,
+              p_page_number: payload.pageNumber,
+              p_page_range: payload.pageRange,
+              p_file_category: payload.fileCategory,
+              p_file_extension: payload.fileExtension,
+              p_mime_type: payload.canonicalMime,
+              p_size_bytes: head.contentLength ?? payload.declaredBytes,
+              p_checksum_sha256: providedSha256 || null,
+              p_integrity_verified: Boolean(head.etag),
+              p_r2_bucket: payload.bucket,
+              p_r2_object_key: payload.objectKey,
+              p_r2_etag: head.etag ?? null,
+              p_visibility: payload.visibility,
+              p_actor_uid: user.uid,
+              p_actor_role: payload.ownerRole,
+              p_audit_metadata: safeAuditMetadata,
+            }
+          );
+
+          const rpcPayload = rpcData as Record<string, any> | null;
+          const updatedRow =
+            rpcPayload && typeof rpcPayload.file === 'object' && rpcPayload.file !== null
+              ? (rpcPayload.file as Record<string, any>)
+              : null;
+
+          if (rpcErr || !updatedRow) {
+            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            const classified = classifyDbMutationError(
+              rpcErr || new Error('Invalid RPC response payload'),
+              'replace'
+            );
+            return res.status(classified.status).json({
+              code: classified.code,
+              error: classified.error,
+            });
+          }
+
+          const previousObjectKey =
+            typeof rpcPayload?.previous_object_key === 'string'
+              ? rpcPayload.previous_object_key
+              : existingRow.r2_object_key;
+          if (
+            previousObjectKey &&
+            previousObjectKey !== payload.objectKey &&
+            isValidR2ObjectKey(previousObjectKey)
+          ) {
+            await runDeleteFromR2(previousObjectKey).catch(() => {});
+          }
+
+          return res.status(200).json({
+            file: sanitizePublicFileRow(updatedRow, { canEdit: true, canDelete: true }),
+            replaced: true,
+          });
+        }
+
+        const safeSupabaseUserId =
+          payload.supabaseUserId && SAFE_UUID_RE.test(payload.supabaseUserId)
+            ? payload.supabaseUserId
+            : null;
+
+        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+          'edu_file_create_with_audit',
+          {
+            p_title: payload.title,
+            p_description: payload.description,
+            p_subject_id: payload.subjectId,
+            p_subject_name: payload.subjectName,
+            p_chapter_id: payload.chapterId,
+            p_chapter_name: payload.chapterName,
+            p_unit_id: payload.unitId,
+            p_lesson_id: payload.lessonId,
+            p_lecture_name: payload.lectureName,
+            p_topic: payload.topic,
+            p_source_type: payload.sourceType,
+            p_source_name: payload.sourceName,
+            p_original_filename: payload.originalFileName,
+            p_sanitized_filename: payload.sanitizedFileName,
+            p_page_number: payload.pageNumber,
+            p_page_range: payload.pageRange,
+            p_file_category: payload.fileCategory,
+            p_file_extension: payload.fileExtension,
+            p_mime_type: payload.canonicalMime,
+            p_size_bytes: head.contentLength ?? payload.declaredBytes,
+            p_checksum_sha256: providedSha256 || null,
+            p_integrity_verified: Boolean(head.etag),
+            p_r2_bucket: payload.bucket,
+            p_r2_object_key: payload.objectKey,
+            p_r2_etag: head.etag ?? null,
+            p_visibility: payload.visibility,
+            p_actor_uid: user.uid,
+            p_actor_role: payload.ownerRole,
+            p_uploader_name: cleanNullableText(user.displayName, 160),
+            p_uploaded_by_supabase_id: safeSupabaseUserId,
+            p_audit_metadata: safeAuditMetadata,
+          }
+        );
+
+        const insertedRow =
+          rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
+            ? (rawInsertedRow as Record<string, any>)
+            : null;
+
+        if (rpcErr || !insertedRow || !insertedRow.id) {
+          await runDeleteFromR2(payload.objectKey).catch(() => {});
+          const classified = classifyDbMutationError(
+            rpcErr || new Error('Invalid RPC response payload'),
+            'insert'
+          );
+          return res.status(classified.status).json({
+            code: classified.code,
+            error: classified.error,
+          });
+        }
+
+        return res.status(201).json({
+          file: sanitizePublicFileRow(insertedRow, { canEdit: true, canDelete: true }),
+          replaced: false,
+        });
+      } catch (err) {
+        console.error('[EducationalFiles ConfirmUpload] error:', JSON.stringify(sanitizeErrorSummary(err)));
+        return res.status(500).json({ error: 'تعذر تأكيد وحفظ الملف المرفوع في قاعدة البيانات.' });
+      }
+    }
+  );
+
   router.post(
     '/uploads/init',
     express.json({ limit: '128kb' }),
     requirePlatformRoles(['teacher', 'admin']),
     async (req: PlatformAuthenticatedRequest, res: Response) => {
+      if (process.env.VERCEL === '1') {
+        return res.status(501).json({
+          code: 'USE_PRESIGNED_UPLOAD',
+          error:
+            'الرفع المجزأ عبر القرص المؤقت غير مدعوم على Vercel. يرجى استخدام مسار الرفع المباشر (/api/educational-files/presign-upload و /confirm-upload).',
+        });
+      }
       const r2 = resolveR2Status();
       if (!r2.configured) {
         return res.status(503).json({
@@ -1050,6 +1521,13 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
     requirePlatformRoles(['teacher', 'admin']),
   express.raw({ type: 'application/octet-stream', limit: '16mb' }),
   async (req: PlatformAuthenticatedRequest, res: Response) => {
+    if (process.env.VERCEL === '1') {
+      return res.status(501).json({
+        code: 'USE_PRESIGNED_UPLOAD',
+        error:
+          'الرفع المجزأ غير مدعوم على Vercel. يرجى استخدام الرفع المباشر إلى R2 عبر presign-upload.',
+      });
+    }
     let validId: string;
     try {
       validId = assertValidUuid(req.params.uploadId);

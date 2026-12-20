@@ -2,6 +2,13 @@ import express from 'express';
 import { GoogleGenAI, Type, Schema, ThinkingLevel } from '@google/genai';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
+import {
+  FALLBACK_GEMINI_MODEL,
+  PRIMARY_GEMINI_MODEL,
+  TRANSCRIBE_GEMINI_MODEL,
+  TTS_GEMINI_MODEL,
+} from '../services/aiEngine/geminiClient';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import {
   retrieveCurriculumSources,
@@ -52,8 +59,7 @@ async function getSystemAiSettings(): Promise<{ dailyLimit: number; enabled: boo
 
 async function isStaffUser(uid: string, email?: string, emailVerified?: boolean): Promise<boolean> {
   if (!adminDb) return false;
-  const emailLower = (email || '').toLowerCase();
-  if (emailLower === 'mohsenhasan96@gmail.com' && emailVerified === true) return true;
+  if (isSuperAdminEmail(email, emailVerified)) return true;
   const roleDoc = await adminDb.collection('userRoles').doc(uid).get().catch(() => null);
   if (!roleDoc || !roleDoc.exists) return false;
   const role = roleDoc.data()?.role;
@@ -247,13 +253,13 @@ async function generateWithFallback(
   request: { contents: any; config?: any },
   ms: number = AI_TIMEOUT_MS
 ): Promise<{ response: any; modelUsed: string }> {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr: any;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     try {
       const effectiveConfig =
-        model === 'gemini-3.1-flash-lite' && request.config?.thinkingConfig
+        model === FALLBACK_GEMINI_MODEL && request.config?.thinkingConfig
           ? { ...request.config, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
           : request.config;
       const response = await runWithTimeoutAndRetry(
@@ -999,7 +1005,7 @@ ${sourcesText}`;
     await logUsage({
       studentId,
       route: 'ask',
-      model: 'gemini-4-hydrogen',
+      model: PRIMARY_GEMINI_MODEL,
       latencyMs: Date.now() - startTime,
       success: false,
       errorMessage: errMsg,
@@ -1149,7 +1155,7 @@ ${studentSteps || 'مرفقة بالصورة'}
     await logUsage({
       studentId,
       route: 'check-step',
-      model: 'gemini-4-hydrogen',
+      model: PRIMARY_GEMINI_MODEL,
       latencyMs: Date.now() - startTime,
       success: false,
       errorMessage: error?.message || String(error),
@@ -1278,7 +1284,7 @@ ${sourcesSnippet ? `استند إلى هذه المصادر المنهجية:\n$
     await logUsage({
       studentId,
       route: 'practice-generate',
-      model: 'gemini-4-hydrogen',
+      model: PRIMARY_GEMINI_MODEL,
       latencyMs: Date.now() - startTime,
       success: false,
       errorMessage: error?.message || String(error),
@@ -1492,7 +1498,7 @@ aiTutorRouter.post('/transcribe', async (req: AuthenticatedRequest, res) => {
   const quotaCheck = await enforceQuotaAndRateLimit(studentId);
   if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
 
-  const transcribeModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const transcribeModels = [TRANSCRIBE_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr: any = null;
   for (let i = 0; i < transcribeModels.length; i++) {
     const model = transcribeModels[i];
@@ -1562,14 +1568,14 @@ aiTutorRouter.post('/tts', async (req: AuthenticatedRequest, res) => {
   const cleanText = text.replace(/\$+/g, '').slice(0, 700);
   const ttsAttempts: Array<{ model: string; config: any }> = [
     {
-      model: 'gemini-3.8-flash-lite-tts',
+      model: TTS_GEMINI_MODEL,
       config: {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
       },
     },
     {
-      model: 'gemini-3.8-flash-lite-tts',
+      model: TTS_GEMINI_MODEL,
       config: { responseModalities: ['AUDIO'] },
     },
     {
@@ -1624,7 +1630,7 @@ aiTutorRouter.post('/tts', async (req: AuthenticatedRequest, res) => {
   await logUsage({
     studentId,
     route: 'tts',
-    model: 'gemini-3.8-flash-lite-tts',
+    model: TTS_GEMINI_MODEL,
     latencyMs: Date.now() - startTime,
     success: false,
     errorMessage: lastError?.message || 'Empty TTS audio payload',
@@ -1766,7 +1772,7 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3000) : 'لم يُستخرج ن
     await logUsage({
       studentId,
       route: 'textbook-assistant',
-      model: 'gemini-4-hydrogen',
+      model: PRIMARY_GEMINI_MODEL,
       latencyMs: Date.now() - startTime,
       success: false,
       errorMessage: apiErr?.message || String(apiErr),

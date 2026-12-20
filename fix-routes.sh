@@ -1,4 +1,0 @@
-#!/bin/bash
-sed -i 's/import { StudentAiTutor } from ".\/pages\/student\/StudentAiTutor";/import { StudentAiTutor } from ".\/pages\/student\/StudentAiTutor";\nimport { StudentStudyPlan } from ".\/pages\/student\/StudentStudyPlan";\nimport { StudentMistakes } from ".\/pages\/student\/StudentMistakes";\nimport { StudentAchievements } from ".\/pages\/student\/StudentAchievements";\nimport { StudentProgress } from ".\/pages\/student\/StudentProgress";/g' src/App.tsx
-
-sed -i 's/<Route path="ai-tutor" element={<StudentAiTutor \/>} \/>/<Route path="ai-tutor" element={<StudentAiTutor \/>} \/>\n            <Route path="study-plan" element={<StudentStudyPlan \/>} \/>\n            <Route path="mistakes" element={<StudentMistakes \/>} \/>\n            <Route path="achievements" element={<StudentAchievements \/>} \/>\n            <Route path="progress" element={<StudentProgress \/>} \/>/g' src/App.tsx

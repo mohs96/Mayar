@@ -2,8 +2,11 @@ node_modules/
 build/
 dist/
 dist-server/
+public/pdfjs/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+.aistudio/
+.vercel/

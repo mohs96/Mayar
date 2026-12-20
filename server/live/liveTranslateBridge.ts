@@ -4,8 +4,20 @@ import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 import { adminAuth, adminDb } from '../lib/firebaseAdmin';
 import { verifySupabaseAccessToken } from '../lib/supabaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
+import {
+  ALLOWED_LANG_CODES,
+  ALLOWED_VOICE_NAMES,
+  LIVE_TRANSLATE_MODEL,
+  PRESET_VOICE_OPTIONS,
+  SUPPORTED_TRANSLATION_LANGUAGES,
+} from './liveTranslateConstants';
 
-export const LIVE_TRANSLATE_MODEL = 'gemini-4-live-translate';
+export {
+  LIVE_TRANSLATE_MODEL,
+  PRESET_VOICE_OPTIONS,
+  SUPPORTED_TRANSLATION_LANGUAGES,
+};
 
 // Dedicated module-scope v1beta Live API client (required by @google/genai 3.x for BidiGenerateContent)
 const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -21,35 +33,6 @@ export const liveAi = apiKey
     })
   : null;
 
-export const SUPPORTED_TRANSLATION_LANGUAGES = [
-  { code: 'ar', labelAr: 'العربية', labelNative: 'العربية' },
-  { code: 'en', labelAr: 'الإنجليزية', labelNative: 'English' },
-  { code: 'fr', labelAr: 'الفرنسية', labelNative: 'Français' },
-  { code: 'ku', labelAr: 'الكردية', labelNative: 'کوردی' },
-  { code: 'tr', labelAr: 'التركية', labelNative: 'Türkçe' },
-  { code: 'de', labelAr: 'الألمانية', labelNative: 'Deutsch' },
-  { code: 'es', labelAr: 'الإسبانية', labelNative: 'Español' },
-  { code: 'fa', labelAr: 'الفارسية', labelNative: 'فارسی' },
-  { code: 'ru', labelAr: 'الروسية', labelNative: 'Русский' },
-  { code: 'zh', labelAr: 'الصينية', labelNative: '中文' },
-  { code: 'ja', labelAr: 'اليابانية', labelNative: '日本語' },
-  { code: 'ko', labelAr: 'الكورية', labelNative: '한국어' },
-] as const;
-
-export const PRESET_VOICE_OPTIONS = [
-  { id: 'mirror', labelAr: 'محاكاة نبرة المتحدث (تلقائي)' },
-  { id: 'Kore', labelAr: 'Kore (صوت نسائي واضح)' },
-  { id: 'Zephyr', labelAr: 'Zephyr (صوت متوازن هادئ)' },
-  { id: 'Puck', labelAr: 'Puck (صوت حيوي)' },
-  { id: 'Charon', labelAr: 'Charon (صوت رجالي عميق)' },
-  { id: 'Fenrir', labelAr: 'Fenrir (صوت قوي)' },
-] as const;
-
-const ALLOWED_LANG_CODES = new Set<string>(SUPPORTED_TRANSLATION_LANGUAGES.map((l) => l.code));
-const ALLOWED_VOICE_NAMES = new Set<string>(
-  PRESET_VOICE_OPTIONS.filter((v) => v.id !== 'mirror').map((v) => v.id)
-);
-
 async function verifyUpgradeToken(token: string): Promise<{ uid: string; role: string } | null> {
   if (!token) return null;
 
@@ -58,7 +41,7 @@ async function verifyUpgradeToken(token: string): Promise<{ uid: string; role: s
       const decoded = await adminAuth.verifyIdToken(token);
       const roleDoc = await adminDb.collection('userRoles').doc(decoded.uid).get().catch(() => null);
       let role = roleDoc?.exists ? String(roleDoc.data()?.role || '') : '';
-      if (!role && String(decoded.email || '').toLowerCase() === 'mohsenhasan96@gmail.com' && decoded.email_verified) {
+      if (!role && isSuperAdminEmail(decoded.email, decoded.email_verified)) {
         role = 'super_admin';
       }
       if (role) {

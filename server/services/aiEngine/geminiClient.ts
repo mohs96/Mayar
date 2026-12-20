@@ -1,8 +1,15 @@
 import { GoogleGenAI, Schema, ThinkingLevel } from '@google/genai';
 import type { AiEngineUsageTokens } from './types';
 
-export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const PRIMARY_GEMINI_MODEL =
+  String(process.env.GEMINI_PRIMARY_MODEL || '').trim() || 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL =
+  String(process.env.GEMINI_FALLBACK_MODEL || '').trim() || 'gemini-3.5-flash-lite';
+export const TTS_GEMINI_MODEL =
+  String(process.env.GEMINI_TTS_MODEL || '').trim() || 'gemini-3.8-flash-lite-tts';
+export const TRANSCRIBE_GEMINI_MODEL =
+  String(process.env.GEMINI_TRANSCRIBE_MODEL || '').trim() || 'gemini-3.5-transcribe';
+export const TEXT_MODEL_FALLBACKS = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
 
 export class AiEngineError extends Error {
   public readonly code: string;

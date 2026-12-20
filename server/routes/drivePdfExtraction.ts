@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { adminDb } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 import {
   DriveApiClientError,
   SAFE_DRIVE_ID_RE,
@@ -37,9 +38,9 @@ const ALLOWED_SOURCE_TYPES = new Set<DriveExtractionSourceType>([
   'general_math',
 ]);
 
-async function isStaffUid(uid: string, email?: string): Promise<boolean> {
+async function isStaffUid(uid: string, email?: string, emailVerified?: boolean): Promise<boolean> {
   if (!adminDb) return false;
-  if ((email || '').toLowerCase() === 'mohsenhasan96@gmail.com') return true;
+  if (isSuperAdminEmail(email, emailVerified)) return true;
   const roleDoc = await adminDb.collection('userRoles').doc(uid).get();
   if (!roleDoc.exists) return false;
   return staffViewerRoles.includes(String(roleDoc.data()?.role || ''));

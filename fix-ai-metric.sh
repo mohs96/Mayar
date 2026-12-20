@@ -1,2 +1,0 @@
-#!/bin/bash
-sed -i 's/console.error("AI Tutor Error:", error);/console.error("AI Tutor Error:", error);\n    try {\n      const db = require("firebase-admin").firestore();\n      await db.collection("aiErrorLogs").add({\n        error: error?.message || String(error),\n        timestamp: new Date(),\n        studentId: studentId,\n        type: error?.message?.includes("resource_exhausted") ? "quota" : "error"\n      });\n    } catch (e) {}\n/g' server/routes/aiTutor.ts

@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { adminDb } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 import {
   AuthenticatedRequest,
   authenticateFirebaseUser,
@@ -255,8 +256,7 @@ async function defaultResolveUserRole(user: any): Promise<string | null> {
     return role || null;
   }
 
-  const emailLower = String(user?.email || '').toLowerCase();
-  if (emailLower === 'mohsenhasan96@gmail.com' && user?.email_verified === true) {
+  if (isSuperAdminEmail(user?.email, user?.email_verified)) {
     return 'super_admin';
   }
 
@@ -562,11 +562,13 @@ async function pruneExpiredUploads(): Promise<void> {
   }
 }
 
-// Run background cleanup periodically
-const cleanupTimer = setInterval(() => {
-  void pruneExpiredUploads();
-}, 30 * 60 * 1000);
-cleanupTimer.unref?.();
+// Run background cleanup periodically only in long-lived non-Vercel runtimes
+if (!process.env.VERCEL) {
+  const cleanupTimer = setInterval(() => {
+    void pruneExpiredUploads();
+  }, 30 * 60 * 1000);
+  cleanupTimer.unref?.();
+}
 
 export function createUploadsRouter(deps: UploadsRouterDeps = {}): Router {
   const router = Router();
@@ -587,6 +589,13 @@ export function createUploadsRouter(deps: UploadsRouterDeps = {}): Router {
     express.json({ limit: '64kb' }),
     withRoles(uploaderRoles),
   async (req: AuthenticatedRequest, res: Response) => {
+    if (process.env.VERCEL === '1') {
+      return res.status(501).json({
+        code: 'SERVERLESS_CHUNKED_UPLOAD_UNSUPPORTED',
+        error:
+          'الرفع المجزأ عبر القرص المؤقت غير مدعوم على بيئة Vercel Serverless. يرجى استخدام الرفع المباشر عبر روابط R2 الموقّعة.',
+      });
+    }
     try {
       const body = req.body || {};
       const fileName = sanitizeFileName(body.fileName);

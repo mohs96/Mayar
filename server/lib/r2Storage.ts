@@ -3,6 +3,7 @@ import {
   DeleteObjectCommand,
   HeadObjectCommand,
   GetObjectCommand,
+  PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -217,3 +218,56 @@ export async function createPresignedR2DownloadUrl(params: {
     expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
   };
 }
+
+/**
+ * Generates a short-lived Presigned PUT URL for direct browser-to-R2 uploads,
+ * bypassing Vercel's 4.5MB Serverless Function body cap and ephemeral disk.
+ */
+export async function createPresignedR2UploadUrl(params: {
+  objectKey: string;
+  mimeType: string;
+  contentLength: number;
+  metadata?: Record<string, string>;
+  expiresInSeconds?: number;
+}): Promise<{
+  url: string;
+  bucket: string;
+  objectKey: string;
+  expiresInSeconds: number;
+  expiresAt: string;
+}> {
+  if (!isValidR2ObjectKey(params.objectKey)) {
+    throw new Error('INVALID_R2_OBJECT_KEY');
+  }
+  const normalizedMime = String(params.mimeType || '').trim().toLowerCase();
+  if (!CANONICAL_MIME_ALLOWLIST.has(normalizedMime)) {
+    throw new Error('INVALID_MIME_TYPE');
+  }
+  if (!Number.isFinite(params.contentLength) || params.contentLength <= 0) {
+    throw new Error('INVALID_CONTENT_LENGTH');
+  }
+
+  const client = getR2Client();
+  const ttl = Math.min(
+    900,
+    Math.max(120, Number(params.expiresInSeconds || 600) || 600)
+  );
+
+  const command = new PutObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: params.objectKey,
+    ContentType: normalizedMime,
+    ContentLength: Math.floor(params.contentLength),
+    ...(params.metadata ? { Metadata: params.metadata } : {}),
+  });
+
+  const url = await getSignedUrl(client, command, { expiresIn: ttl });
+  return {
+    url,
+    bucket: R2_BUCKET_NAME,
+    objectKey: params.objectKey,
+    expiresInSeconds: ttl,
+    expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+  };
+}
+

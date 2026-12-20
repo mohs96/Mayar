@@ -1,1 +1,0 @@
-The rules have been updated and deployed. I added additional logging in the AuthContext to track where the failure occurred. Previously, the rules allowed `isStaff()` to read `userRoles`, but short-circuited when a student logged in. I fixed this by allowing `isSignedIn()` to read `userRoles` directly.

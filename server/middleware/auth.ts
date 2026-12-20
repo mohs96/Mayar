@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth, adminDb, getAdminInitError } from '../lib/firebaseAdmin';
+import { isSuperAdminEmail } from '../lib/superAdmin';
 
 export interface AuthenticatedRequest extends Request {
   user?: any;
@@ -65,8 +66,7 @@ export function requireRoles(allowedRoles: string[]) {
 
       // Owner-only fallback safeguard (no email-prefix privilege escalation)
       if (!roleDoc.exists) {
-        const emailLower = (req.user.email || '').toLowerCase();
-        const isVerifiedOwner = emailLower === 'mohsenhasan96@gmail.com' && req.user.email_verified === true;
+        const isVerifiedOwner = isSuperAdminEmail(req.user.email, req.user.email_verified);
         if (isVerifiedOwner) {
           await adminDb.collection('userRoles').doc(verifiedUid).set(
             { role: 'super_admin', email: req.user.email, updatedAt: new Date().toISOString() },

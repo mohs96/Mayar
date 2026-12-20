@@ -4,6 +4,7 @@ import express from 'express';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
+import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
 
 export const aiLearningRouter = express.Router();
 aiLearningRouter.use(authenticateFirebaseUser);
@@ -53,12 +54,12 @@ async function generateLearningAiWithFallback(
     perModelTimeoutMs?: Record<string, number> | number;
   }
 ) {
-  const models = options?.models || ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = options?.models || [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastError: any;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const defaultThinking =
-      model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     const timeoutMs =
       typeof options?.perModelTimeoutMs === 'number'
         ? options.perModelTimeoutMs
@@ -1228,10 +1229,10 @@ aiLearningRouter.post('/textbook/ocr-page', requireRoles(staffRoles), async (req
         }
       },
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
         perModelTimeoutMs: {
-          'gemini-4-hydrogen': 32000,
-          'gemini-3.1-flash-lite': 24000,
+          [PRIMARY_GEMINI_MODEL]: 32000,
+          [FALLBACK_GEMINI_MODEL]: 24000,
         },
       }
     );
@@ -1488,10 +1489,10 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         },
       },
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
         perModelTimeoutMs: {
-          'gemini-4-hydrogen': 75000,
-          'gemini-3.1-flash-lite': 55000,
+          [PRIMARY_GEMINI_MODEL]: 75000,
+          [FALLBACK_GEMINI_MODEL]: 55000,
         },
       }
     );
@@ -1651,10 +1652,10 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         },
       },
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
         perModelTimeoutMs: {
-          'gemini-4-hydrogen': 75000,
-          'gemini-3.1-flash-lite': 55000,
+          [PRIMARY_GEMINI_MODEL]: 75000,
+          [FALLBACK_GEMINI_MODEL]: 55000,
         },
       }
     );
@@ -1914,10 +1915,10 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         },
       },
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
         perModelTimeoutMs: {
-          'gemini-4-hydrogen': 45000,
-          'gemini-3.1-flash-lite': 35000,
+          [PRIMARY_GEMINI_MODEL]: 45000,
+          [FALLBACK_GEMINI_MODEL]: 35000,
         },
       }
     );
@@ -2119,10 +2120,10 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         },
       },
       {
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
         perModelTimeoutMs: {
-          'gemini-4-hydrogen': 40000,
-          'gemini-3.1-flash-lite': 30000,
+          [PRIMARY_GEMINI_MODEL]: 40000,
+          [FALLBACK_GEMINI_MODEL]: 30000,
         },
       }
     );

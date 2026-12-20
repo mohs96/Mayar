@@ -16,6 +16,8 @@ export interface LiveTranslateVoice {
 
 export interface LiveTranslateOptionsResponse {
   configured: boolean;
+  wsSupported?: boolean;
+  wsUrl?: string;
   model: string;
   languages: LiveTranslateLanguage[];
   voices: LiveTranslateVoice[];
@@ -27,6 +29,7 @@ export interface LiveTranslateSessionConfig {
   targetLang: string;
   voice: string;
   echoTargetLanguage: boolean;
+  wsUrl?: string;
 }
 
 export interface LiveTranslateCallbacks {
@@ -327,7 +330,10 @@ export class LiveTranslateSessionController {
         voice: config.voice || 'mirror',
         echo: config.echoTargetLanguage ? 'true' : 'false',
       });
-      const wsUrl = `${wsProtocol}//${window.location.host}/ws/live-translate?${params.toString()}`;
+      const baseWsUrl = config.wsUrl
+        ? config.wsUrl.replace(/\/+$/, '')
+        : `${wsProtocol}//${window.location.host}/ws/live-translate`;
+      const wsUrl = `${baseWsUrl}?${params.toString()}`;
 
       await new Promise<void>((resolve, reject) => {
         const ws = new WebSocket(wsUrl);
