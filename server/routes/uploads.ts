@@ -22,8 +22,14 @@ const UPLOAD_ROOT_DIR = path.resolve(os.tmpdir(), 'mear-large-uploads');
 const SESSIONS_DIR = path.resolve(UPLOAD_ROOT_DIR, 'sessions');
 const READY_DIR = path.resolve(UPLOAD_ROOT_DIR, 'ready');
 
-fs.mkdirSync(SESSIONS_DIR, { recursive: true });
-fs.mkdirSync(READY_DIR, { recursive: true });
+if (process.env.VERCEL !== '1') {
+  try {
+    fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    fs.mkdirSync(READY_DIR, { recursive: true });
+  } catch {
+    // Ignore on read-only serverless environments
+  }
+}
 
 export type UploadPurpose = 'ai_extraction' | 'textbook_file' | 'curriculum_pdf';
 

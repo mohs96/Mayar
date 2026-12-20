@@ -205,7 +205,7 @@ try {
     console.log(`Firebase Admin SDK initialized successfully (database: ${targetDbId}).`);
   }
 } catch (error: any) {
-  initError = error.message || 'Failed to initialize Firebase Admin SDK';
+  initError = error?.message || String(error || 'Failed to initialize Firebase Admin SDK');
   console.warn('Firebase Admin SDK could not be initialized:', initError);
   console.warn(
     'Protected API endpoints will return 503 until FIREBASE_SERVICE_ACCOUNT_JSON, split service-account env vars, or valid ADC credentials are provided.'

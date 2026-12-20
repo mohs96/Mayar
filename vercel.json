@@ -3,12 +3,13 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/**/*.ts": {
+    "api/index.cjs": {
       "maxDuration": 60
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.ts" },
+    { "source": "/api/(.*)", "destination": "/api/index.cjs" },
+    { "source": "/api", "destination": "/api/index.cjs" },
     { "source": "/((?!api/|pdfjs/|assets/|.*\\..*).*)", "destination": "/index.html" }
   ]
 }

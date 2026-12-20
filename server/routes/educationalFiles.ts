@@ -47,10 +47,12 @@ const VALID_SOURCE_TYPES = new Set([
 const VALID_VISIBILITIES = new Set(['private', 'published', 'archived']);
 
 const STAGING_ROOT_DIR = path.resolve(os.tmpdir(), 'mear-r2-staging');
-try {
-  fs.mkdirSync(STAGING_ROOT_DIR, { recursive: true });
-} catch {
-  // Ignore on read-only environments; presigned R2 uploads bypass local disk
+if (process.env.VERCEL !== '1') {
+  try {
+    fs.mkdirSync(STAGING_ROOT_DIR, { recursive: true });
+  } catch {
+    // Ignore on read-only environments; presigned R2 uploads bypass local disk
+  }
 }
 
 interface R2UploadSessionMeta {
