@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { 
   Users, KeyRound, PlayCircle, ShieldAlert, GraduationCap, 
   HelpCircle, CheckSquare, FileSpreadsheet, Activity, BookOpen,
-  Plus, Users as UsersIcon, Database, ArrowRight, Clock, Loader2
+  Plus, Users as UsersIcon, Database, ArrowRight, Clock, Loader2,
+  AlertCircle, RotateCcw
 } from 'lucide-react';
-import { dashboardService } from '../../services/dashboardService';
+import { AdminDashboardMetrics, dashboardService } from '../../services/dashboardService';
 import { getAccessToken } from './AdminGoogleSheets';
 import { useAuthStore } from '../../store/authStore';
 import { TeacherDashboard } from './TeacherDashboard';
@@ -15,38 +16,53 @@ import { formatSafeDateTime } from '../../lib/dateUtils';
 
 export function AdminDashboard() {
   const { user } = useAuthStore();
-  const [metrics, setMetrics] = useState<any>(null);
+  const [metrics, setMetrics] = useState<AdminDashboardMetrics | null>(null);
   const [activities, setActivities] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   const [sheetsStatus, setSheetsStatus] = useState<boolean>(false);
   const [sheetsChecking, setSheetsChecking] = useState(true);
 
-  useEffect(() => {
-    if (user?.role === 'teacher') {
-       setIsLoading(false);
-       return;
+  const loadDashboard = useCallback(async (isCancelled?: () => boolean) => {
+    if (!user?.uid || user.role === 'teacher') {
+      setIsLoading(false);
+      setSheetsChecking(false);
+      return;
     }
-    
-    async function load() {
-      setIsLoading(true);
-      try {
-        const [m, acts, token] = await Promise.all([
-          dashboardService.getAdminDashboardMetrics(),
-          dashboardService.getRecentActivity(10),
-          getAccessToken()
-        ]);
-        setMetrics(m);
-        setActivities(acts);
-        setSheetsStatus(!!token);
-      } catch (error) {
-        console.error(error);
-      } finally {
+
+    setIsLoading(true);
+    setMetricsError(null);
+    try {
+      const [m, acts, token] = await Promise.all([
+        dashboardService.getAdminDashboardMetrics(),
+        dashboardService.getRecentActivity(10),
+        getAccessToken().catch(() => null),
+      ]);
+      if (isCancelled?.()) return;
+      setMetrics(m);
+      setActivities(acts);
+      setSheetsStatus(!!token);
+      if (m.hasError && m.errorMessage) {
+        setMetricsError(m.errorMessage);
+      }
+    } catch {
+      if (isCancelled?.()) return;
+      setMetricsError('تعذر الاتصال بقاعدة البيانات لتحميل الإحصائيات. يرجى إعادة المحاولة.');
+    } finally {
+      if (!isCancelled?.()) {
         setIsLoading(false);
         setSheetsChecking(false);
       }
     }
-    load();
-  }, []);
+  }, [user?.uid, user?.role]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDashboard(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadDashboard]);
 
   if (isLoading) return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-primary-600" /></div>;
 
@@ -83,6 +99,25 @@ export function AdminDashboard() {
           </Link>
         </div>
       </div>
+
+      {metricsError && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{metricsError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadDashboard()}
+            className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100 gap-1.5 shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            إعادة المحاولة
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
         <MetricCard title="إجمالي الطلاب" value={metrics?.totalStudents || 0} icon={<Users className="w-6 h-6 text-primary-600" />} bg="bg-primary-50" />

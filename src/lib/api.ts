@@ -41,3 +41,98 @@ export async function parseJsonResponse<T = any>(response: Response): Promise<T>
     throw new Error(`فشل في معالجة بيانات الاستجابة من الخادم (رمز الحالة: ${response.status})`);
   }
 }
+
+export function isTransientConnectionError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as { name?: string; code?: string; message?: string };
+  const code = String(anyErr.code || '').toLowerCase();
+  const name = String(anyErr.name || '').toLowerCase();
+  const msg = String(anyErr.message || err || '').toLowerCase();
+
+  if (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'invalid-argument' ||
+    code === 'not-found' ||
+    code === 'already-exists'
+  ) {
+    return false;
+  }
+
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'aborted' ||
+    code === 'network-request-failed'
+  ) {
+    return true;
+  }
+
+  if (name === 'typeerror' && (msg.includes('fetch') || msg.includes('network') || msg.includes('load failed'))) {
+    return true;
+  }
+
+  return (
+    msg.includes('connection failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('the client is offline') ||
+    msg.includes('load failed') ||
+    msg.includes('unavailable') ||
+    msg.includes('transport errored')
+  );
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function retryOnTransientError<T>(
+  fn: () => Promise<T>,
+  maxRetries = 2,
+  baseDelayMs = 450
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (attempt >= maxRetries || isOffline || !isTransientConnectionError(err)) {
+        throw err;
+      }
+      await waitMs(baseDelayMs * Math.pow(2, attempt));
+    }
+  }
+  throw lastError;
+}
+
+export async function fetchWithRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  maxRetries = 2,
+  baseDelayMs = 450
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(input, init);
+      const isRetryableStatus = res.status === 502 || res.status === 503 || res.status === 504;
+      if (!isRetryableStatus || attempt >= maxRetries) {
+        return res;
+      }
+      await waitMs(baseDelayMs * Math.pow(2, attempt));
+    } catch (err) {
+      lastError = err;
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (attempt >= maxRetries || isOffline || !isTransientConnectionError(err)) {
+        throw err;
+      }
+      await waitMs(baseDelayMs * Math.pow(2, attempt));
+    }
+  }
+  throw lastError;
+}
+

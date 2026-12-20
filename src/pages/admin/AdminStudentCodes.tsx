@@ -70,6 +70,7 @@ export function AdminStudentCodes() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmGenerate, setConfirmGenerate] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const [generatedBanner, setGeneratedBanner] = useState<{
     batchId: string;
     count: number;
@@ -86,11 +87,12 @@ export function AdminStudentCodes() {
   }, [statusFilter, batchFilter, governorateFilter]);
 
   async function loadStats() {
+    setStatsError(null);
     try {
       const s = await studentService.getCodeStats();
       setStats(s);
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      setStatsError(e?.message || 'تعذر تحميل إحصائيات الأكواد حالياً.');
     }
   }
 
@@ -342,6 +344,25 @@ export function AdminStudentCodes() {
           </Button>
         </div>
       </div>
+
+      {statsError && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{statsError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadStats()}
+            className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100 gap-1.5 shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            إعادة المحاولة
+          </Button>
+        </div>
+      )}
 
       {/* Summary Statistics (Single-Elevation Cards + Tabular Figures) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

@@ -1,6 +1,6 @@
-import { collection, doc, getDocs, getDoc, addDoc, updateDoc, query, where, orderBy, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, getCountFromServer, addDoc, updateDoc, query, where, orderBy, limit, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase/config';
-import { getAuthHeaders, parseJsonResponse } from '../lib/api';
+import { fetchWithRetry, getAuthHeaders, isTransientConnectionError, parseJsonResponse, retryOnTransientError } from '../lib/api';
 import { toSafeMillis } from '../lib/dateUtils';
 import { Student, StudentCode, StudentGender, StudentGroup, StudentImportLog } from '../types';
 
@@ -222,20 +222,80 @@ export const studentService = {
     revoked: number;
     batches: StudentCodeBatchSummary[];
   }> {
-    const res = await fetch('/api/students/codes/stats', {
-      headers: await getAuthHeaders(),
-    });
-    const data = await parseJsonResponse(res).catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || 'تعذر تحميل إحصائيات الأكواد.');
+    let shouldFallback = false;
+    try {
+      const res = await fetchWithRetry(
+        '/api/students/codes/stats',
+        { headers: await getAuthHeaders() },
+        2,
+        450
+      );
+      if (res.ok) {
+        const data = await parseJsonResponse(res).catch(() => ({}));
+        return {
+          total: Number(data?.total || 0),
+          unused: Number(data?.unused || 0),
+          used: Number(data?.used || 0),
+          revoked: Number(data?.revoked || 0),
+          batches: Array.isArray(data?.batches) ? data.batches : [],
+        };
+      }
+      if (res.status === 401 || res.status === 403) {
+        const data = await parseJsonResponse(res).catch(() => ({}));
+        throw new Error(data?.error || 'ليس لديك صلاحية لعرض إحصائيات الأكواد.');
+      }
+      if (res.status >= 500) {
+        shouldFallback = true;
+      } else {
+        const data = await parseJsonResponse(res).catch(() => ({}));
+        throw new Error(data?.error || 'تعذر تحميل إحصائيات الأكواد.');
+      }
+    } catch (err) {
+      if (isTransientConnectionError(err)) {
+        shouldFallback = true;
+      } else {
+        throw err;
+      }
     }
-    return {
-      total: Number(data?.total || 0),
-      unused: Number(data?.unused || 0),
-      used: Number(data?.used || 0),
-      revoked: Number(data?.revoked || 0),
-      batches: Array.isArray(data?.batches) ? data.batches : [],
-    };
+
+    if (shouldFallback) {
+      try {
+        const codesCol = collection(db, 'studentCodes');
+        const [totalRes, unusedRes, usedRes, revokedRes, batchesRes] = await Promise.allSettled([
+          retryOnTransientError(() => getCountFromServer(codesCol), 2, 450),
+          retryOnTransientError(() => getCountFromServer(query(codesCol, where('status', '==', 'unused'))), 2, 450),
+          retryOnTransientError(() => getCountFromServer(query(codesCol, where('status', '==', 'used'))), 2, 450),
+          retryOnTransientError(() => getCountFromServer(query(codesCol, where('status', '==', 'revoked'))), 2, 450),
+          retryOnTransientError(
+            () => getDocs(query(collection(db, 'studentCodeBatches'), orderBy('createdAt', 'desc'), limit(30))),
+            2,
+            450
+          ),
+        ]);
+
+        const anySucceeded = [totalRes, unusedRes, usedRes, revokedRes, batchesRes].some(
+          (r) => r.status === 'fulfilled'
+        );
+        if (!anySucceeded) {
+          throw new Error('تعذر الاتصال بالخادم أو قاعدة البيانات لتحميل إحصائيات الأكواد. يرجى إعادة المحاولة.');
+        }
+
+        return {
+          total: totalRes.status === 'fulfilled' ? totalRes.value.data().count : 0,
+          unused: unusedRes.status === 'fulfilled' ? unusedRes.value.data().count : 0,
+          used: usedRes.status === 'fulfilled' ? usedRes.value.data().count : 0,
+          revoked: revokedRes.status === 'fulfilled' ? revokedRes.value.data().count : 0,
+          batches:
+            batchesRes.status === 'fulfilled'
+              ? batchesRes.value.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+              : [],
+        };
+      } catch {
+        throw new Error('تعذر الاتصال بالخادم أو قاعدة البيانات لتحميل إحصائيات الأكواد. يرجى إعادة المحاولة.');
+      }
+    }
+
+    throw new Error('تعذر تحميل إحصائيات الأكواد.');
   },
 
   async getStudentCodesPaginated(params?: {
@@ -254,9 +314,12 @@ export const studentService = {
     if (params?.search) sp.set('search', normalizeArabicDigits(params.search));
     if (params?.cursor) sp.set('cursor', params.cursor);
 
-    const res = await fetch(`/api/students/codes?${sp.toString()}`, {
-      headers: await getAuthHeaders(),
-    });
+    const res = await fetchWithRetry(
+      `/api/students/codes?${sp.toString()}`,
+      { headers: await getAuthHeaders() },
+      2,
+      450
+    );
     const data = await parseJsonResponse(res).catch(() => ({}));
     if (!res.ok) {
       throw new Error(data?.error || 'تعذر جلب قائمة الأكواد.');
