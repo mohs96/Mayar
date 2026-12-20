@@ -17,7 +17,7 @@ import {
 } from 'firebase/auth';
 import { auth } from '../../firebase/config';
 import { useAuthStore } from '../../store/authStore';
-import { PENDING_GENDER_STORAGE_KEY, applyStudentGenderTheme } from '../../contexts/AuthContext';
+import { PENDING_GENDER_STORAGE_KEY, applyStudentGenderTheme, useAuth } from '../../contexts/AuthContext';
 import { StudentGender } from '../../types';
 
 export function Login() {
@@ -45,7 +45,8 @@ export function Login() {
   const [resetError, setResetError] = useState('');
 
   const navigate = useNavigate();
-  const { user, isAuthenticated, authError } = useAuthStore();
+  const { refreshUser } = useAuth();
+  const { user, isAuthenticated, authError, setAuthError } = useAuthStore();
 
   React.useEffect(() => {
     if (isAuthenticated && user) {
@@ -68,16 +69,28 @@ export function Login() {
     }
   }, [authError]);
 
+  const syncAuthErrorAfterRefresh = (ok: boolean) => {
+    if (ok) return;
+    const state = useAuthStore.getState();
+    if (state.isAuthenticated || state.isLoading) return;
+    setError(
+      state.authError || 'تعذر التحقق من الجلسة مع الخادم. يرجى المحاولة مجدداً.'
+    );
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccessMessage('');
     setIsCredentialError(false);
+    setAuthError(null);
     setIsLoading(true);
 
     try {
       await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
       await signInWithEmailAndPassword(auth, email.trim(), password);
-      // onAuthStateChanged in AuthContext will fetch /api/auth/me and trigger navigate
+      const ok = await refreshUser();
+      syncAuthErrorAfterRefresh(ok);
     } catch (err: any) {
       console.warn('Firebase Auth sign-in error:', err.code || err.message);
       const code = err.code || '';
@@ -94,6 +107,7 @@ export function Login() {
       } else {
         setError(err.message || 'فشل تسجيل الدخول. يرجى التأكد من البيانات والمحاولة مجدداً.');
       }
+    } finally {
       setIsLoading(false);
     }
   };
@@ -101,7 +115,9 @@ export function Login() {
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccessMessage('');
     setIsCredentialError(false);
+    setAuthError(null);
 
     if (gender !== 'male' && gender !== 'female') {
       setError('يرجى تحديد الجنس (طالب / طالبة) لتخصيص ألوان وأسلوب المنصة.');
@@ -129,8 +145,12 @@ export function Login() {
           displayName: fullName.trim()
         });
       }
-      setSuccessMessage('تم إنشاء الحساب بنجاح! جاري توجيهك...');
-      // onAuthStateChanged in AuthContext will fetch /api/auth/me and assign role + persist gender
+      const ok = await refreshUser();
+      if (ok) {
+        setSuccessMessage('تم إنشاء الحساب بنجاح! جاري توجيهك...');
+      } else {
+        syncAuthErrorAfterRefresh(ok);
+      }
     } catch (err: any) {
       console.warn('Firebase Auth sign-up error:', err.code || err.message);
       const code = err.code || '';
@@ -144,13 +164,16 @@ export function Login() {
       } else {
         setError(err.message || 'حدث خطأ أثناء إنشاء الحساب. يرجى المحاولة مرة أخرى.');
       }
+    } finally {
       setIsLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
     setError('');
+    setSuccessMessage('');
     setIsCredentialError(false);
+    setAuthError(null);
     setIsLoading(true);
 
     try {
@@ -162,7 +185,8 @@ export function Login() {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, provider);
-      // onAuthStateChanged in AuthContext handles session bootstrap
+      const ok = await refreshUser();
+      syncAuthErrorAfterRefresh(ok);
     } catch (err: any) {
       console.warn('Google Sign-in error:', err.code || err.message);
       if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
@@ -176,6 +200,7 @@ export function Login() {
       } else {
         setError('تعذر تسجيل الدخول بواسطة Google. يرجى المحاولة مرة أخرى أو استخدام البريد الإلكتروني وكلمة المرور.');
       }
+    } finally {
       setIsLoading(false);
     }
   };

@@ -25,6 +25,7 @@ import {
 } from './live/liveTranslateConstants';
 import { authenticateFirebaseUser, requireRoles } from './middleware/auth';
 import { authenticatePlatformUser } from './middleware/platformAuth';
+import { adminAuth, adminDb } from './lib/firebaseAdmin';
 import { extractGoogleAccessToken } from './lib/driveClient';
 import {
   aiEndpointLimiter,
@@ -96,7 +97,12 @@ export function createApp(): express.Express {
 
   // API Routes
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', message: 'API is running' });
+    res.json({
+      status: 'ok',
+      message: 'API is running',
+      firebaseAdminReady: Boolean(adminAuth && adminDb),
+      hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || '').trim()),
+    });
   });
 
   app.get('/api/live-translate/options', authenticatePlatformUser, (_req, res) => {
