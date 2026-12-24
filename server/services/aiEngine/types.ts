@@ -78,6 +78,7 @@ export interface AiActorContext {
   authProvider: 'firebase' | 'supabase';
   supabaseUserId?: string | null;
   knownPiiValues?: string[];
+  language?: 'ar' | 'en';
 }
 
 export interface AiEngineUsageTokens {

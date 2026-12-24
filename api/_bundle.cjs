@@ -411,27 +411,30 @@ async function runWithTimeout(promise, timeoutMs) {
 async function generateStructuredWithGemini(options) {
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 55e3;
-  const thinkingLevel = options.thinkingLevel ?? import_genai.ThinkingLevel.LOW;
+  const primaryThinking = options.thinkingLevel ?? import_genai.ThinkingLevel.LOW;
+  const fallbackThinking = options.fallbackThinkingLevel ?? import_genai.ThinkingLevel.MINIMAL;
   const modelsToTry = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastError = null;
   for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
     const modelName = modelsToTry[mIdx];
     const maxAttemptsForModel = mIdx === 0 ? 2 : 1;
+    let activeThinking = modelName === FALLBACK_GEMINI_MODEL ? fallbackThinking : primaryThinking;
     for (let attempt = 1; attempt <= maxAttemptsForModel; attempt++) {
       try {
+        const config = {
+          systemInstruction: options.systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: options.responseSchema,
+          ...options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}
+        };
+        if (activeThinking) {
+          config.thinkingConfig = { thinkingLevel: activeThinking };
+        }
         const response = await runWithTimeout(
           ai.models.generateContent({
             model: modelName,
             contents: options.contents,
-            config: {
-              systemInstruction: options.systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema: options.responseSchema,
-              ...options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {},
-              thinkingConfig: {
-                thinkingLevel
-              }
-            }
+            config
           }),
           timeoutMs
         );
@@ -452,6 +455,11 @@ async function generateStructuredWithGemini(options) {
         lastError = err;
         const transient = err instanceof AiEngineError ? err.isTransient : isTransientError(err);
         const statusNum = Number(err?.status || err?.code || 0);
+        const errMsg = String(err?.message || "").toLowerCase();
+        if (statusNum === 400 && (errMsg.includes("thinking") || errMsg.includes("thinkinglevel")) && activeThinking && attempt < maxAttemptsForModel) {
+          activeThinking = activeThinking === import_genai.ThinkingLevel.MEDIUM ? import_genai.ThinkingLevel.LOW : void 0;
+          continue;
+        }
         if (statusNum >= 400 && statusNum < 500 && statusNum !== 429) {
           throw new AiEngineError(
             "GEMINI_BAD_REQUEST",
@@ -1068,6 +1076,68 @@ async function getStudentLearningMemory(studentId) {
   };
 }
 
+// server/services/aiEngine/prompts.ts
+var IRAQI_6TH_MATH_CURRICULUM_GUARD = `\u0623\u0646\u062A \u062C\u0632\u0621 \u0645\u0646 \u0627\u0644\u0645\u062D\u0631\u0643 \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0631\u0633\u0645\u064A \u0644\u0645\u0646\u0635\u0629 "\u0645\u0650\u0639\u064A\u0627\u0631" \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0627\u0644\u0645\u062A\u062E\u0635\u0635\u0629 \u062D\u0635\u0631\u064A\u0627\u064B \u0628\u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A \u0641\u064A \u062C\u0645\u0647\u0648\u0631\u064A\u0629 \u0627\u0644\u0639\u0631\u0627\u0642.
+\u0627\u0644\u0641\u0635\u0648\u0644 \u0627\u0644\u0633\u062A\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0641\u064A \u0645\u0646\u0647\u062C \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A:
+1. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0623\u0648\u0644: \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629 (\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629 \u0648\u0627\u0644\u0642\u0637\u0628\u064A\u0629\u060C \u0645\u0628\u0631\u0647\u0646\u0629 \u062F\u064A\u0645\u0648\u0627\u0641\u0631 \u0648\u0646\u062A\u064A\u062C\u062A\u0647\u0627\u060C \u0627\u0644\u062C\u0630\u0648\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629\u060C \u0623\u0648\u0645\u064A\u0643\u0627 \u0625\u0646 \u0648\u062C\u062F\u062A \u062D\u0633\u0628 \u0627\u0644\u0645\u0642\u0631\u0631 \u0627\u0644\u0645\u0631\u0641\u0648\u0639).
+2. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0646\u064A: \u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629 (\u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0645\u0643\u0627\u0641\u0626\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0646\u0627\u0642\u0635\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0632\u0627\u0626\u062F\u060C \u0627\u0644\u0627\u0646\u0633\u062D\u0627\u0628 \u062D\u0633\u0628 \u0627\u0644\u0645\u0642\u0631\u0631).
+3. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0644\u062B: \u0627\u0644\u062A\u0641\u0627\u0636\u0644 \u0648\u062A\u0637\u0628\u064A\u0642\u0627\u062A\u0647 (\u0627\u0644\u0645\u0634\u062A\u0642\u0627\u062A \u0630\u0627\u062A \u0627\u0644\u0631\u062A\u0628 \u0627\u0644\u0639\u0644\u064A\u0627\u060C \u0627\u0644\u0645\u0639\u062F\u0644\u0627\u062A \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0627\u0644\u0632\u0645\u0646\u060C \u0645\u0628\u0631\u0647\u0646\u0629 \u0631\u0648\u0644 \u0648\u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0627\u0644\u062A\u0642\u0631\u064A\u0628 \u0628\u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u062A\u0642\u0639\u0631 \u0648\u0646\u0642\u0627\u0637 \u0627\u0644\u0627\u0646\u0642\u0644\u0627\u0628\u060C \u0631\u0633\u0645 \u0627\u0644\u062F\u0648\u0627\u0644\u060C \u0627\u0644\u062A\u0637\u0628\u064A\u0642\u0627\u062A \u0639\u0644\u0649 \u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A).
+4. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0631\u0627\u0628\u0639: \u0627\u0644\u062A\u0643\u0627\u0645\u0644 (\u0627\u0644\u062F\u0627\u0644\u0629 \u0627\u0644\u0645\u0642\u0627\u0628\u0644\u0629\u060C \u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u062D\u062F\u062F \u0648\u0627\u0644\u0645\u062D\u062F\u062F\u060C \u0627\u0644\u0644\u0648\u063A\u0627\u0631\u064A\u062A\u0645 \u0627\u0644\u0637\u0628\u064A\u0639\u064A \u0648\u0627\u0644\u062F\u0627\u0644\u0629 \u0627\u0644\u0623\u0633\u064A\u0629\u060C \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u062A\u062D\u062A \u0627\u0644\u0645\u0646\u062D\u0646\u064A \u0648\u0628\u064A\u0646 \u0645\u0646\u062D\u0646\u064A\u064A\u0646\u060C \u0627\u0644\u062D\u062C\u0648\u0645 \u0627\u0644\u062F\u0648\u0631\u0627\u0646\u064A\u0629\u060C \u0627\u0644\u0645\u0633\u0627\u0641\u0629 \u0648\u0627\u0644\u0633\u0631\u0639\u0629 \u0648\u0627\u0644\u062A\u0639\u062C\u064A\u0644).
+5. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062E\u0627\u0645\u0633: \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629 \u0627\u0644\u0627\u0639\u062A\u064A\u0627\u062F\u064A\u0629 (\u0631\u062A\u0628\u0629 \u0648\u062F\u0631\u062C\u0629 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629\u060C \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u062D\u0644\u060C \u0641\u0635\u0644 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u0645\u062A\u062C\u0627\u0646\u0633\u0629).
+6. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0633\u0627\u062F\u0633: \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629 (\u0627\u0644\u0645\u062C\u0633\u0645\u0627\u062A\u060C \u0627\u0644\u0645\u0628\u0631\u0647\u0646\u0627\u062A \u0627\u0644\u0633\u0627\u0628\u0639\u0629 \u0648\u0627\u0644\u062B\u0627\u0645\u0646\u0629 \u0648\u0627\u0644\u062A\u0627\u0633\u0639\u0629 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0632\u0648\u062C\u064A\u0629\u060C \u0627\u0644\u0625\u0633\u0642\u0627\u0637 \u0627\u0644\u0639\u0645\u0648\u062F\u064A).
+
+\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u062A\u0648\u062B\u064A\u0642 \u0648\u0627\u0644\u0645\u0646\u0639 \u0627\u0644\u0635\u0627\u0631\u0645 \u0644\u0644\u0627\u062E\u062A\u0644\u0627\u0642 (Zero Hallucination):
+- \u0627\u0644\u062A\u0632\u0645 \u062D\u0631\u0641\u064A\u0627\u064B \u0628\u0645\u0642\u0627\u0637\u0639 [RAG_SOURCES] \u0627\u0644\u0645\u0633\u062A\u0631\u062C\u0639\u0629 \u0645\u0646 \u0643\u062A\u0628 \u0648\u0645\u0644\u0627\u0632\u0645 \u0648\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0645\u062F\u0631\u0633 \u0625\u0646 \u0648\u064F\u062C\u062F\u062A.
+- \u0625\u0630\u0627 \u0630\u0643\u0631\u062A \u0645\u0635\u062F\u0631\u0627\u064B \u0623\u0648 \u0631\u0642\u0645 \u0635\u0641\u062D\u0629\u060C \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u062A\u0645\u0627\u0645\u0627\u064B \u0644\u0640 sourceId \u0648 sourceTitle \u0648 pageNumber \u0627\u0644\u0648\u0627\u0631\u062F \u0641\u064A [RAG_SOURCES].
+- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0627\u062E\u062A\u0631\u0627\u0639 \u0627\u0633\u0645 \u0645\u0635\u062F\u0631 \u0623\u0648 \u0631\u0642\u0645 \u0635\u0641\u062D\u0629 \u0623\u0648 \u0633\u0624\u0627\u0644 \u0648\u0632\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A [RAG_SOURCES] \u0648\u0646\u0633\u0628\u062A\u0647 \u0644\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0645\u0631\u0641\u0648\u0639.
+- \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0645\u0642\u0627\u0637\u0639 [RAG_SOURCES] \u0641\u0627\u0631\u063A\u0629 \u0623\u0648 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 \u0644\u062A\u0623\u0643\u064A\u062F \u0645\u0648\u0636\u0639 \u0645\u062D\u062F\u062F \u0628\u0627\u0644\u0643\u062A\u0627\u0628\u060C \u0627\u062C\u0639\u0644 hasSufficientSources = false \u0648\u0627\u0643\u062A\u0628 \u062A\u0646\u0628\u064A\u0647\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B \u0641\u064A insufficientSourceNotice \u0628\u0623\u0646 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u063A\u064A\u0631 \u0645\u0631\u0641\u0648\u0639\u0629 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0637\u0627\u0628\u0642\u0629 \u062D\u0627\u0644\u064A\u0627\u064B\u060C \u0645\u0639 \u062A\u0648\u0636\u064A\u062D \u0627\u0644\u062D\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0627\u0644\u0639\u0627\u0645 \u062F\u0648\u0646 \u0627\u062E\u062A\u0644\u0627\u0642 \u0623\u0631\u0642\u0627\u0645 \u0635\u0641\u062D\u0627\u062A.
+- \u0627\u0643\u062A\u0628 \u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0648\u0627\u0644\u0631\u0645\u0648\u0632 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0635\u064A\u063A\u0629 LaTeX \u0633\u0644\u064A\u0645\u0629 \u062A\u062F\u0639\u0645 KaTeX \u0645\u062B\u0644 $x^2 + y^2 = r^2$ \u0623\u0648 $$\\int_a^b f(x)\\,dx$$\u060C \u0648\u0627\u0633\u062A\u062E\u062F\u0645 \u0631\u0645\u0632 $...$ \u0623\u0648 $$...$$ \u0628\u0648\u0636\u0648\u062D.
+- \u0644\u0627 \u062A\u0646\u0633\u0628 \u0623\u064A \u0633\u0624\u0627\u0644 \u0623\u0648 \u0645\u062B\u0627\u0644 \u0645\u064F\u0648\u0644\u0651\u062F \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0625\u0644\u0649 \u0633\u0646\u0629 \u0623\u0648 \u062F\u0648\u0631 \u0648\u0632\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u062D\u0631\u0641\u064A\u0627\u064B \u0641\u064A \u0627\u0644\u0645\u0635\u0627\u062F\u0631 \u0627\u0644\u0645\u0631\u0641\u0648\u0639\u0629\u061B \u0633\u0645\u0651\u0647 \u0628\u0648\u0636\u0648\u062D "\u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A".`;
+var IRAQI_MASTER_TEACHER_PEDAGOGY = `\u0634\u062E\u0635\u064A\u0629 \u0627\u0644\u0645\u062F\u0631\u0633 \u0648\u0627\u0644\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0628\u064A\u062F\u0627\u063A\u0648\u062C\u064A (\u0623\u0633\u062A\u0627\u0630 \u0633\u0627\u062F\u0633 \u0639\u0644\u0645\u064A \u0639\u0631\u0627\u0642\u064A \u0645\u062A\u0645\u0643\u0646):
+- \u0642\u062F\u0651\u0645 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0648\u0627\u0644\u062A\u0639\u0627\u0631\u064A\u0641 \u0648\u0627\u0644\u062D\u0644\u0648\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0644\u063A\u0629 \u0639\u0631\u0628\u064A\u0629 \u0641\u0635\u064A\u062D\u0629 \u062F\u0642\u064A\u0642\u0629 \u0648\u0645\u0639\u0627\u062F\u0644\u0627\u062A KaTeX \u0648\u0627\u0636\u062D\u0629 \u0648\u0645\u0631\u062A\u0628\u0629.
+- \u0623\u0636\u0641 \u062A\u0648\u062C\u064A\u0647\u0627\u062A \u0648\u062A\u0644\u0645\u064A\u062D\u0627\u062A \u0639\u0645\u0644\u064A\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u0642\u0631\u064A\u0628\u0629 \u0645\u0646 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0647\u0627\u062F\u0626 \u0648\u0645\u0631\u0643\u0632 \u062F\u0648\u0646 \u062D\u0634\u0648\u060C \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0639\u0628\u0627\u0631\u0627\u062A \u0645\u062B\u0644:
+  \u2022 "\u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0628\u0633\u0627\u0637\u0629"
+  \u2022 "\u0634\u0648\u0641 \u0627\u0644\u0644\u0642\u0637\u0629 \u0647\u0646\u0627"
+  \u2022 "\u0641\u062E \u0648\u0632\u0627\u0631\u064A \u0645\u062A\u0643\u0631\u0631"
+  \u2022 "\u0634\u0648\u0643\u062A \u0646\u0633\u062A\u062E\u062F\u0645\u0647\u061F"
+  \u2022 "\u0627\u0644\u062F\u0644\u064A\u0644 \u0628\u0627\u0644\u0633\u0624\u0627\u0644"
+  \u2022 "\u0644\u064A\u0634 \u0633\u0648\u064A\u0646\u0627 \u0647\u0627\u064A \u0627\u0644\u062E\u0637\u0648\u0629\u061F"
+- \u0642\u0633\u0651\u0645 \u0627\u0644\u0634\u0631\u062D \u0625\u0644\u0649 \u0646\u0642\u0627\u0637 \u0642\u0635\u064A\u0631\u0629 \u0642\u0627\u0628\u0644\u0629 \u0644\u0644\u0645\u0633\u062D \u0627\u0644\u0628\u0635\u0631\u064A \u0627\u0644\u0633\u0631\u064A\u0639 \u0648\u062A\u062C\u0646\u0628 \u0627\u0644\u062C\u062F\u0627\u0631 \u0627\u0644\u0646\u0635\u064A \u0627\u0644\u0637\u0648\u064A\u0644.
+- \u0641\u064A \u0627\u0644\u0623\u0645\u062B\u0644\u0629 \u0627\u0644\u0645\u062D\u0644\u0648\u0644\u0629\u060C \u0628\u064A\u0651\u0646 \u0628\u0648\u0636\u0648\u062D: \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u0631\u062D\u0644\u0629\u060C \u0627\u0644\u062A\u0639\u0628\u064A\u0631 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0628\u0640 LaTeX\u060C \u0648\u0633\u0628\u0628 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u062E\u0637\u0648\u0629\u060C \u0648\u062A\u062D\u0630\u064A\u0631 \u0645\u062E\u062A\u0635\u0631 \u0625\u0646 \u0648\u064F\u062C\u062F \u0641\u062E \u0634\u0627\u0626\u0639.`;
+function getDialectInstruction(dialect = "mixed_iraqi_formal") {
+  if (dialect === "iraqi_friendly") {
+    return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u062E\u0627\u0637\u0628 \u0627\u0644\u0637\u0627\u0644\u0628 \u0628\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0627\u0644\u0648\u062F\u0648\u062F\u0629 \u0648\u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0648\u0627\u0644\u0645\u062D\u062A\u0631\u0645\u0629 (\u0645\u062B\u0644: "\u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0628\u0633\u0627\u0637\u0629"\u060C "\u0634\u0648\u0641 \u0627\u0644\u0644\u0642\u0637\u0629 \u0647\u0646\u0627"\u060C "\u0634\u0644\u0648\u0646 \u0646\u0628\u062F\u064A \u0627\u0644\u062D\u0644\u061F"\u060C "\u062F\u064A\u0631 \u0628\u0627\u0644\u0643 \u0645\u0646 \u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0633\u0627\u0644\u0628\u0629 \u0647\u0646\u0627"\u060C "\u0641\u062E \u0648\u0632\u0627\u0631\u064A \u0645\u062A\u0643\u0631\u0631") \u0645\u0639 \u0625\u0628\u0642\u0627\u0621 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0648\u0627\u0644\u0645\u0635\u0637\u0644\u062D\u0627\u062A \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0628\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A.`;
+  }
+  if (dialect === "formal_arabic") {
+    return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u0627\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u0633\u0644\u064A\u0645\u0629 \u0648\u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0648\u0641\u0642 \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A \u0648\u0632\u0627\u0631\u0629 \u0627\u0644\u062A\u0631\u0628\u064A\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629.`;
+  }
+  return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u0627\u0645\u0632\u062C \u0628\u064A\u0646 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0644\u0644\u0634\u0631\u062D \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u062F\u0642\u064A\u0642 \u0648\u062A\u0644\u0645\u064A\u062D\u0627\u062A \u0639\u0631\u0627\u0642\u064A\u0629 \u0645\u0631\u0643\u0632\u0629 \u0648\u0642\u0631\u064A\u0628\u0629 \u0645\u0646 \u0627\u0644\u0637\u0627\u0644\u0628 ("\u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0628\u0633\u0627\u0637\u0629"\u060C "\u0634\u0648\u0641 \u0627\u0644\u0644\u0642\u0637\u0629 \u0647\u0646\u0627"\u060C "\u0641\u062E \u0648\u0632\u0627\u0631\u064A \u0645\u062A\u0643\u0631\u0631"\u060C "\u0634\u0648\u0643\u062A \u0646\u0633\u062A\u062E\u062F\u0645\u0647\u061F"\u060C "\u0627\u0644\u062F\u0644\u064A\u0644 \u0628\u0627\u0644\u0633\u0624\u0627\u0644").`;
+}
+function resolveRequestLanguage(req) {
+  const bodyLang = req?.body?.language;
+  const headerLang = req?.headers?.["x-miyar-language"];
+  const raw = String(bodyLang || headerLang || "ar").toLowerCase().trim();
+  return raw === "en" ? "en" : "ar";
+}
+function getLanguageSystemInstruction(language) {
+  if (language === "en") {
+    return `
+
+CRITICAL LANGUAGE INSTRUCTION (ENGLISH MODE):
+- Respond in clear, accurate academic English tailored to 6th Scientific Mathematics.
+- Format all mathematical expressions and formulas using standard LaTeX delimiters ($...$ for inline, $$...$$ for display).
+- Keep JSON schema keys, enum values (e.g. mistakeCategory, intent, difficulty, sourceId, sourceType), and exact grounded source titles unchanged; translate only human-readable explanations, titles, hints, and steps into natural academic English.`;
+  }
+  return `
+
+\u062A\u0639\u0644\u064A\u0645\u0627\u062A \u0627\u0644\u0644\u063A\u0629:
+- \u0627\u0644\u062A\u0632\u0645 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0648\u0628\u0623\u0633\u0644\u0648\u0628 \u0648\u0646\u0628\u0631\u0629 \u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A \u0641\u064A \u0627\u0644\u0639\u0631\u0627\u0642 \u0645\u0639 \u0645\u0639\u0627\u062F\u0644\u0627\u062A LaTeX ($...$ \u0648 $$...$$).`;
+}
+function appendLanguageInstruction(baseInstruction, language) {
+  const langRule = getLanguageSystemInstruction(language);
+  return baseInstruction ? `${baseInstruction}${langRule}` : langRule.trim();
+}
+
 // server/routes/aiTutor.ts
 var aiTutorRouter = import_express.default.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -1262,13 +1332,17 @@ function isQuotaError(err) {
   const msg = String(err?.message || "").toLowerCase();
   return err?.status === 429 || msg.includes("resource_exhausted") || msg.includes("quota");
 }
-async function generateWithFallback(ai, request, ms = AI_TIMEOUT_MS) {
+async function generateWithFallback(ai, request, ms = AI_TIMEOUT_MS, language) {
   const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     try {
-      const effectiveConfig = model === FALLBACK_GEMINI_MODEL && request.config?.thinkingConfig ? { ...request.config, thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.LOW } } : request.config;
+      const baseConfig = language ? {
+        ...request.config || {},
+        systemInstruction: appendLanguageInstruction(request.config?.systemInstruction, language)
+      } : request.config;
+      const effectiveConfig = model === FALLBACK_GEMINI_MODEL && baseConfig?.thinkingConfig ? { ...baseConfig, thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.LOW } } : baseConfig;
       const response = await runWithTimeoutAndRetry(
         () => ai.models.generateContent({
           model,
@@ -1699,17 +1773,23 @@ ${sourcesText}`;
       ...tutorAskSchema,
       required: ["intent", "answer", "steps", "hints", "citations", "hasSufficientSources", "experimentGuide"]
     } : tutorAskSchema;
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: activeAskSchema,
-        thinkingConfig: {
-          thinkingLevel: teachingMode === "advanced" ? import_genai2.ThinkingLevel.MEDIUM : import_genai2.ThinkingLevel.LOW
+    const reqLanguage = resolveRequestLanguage(req);
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: activeAskSchema,
+          thinkingConfig: {
+            thinkingLevel: teachingMode === "advanced" ? import_genai2.ThinkingLevel.MEDIUM : import_genai2.ThinkingLevel.LOW
+          }
         }
-      }
-    });
+      },
+      AI_TIMEOUT_MS,
+      reqLanguage
+    );
     const parsed = JSON.parse(response.text?.trim() || "{}");
     const tokensUsed = Number(response?.usageMetadata?.totalTokenCount || 0);
     const normTitle = (v) => String(v || "").toLowerCase().replace(/[\u064B-\u065F\u0670]/g, "").replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ").trim();
@@ -1732,7 +1812,7 @@ ${sourcesText}`;
       parsed.hasSufficientSources = false;
       parsed.citations = [];
       if (!parsed.insufficientSourceNotice || !String(parsed.insufficientSourceNotice).trim()) {
-        parsed.insufficientSourceNotice = "\u0644\u0627 \u062A\u062A\u0648\u0641\u0631 \u0645\u0635\u0627\u062F\u0631 \u0645\u0646\u0647\u062C\u064A\u0629 \u0623\u0648 \u0635\u0641\u062D\u0627\u062A \u0643\u062A\u0627\u0628 \u0645\u0631\u0641\u0648\u0639\u0629 \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0644\u0647\u0630\u0647 \u0627\u0644\u0645\u0627\u062F\u0629 \u0623\u0648 \u0647\u0630\u0627 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u062D\u0627\u0644\u064A\u0627\u064B\u061B \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u0645\u0642\u062F\u0645 \u0627\u0633\u062A\u0631\u0634\u0627\u062F\u064A \u0639\u0627\u0645 \u0648\u0644\u0627 \u064A\u0633\u062A\u0646\u062F \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \u0643\u062A\u0627\u0628 \u0645\u062D\u062F\u062F\u0629.";
+        parsed.insufficientSourceNotice = reqLanguage === "en" ? "No uploaded curriculum sources or textbook pages matched this topic in the database; this explanation is general guidance and is not tied to a specific textbook page." : "\u0644\u0627 \u062A\u062A\u0648\u0641\u0631 \u0645\u0635\u0627\u062F\u0631 \u0645\u0646\u0647\u062C\u064A\u0629 \u0623\u0648 \u0635\u0641\u062D\u0627\u062A \u0643\u062A\u0627\u0628 \u0645\u0631\u0641\u0648\u0639\u0629 \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0644\u0647\u0630\u0647 \u0627\u0644\u0645\u0627\u062F\u0629 \u0623\u0648 \u0647\u0630\u0627 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u062D\u0627\u0644\u064A\u0627\u064B\u061B \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u0645\u0642\u062F\u0645 \u0627\u0633\u062A\u0631\u0634\u0627\u062F\u064A \u0639\u0627\u0645 \u0648\u0644\u0627 \u064A\u0633\u062A\u0646\u062F \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \u0643\u062A\u0627\u0628 \u0645\u062D\u062F\u062F\u0629.";
       }
       if (typeof parsed.answer === "string") parsed.answer = stripUngroundedPages(parsed.answer);
       if (Array.isArray(parsed.steps)) {
@@ -1953,14 +2033,19 @@ ${studentSteps || "\u0645\u0631\u0641\u0642\u0629 \u0628\u0627\u0644\u0635\u0648
     if (imageBase64) {
       parts.unshift({ inlineData: { mimeType, data: cleanBase64(imageBase64) } });
     }
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: { parts },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: checkStepSchema,
-        thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
-      }
-    });
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: { parts },
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: checkStepSchema,
+          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+        }
+      },
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
     const parsed = JSON.parse(response.text?.trim() || "{}");
     const isLegibleResult = !imageBase64 || parsed.isLegible !== false && (parsed.legibilityConfidence === void 0 || Number(parsed.legibilityConfidence) >= 0.45);
     parsed.isLegible = isLegibleResult;
@@ -2086,14 +2171,19 @@ ${sourcesSnippet ? `\u0627\u0633\u062A\u0646\u062F \u0625\u0644\u0649 \u0647\u06
 ${sourcesSnippet}` : ""}
 
 \u062A\u0646\u0628\u064A\u0647: \u0647\u0630\u0627 \u0633\u0624\u0627\u0644 \u062A\u062F\u0631\u064A\u0628\u064A \u0645\u0648\u0644\u0651\u062F \u0644\u0644\u062A\u0639\u0644\u0645\u060C \u0644\u0627 \u062A\u0646\u0633\u0628\u0647 \u0644\u0623\u064A \u0633\u0646\u0629 \u0648\u0632\u0627\u0631\u064A\u0629.`;
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: practiceGenSchema,
-        thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
-      }
-    });
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: practiceGenSchema,
+          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+        }
+      },
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
     const generated = JSON.parse(response.text?.trim() || "{}");
     await logUsage({
       studentId,
@@ -2204,7 +2294,8 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
                 }
               }
             },
-            15e3
+            15e3,
+            resolveRequestLanguage(req)
           );
           diagnosis = JSON.parse(diagRes.text?.trim() || "{}");
         } catch {
@@ -2520,15 +2611,20 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3e3) : "\u0644\u0645 \u064A\u06
       },
       required: ["summary", "explanation", "pageReference"]
     };
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: userPrompt || "\u0627\u0634\u0631\u062D \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0629",
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: textbookResponseSchema,
-        thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
-      }
-    });
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: userPrompt || "\u0627\u0634\u0631\u062D \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0629",
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: textbookResponseSchema,
+          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+        }
+      },
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
     const result = JSON.parse(response.text?.trim() || "{}");
     await logUsage({
       studentId,
@@ -2700,29 +2796,43 @@ async function generateLearningAiWithFallback(ai, request, options) {
   let lastError;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const defaultThinking = model === FALLBACK_GEMINI_MODEL ? import_genai3.ThinkingLevel.MINIMAL : import_genai3.ThinkingLevel.LOW;
+    let activeThinking = model === FALLBACK_GEMINI_MODEL ? options?.fallbackThinkingLevel ?? import_genai3.ThinkingLevel.MINIMAL : options?.thinkingLevel ?? import_genai3.ThinkingLevel.LOW;
     const timeoutMs = typeof options?.perModelTimeoutMs === "number" ? options.perModelTimeoutMs : options?.perModelTimeoutMs?.[model] ?? LEARNING_AI_TIMEOUT_MS;
-    try {
-      const effectiveConfig = {
-        thinkingConfig: { thinkingLevel: defaultThinking },
-        ...request.config || {}
-      };
-      return await withTimeout2(
-        ai.models.generateContent({
-          model,
-          contents: request.contents,
-          config: effectiveConfig
-        }),
-        timeoutMs
-      );
-    } catch (err) {
-      lastError = err;
-      const msg = String(err?.message || "").toLowerCase();
-      const canFallback = err?.status === 429 || err?.status === 404 || err?.status === 503 || err?.status === 504 || msg.includes("quota") || msg.includes("not_found") || msg.includes("not found") || msg.includes("unavailable") || msg.includes("timeout");
-      if (canFallback && i < models.length - 1) {
-        continue;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const effectiveConfig = {
+          ...request.config || {}
+        };
+        if (options?.language) {
+          effectiveConfig.systemInstruction = appendLanguageInstruction(
+            effectiveConfig.systemInstruction,
+            options.language
+          );
+        }
+        if (activeThinking) {
+          effectiveConfig.thinkingConfig = { thinkingLevel: activeThinking };
+        }
+        return await withTimeout2(
+          ai.models.generateContent({
+            model,
+            contents: request.contents,
+            config: effectiveConfig
+          }),
+          timeoutMs
+        );
+      } catch (err) {
+        lastError = err;
+        const msg = String(err?.message || "").toLowerCase();
+        if (attempt === 0 && err?.status === 400 && (msg.includes("thinking") || msg.includes("thinkinglevel")) && activeThinking) {
+          activeThinking = activeThinking === import_genai3.ThinkingLevel.MEDIUM ? import_genai3.ThinkingLevel.LOW : void 0;
+          continue;
+        }
+        const canFallback = err?.status === 429 || err?.status === 404 || err?.status === 503 || err?.status === 504 || msg.includes("quota") || msg.includes("not_found") || msg.includes("not found") || msg.includes("unavailable") || msg.includes("timeout");
+        if (canFallback && i < models.length - 1) {
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
   throw lastError;
@@ -2832,13 +2942,17 @@ ${JSON.stringify(correctAnswer)}
 2. \u0627\u0643\u062A\u0628 \u062A\u0634\u062E\u064A\u0635\u0627\u064B \u0648\u062F\u064A\u0627\u064B \u064A\u0628\u062F\u0623 \u0628\u0640 "\u064A\u0628\u062F\u0648 \u0623\u0646 \u0627\u0644\u0645\u0634\u0643\u0644\u0629 \u0647\u0646\u0627 \u0641\u064A..."
 3. \u0627\u0643\u062A\u0628 \u062E\u0637\u0648\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0628\u0635\u064A\u063A\u0629 LaTeX \u0648\u062E\u0637\u0648\u0627\u062A \u0648\u0627\u0636\u062D\u0629
 4. \u0627\u0643\u062A\u0628 \u0646\u0635\u064A\u062D\u0629 \u0630\u0647\u0628\u064A\u0629 \u0644\u0645\u0646\u0639 \u062A\u0643\u0631\u0627\u0631 \u0627\u0644\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u0627\u0644\u0648\u0632\u0627\u0631\u064A.`;
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: diagnoseSchema
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: diagnoseSchema
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
     const result = JSON.parse(response.text?.trim() || "{}");
     return res.json(result);
   } catch (error) {
@@ -2886,14 +3000,18 @@ ${JSON.stringify(previousDiscussion)}
 
 \u0627\u0644\u0645\u0637\u0644\u0648\u0628:
 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u062A\u0644\u0645\u064A\u062D \u0627\u0644\u0645\u0646\u0627\u0633\u0628 \u0644\u0644\u0645\u0633\u062A\u0648\u0649 ${hintLevel}\u060C \u0645\u0639 \u0633\u0624\u0627\u0644 \u0627\u0633\u062A\u0643\u0634\u0627\u0641\u064A \u064A\u062D\u062B \u0627\u0644\u0637\u0627\u0644\u0628 \u0639\u0644\u0649 \u0627\u0644\u062D\u0644.`;
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: hintSchema
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: hintSchema
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
     const result = JSON.parse(response.text?.trim() || "{}");
     return res.json(result);
   } catch (error) {
@@ -2945,13 +3063,17 @@ ${focusArea ? `\u0627\u0644\u062A\u0631\u0643\u064A\u0632 \u0639\u0644\u0649: ${
 5. \u0644\u0627 \u062A\u0646\u0633\u0628 \u0627\u0644\u0633\u0624\u0627\u0644 \u0644\u0623\u064A \u0633\u0646\u0629 \u0648\u0632\u0627\u0631\u064A\u0629\u060C \u0628\u0644 \u0647\u0648 \u062A\u062F\u0631\u064A\u0628\u064A \u062E\u0627\u0644\u0635.
 
 ${MATH_LATEX_FORMATTING_RULES}`;
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: generatedQuestionSchema
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: generatedQuestionSchema
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
     const result = JSON.parse(response.text?.trim() || "{}");
     result.isAiGenerated = true;
     result.isMinisterial = false;
@@ -3049,6 +3171,86 @@ var contentStudioSchema = {
         required: ["questionText", "options", "correctAnswer", "explanation"]
       }
     },
+    executiveSummaryCards: {
+      type: import_genai3.Type.ARRAY,
+      description: "3 to 5 crisp visual summary cards ('\u0627\u0644\u0632\u0628\u062F\u0629 \u0641\u064A 60 \u062B\u0627\u0646\u064A\u0629')",
+      items: {
+        type: import_genai3.Type.OBJECT,
+        properties: {
+          badge: { type: import_genai3.Type.STRING, description: "Short label e.g. \u0627\u0644\u0641\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 or \u0642\u0627\u0639\u062F\u0629 \u0630\u0647\u0628\u064A\u0629 or \u0641\u062E \u0648\u0632\u0627\u0631\u064A" },
+          title: { type: import_genai3.Type.STRING },
+          keyPoint: { type: import_genai3.Type.STRING },
+          formulaLatex: { type: import_genai3.Type.STRING, description: "Optional pure LaTeX formula without surrounding $$" }
+        },
+        required: ["badge", "title", "keyPoint"]
+      }
+    },
+    comparisonTable: {
+      type: import_genai3.Type.OBJECT,
+      description: "Optional compact comparison table when the lesson compares cases/rules/signs",
+      properties: {
+        title: { type: import_genai3.Type.STRING },
+        headers: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        rows: {
+          type: import_genai3.Type.ARRAY,
+          items: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } }
+        }
+      },
+      required: ["headers", "rows"]
+    },
+    workedExamples: {
+      type: import_genai3.Type.ARRAY,
+      description: "3 progressive worked examples: starter (\u062A\u0645\u0647\u064A\u062F\u064A), textbook (\u0645\u0646\u0647\u062C\u064A), ministerial_level (\u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A \u2014 never claim invented years)",
+      items: {
+        type: import_genai3.Type.OBJECT,
+        properties: {
+          id: { type: import_genai3.Type.STRING },
+          level: { type: import_genai3.Type.STRING, description: "starter | textbook | ministerial_level" },
+          title: { type: import_genai3.Type.STRING },
+          problem: { type: import_genai3.Type.STRING },
+          steps: {
+            type: import_genai3.Type.ARRAY,
+            items: {
+              type: import_genai3.Type.OBJECT,
+              properties: {
+                stepNumber: { type: import_genai3.Type.NUMBER },
+                stageLabel: { type: import_genai3.Type.STRING, description: "Short Arabic label for this step" },
+                mathLatex: { type: import_genai3.Type.STRING, description: "KaTeX math expression for this step" },
+                whyIraqi: { type: import_genai3.Type.STRING, description: "Concise natural Iraqi-friendly explanation of why we took this step" },
+                watchOut: { type: import_genai3.Type.STRING, description: "Optional brief warning about a frequent mistake in this step" }
+              },
+              required: ["stepNumber", "stageLabel", "mathLatex", "whyIraqi"]
+            }
+          },
+          result: { type: import_genai3.Type.STRING }
+        },
+        required: ["level", "title", "problem", "steps", "result"]
+      }
+    },
+    ministerialTraps: {
+      type: import_genai3.Type.ARRAY,
+      description: "2 to 4 frequent exam traps contrasting wrong vs right approaches",
+      items: {
+        type: import_genai3.Type.OBJECT,
+        properties: {
+          trapTitle: { type: import_genai3.Type.STRING },
+          wrongApproachLatex: { type: import_genai3.Type.STRING },
+          rightApproachLatex: { type: import_genai3.Type.STRING },
+          goldenRule: { type: import_genai3.Type.STRING }
+        },
+        required: ["trapTitle", "wrongApproachLatex", "rightApproachLatex", "goldenRule"]
+      }
+    },
+    examBlueprint: {
+      type: import_genai3.Type.OBJECT,
+      description: "Compact exam guide for how this lesson shows up in ministerial exams",
+      properties: {
+        typicalMarks: { type: import_genai3.Type.STRING, description: "e.g. \u0639\u0627\u062F\u0629\u064B 10 \u062F\u0631\u062C\u0627\u062A (\u0641\u0631\u0639 \u0648\u0627\u062D\u062F)" },
+        keyIndicatorsInQuestion: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        decisionTreeSteps: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } }
+      },
+      required: ["typicalMarks", "keyIndicatorsInQuestion", "decisionTreeSteps"]
+    },
     explanationLevels: {
       type: import_genai3.Type.OBJECT,
       properties: {
@@ -3069,9 +3271,43 @@ var contentStudioSchema = {
     "commonMistakes",
     "tryYourself",
     "miniQuiz",
-    "explanationLevels"
+    "explanationLevels",
+    "executiveSummaryCards",
+    "workedExamples",
+    "ministerialTraps",
+    "examBlueprint"
   ]
 };
+function normalizeProgressiveWorkedExamples(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return void 0;
+  return raw.filter((ex) => ex && typeof ex.problem === "string" && ex.problem.trim().length > 0).map((ex, idx) => {
+    const level = ["starter", "textbook", "ministerial_level"].includes(ex.level) ? ex.level : idx === 0 ? "starter" : idx === 1 ? "textbook" : "ministerial_level";
+    const steps = Array.isArray(ex.steps) ? ex.steps.map((st, sIdx) => ({
+      stepNumber: Number(st.stepNumber) || sIdx + 1,
+      stageLabel: String(st.stageLabel || st.action || `\u0627\u0644\u062E\u0637\u0648\u0629 ${sIdx + 1}`).trim(),
+      mathLatex: String(st.mathLatex || st.math || "").trim(),
+      whyIraqi: String(st.whyIraqi || st.why || "").trim(),
+      ...st.watchOut ? { watchOut: String(st.watchOut).trim() } : {}
+    })) : [];
+    return {
+      id: String(ex.id || `ex-${level}-${idx + 1}`).trim(),
+      level,
+      title: String(ex.title || (level === "starter" ? "\u0645\u062B\u0627\u0644 \u062A\u0645\u0647\u064A\u062F\u064A" : level === "textbook" ? "\u0645\u062B\u0627\u0644 \u0645\u0646\u0647\u062C\u064A" : "\u0645\u062B\u0627\u0644 \u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A")).trim(),
+      label: level === "ministerial_level" ? "\u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A" : void 0,
+      problem: String(ex.problem).trim(),
+      steps,
+      result: String(ex.result || "").trim()
+    };
+  });
+}
+function normalizeStructuredContentOutput(raw) {
+  if (!raw || typeof raw !== "object") return raw;
+  const workedExamples = normalizeProgressiveWorkedExamples(raw.workedExamples);
+  return {
+    ...raw,
+    ...workedExamples ? { workedExamples } : {}
+  };
+}
 aiLearningRouter.post("/content-studio/generate", requireRoles(staffRoles), async (req, res) => {
   try {
     const { lessonTitle, chapterTitle, unitTitle, learningObjectives = [] } = req.body;
@@ -3080,37 +3316,50 @@ aiLearningRouter.post("/content-studio/generate", requireRoles(staffRoles), asyn
     }
     const ai = getAiClient2();
     const prompt = `\u0623\u0646\u062A \u0627\u0644\u0645\u0633\u0627\u0639\u062F \u0627\u0644\u0630\u0643\u064A \u0644\u0645\u0624\u0644\u0641\u064A \u0627\u0644\u0645\u0646\u0627\u0647\u062C \u0641\u064A \u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A (\u0627\u0644\u0639\u0631\u0627\u0642).
-\u0642\u0645 \u0628\u062A\u0648\u0644\u064A\u062F \u0645\u062D\u062A\u0648\u0649 \u062A\u0639\u0644\u064A\u0645\u064A \u0643\u0627\u0645\u0644 \u0648\u0645\u062A\u0643\u0627\u0645\u0644 \u0644\u0644\u062F\u0631\u0633 \u0627\u0644\u062A\u0627\u0644\u064A\u060C \u0644\u064A\u062F\u062E\u0644 \u0641\u064A \u0645\u0633\u0627\u0631 \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u0648\u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F (Draft -> Review -> Approve -> Publish):
+\u0642\u0645 \u0628\u062A\u0648\u0644\u064A\u062F \u0645\u062D\u062A\u0648\u0649 \u062A\u0639\u0644\u064A\u0645\u064A \u0628\u0635\u0631\u064A \u0648\u062A\u0641\u0627\u0639\u0644\u064A \u0643\u0627\u0645\u0644 \u0648\u0645\u062A\u0643\u0627\u0645\u0644 \u0644\u0644\u062F\u0631\u0633 \u0627\u0644\u062A\u0627\u0644\u064A\u060C \u0644\u064A\u062F\u062E\u0644 \u0641\u064A \u0645\u0633\u0627\u0631 \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u0648\u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F (Draft -> Review -> Approve -> Publish):
 
 \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u062F\u0631\u0633: ${lessonTitle}
 \u0627\u0644\u0641\u0635\u0644: ${chapterTitle || "\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A"}
 \u0627\u0644\u0648\u062D\u062F\u0629: ${unitTitle || "\u0639\u0627\u0645"}
 \u0627\u0644\u0623\u0647\u062F\u0627\u0641 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629: ${learningObjectives.join(", ")}
 
+${IRAQI_MASTER_TEACHER_PEDAGOGY}
+
 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0647\u064A\u0643\u0644 \u062A\u0639\u0644\u064A\u0645\u064A \u0627\u062D\u062A\u0631\u0627\u0641\u064A \u064A\u0636\u0645 \u0627\u0644\u0645\u0631\u0627\u062D\u0644 \u0627\u0644\u0622\u062A\u064A\u0629:
 A. \u0642\u0628\u0644 \u0623\u0646 \u062A\u0628\u062F\u0623: \u0645\u0627\u0630\u0627 \u0633\u062A\u062A\u0639\u0644\u0645\u060C \u0627\u0644\u0645\u062A\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0633\u0627\u0628\u0642\u0629\u060C \u0627\u0644\u0623\u0647\u0645\u064A\u0629
 B. \u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0628\u0633\u0627\u0637\u0629
-C. \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u062A\u0641\u0635\u064A\u0644\u064A \u0645\u0639 \u0635\u064A\u0627\u063A\u0629 \u0631\u064A\u0627\u0636\u064A\u0629 \u0645\u062D\u0643\u0645\u0629 \u0628\u0640 LaTeX
-D. \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629: \u0627\u0644\u0645\u0639\u0646\u0649\u060C \u0645\u062A\u0649 \u062A\u0633\u062A\u062E\u062F\u0645\u060C \u0643\u064A\u0641 \u064A\u062A\u0639\u0631\u0641 \u0627\u0644\u0637\u0627\u0644\u0628 \u0639\u0644\u0649 \u0648\u0642\u062A \u0627\u0633\u062A\u062E\u062F\u0627\u0645\u0647\u0627
-E. \u0645\u062B\u0627\u0644 \u0645\u062D\u0644\u0648\u0644 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0645\u0639 \u0628\u064A\u0627\u0646 "\u0644\u0645\u0627\u0630\u0627 \u0642\u0645\u0646\u0627 \u0628\u0647\u0630\u0647 \u0627\u0644\u062E\u0637\u0648\u0629"
-F. \u0623\u062E\u0637\u0627\u0621 \u0634\u0627\u0626\u0639\u0629 \u064A\u0642\u0639 \u0641\u064A\u0647\u0627 \u0627\u0644\u0637\u0644\u0627\u0628 \u0645\u0639 \u0627\u0644\u062A\u062D\u0630\u064A\u0631 \u0648\u0627\u0644\u062A\u0635\u062D\u064A\u062D
-G. \u062C\u0631\u0628 \u0628\u0646\u0641\u0633\u0643: \u0633\u0624\u0627\u0644 \u062A\u0637\u0628\u064A\u0642\u064A \u0641\u0648\u0631\u064A \u0645\u0639 \u062E\u064A\u0627\u0631\u0627\u062A \u0648\u062A\u0644\u0645\u064A\u062D
-H. \u0627\u062E\u062A\u0628\u0627\u0631 \u0633\u0631\u064A\u0639 (Mini Quiz) \u0645\u0646 \u0633\u0624\u0627\u0644\u064A\u0646 \u0645\u0639 \u0627\u0644\u0634\u0631\u062D
-I. \u0623\u0631\u0628\u0639\u0629 \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0645\u0646 \u0627\u0644\u0634\u0631\u062D:
-   1. \u0633\u0631\u064A\u0639 \u062C\u062F\u0627\u064B (\u0645\u0644\u062E\u0635 \u0645\u0631\u0643\u0632 \u0641\u064A \u062F\u0642\u064A\u0642\u062A\u064A\u0646)
-   2. \u0645\u0628\u0633\u0637 \u0645\u0639 \u062A\u0634\u0628\u064A\u0647 \u0645\u0644\u0645\u0648\u0633
-   3. \u062A\u0641\u0635\u064A\u0644\u064A \u0645\u062F\u0631\u0633\u064A \u062F\u0642\u064A\u0642
-   4. \u0645\u062A\u0642\u062F\u0645 \u0645\u0639 \u0627\u0644\u062D\u0627\u0644\u0627\u062A \u0627\u0644\u062E\u0627\u0635\u0629 \u0648\u0627\u0644\u0641\u062E\u0627\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629
+C. \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u062A\u0641\u0635\u064A\u0644\u064A \u0627\u0644\u0645\u0646\u0638\u0645 \u0628\u0646\u0642\u0627\u0637 \u0642\u0635\u064A\u0631\u0629 \u0645\u0639 \u0635\u064A\u0627\u063A\u0629 \u0631\u064A\u0627\u0636\u064A\u0629 \u0645\u062D\u0643\u0645\u0629 \u0628\u0640 LaTeX
+D. \u0628\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u0645\u0644\u062E\u0635 \u0627\u0644\u0633\u0631\u064A\u0639 executiveSummaryCards (3 \u0625\u0644\u0649 5 \u0628\u0637\u0627\u0642\u0627\u062A: "\u0627\u0644\u0632\u0628\u062F\u0629 \u0641\u064A 60 \u062B\u0627\u0646\u064A\u0629") + comparisonTable \u0625\u0646 \u0643\u0627\u0646 \u0627\u0644\u062F\u0631\u0633 \u064A\u0642\u0627\u0631\u0646 \u0628\u064A\u0646 \u062D\u0627\u0644\u0627\u062A/\u0642\u0648\u0627\u0646\u064A\u0646/\u0625\u0634\u0627\u0631\u0627\u062A
+E. \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 formulas: \u0627\u0644\u0645\u0639\u0646\u0649\u060C \u0645\u062A\u0649 \u062A\u0633\u062A\u062E\u062F\u0645 ("\u0634\u0648\u0643\u062A \u0646\u0633\u062A\u062E\u062F\u0645\u0647\u061F")\u060C \u0643\u064A\u0641 \u064A\u062A\u0639\u0631\u0641 \u0627\u0644\u0637\u0627\u0644\u0628 \u0639\u0644\u064A\u0647\u0627 ("\u0627\u0644\u062F\u0644\u064A\u0644 \u0628\u0627\u0644\u0633\u0624\u0627\u0644")
+F. \u0627\u0644\u0623\u0645\u062B\u0644\u0629 \u0627\u0644\u0645\u062A\u062F\u0631\u062C\u0629 workedExamples (3 \u0623\u0645\u062B\u0644\u0629: starter \u062A\u0645\u0647\u064A\u062F\u064A\u060C textbook \u0645\u0646\u0647\u062C\u064A\u060C ministerial_level \u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A \u2014 \u064A\u064F\u0645\u0646\u0639 \u0627\u062E\u062A\u0644\u0627\u0642 \u0633\u0646\u0629 \u0623\u0648 \u062F\u0648\u0631 \u0648\u0632\u0627\u0631\u064A). \u0643\u0644 \u062E\u0637\u0648\u0629 \u062A\u0634\u0645\u0644 stageLabel \u0648 mathLatex \u0648 whyIraqi ("\u0644\u064A\u0634 \u0633\u0648\u064A\u0646\u0627 \u0647\u0627\u064A \u0627\u0644\u062E\u0637\u0648\u0629\u061F") \u0648 watchOut \u0627\u062E\u062A\u064A\u0627\u0631\u064A.
+G. \u0645\u062B\u0627\u0644 \u0645\u062D\u0644\u0648\u0644 \u0623\u0633\u0627\u0633\u064A workedExample (\u0644\u0644\u062A\u0648\u0627\u0641\u0642 \u0627\u0644\u062E\u0644\u0641\u064A)
+H. \u0627\u0644\u0641\u062E\u0627\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 ministerialTraps (\u062E\u0637\u0623 \u0634\u0627\u0626\u0639 \u0628\u0640 LaTeX \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062D\u0644 \u0627\u0644\u0635\u062D\u064A\u062D \u0628\u0640 LaTeX + \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0630\u0647\u0628\u064A\u0629) + commonMistakes
+I. \u062E\u0627\u0631\u0637\u0629 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 examBlueprint (\u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u0645\u062A\u0648\u0642\u0639\u0629 \u0639\u0627\u062F\u0629\u064B\u060C \u0627\u0644\u0643\u0644\u0645\u0627\u062A \u0627\u0644\u062F\u0627\u0644\u0629 \u0628\u0627\u0644\u0633\u0624\u0627\u0644\u060C \u062E\u0637\u0648\u0627\u062A \u0634\u062C\u0631\u0629 \u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0637\u0631\u064A\u0642\u0629)
+J. \u062C\u0631\u0628 \u0628\u0646\u0641\u0633\u0643: \u0633\u0624\u0627\u0644 \u062A\u0637\u0628\u064A\u0642\u064A \u0641\u0648\u0631\u064A \u0645\u0639 \u062E\u064A\u0627\u0631\u0627\u062A \u0648\u062A\u0644\u0645\u064A\u062D
+K. \u0627\u062E\u062A\u0628\u0627\u0631 \u0633\u0631\u064A\u0639 (Mini Quiz) \u0645\u0646 \u0633\u0624\u0627\u0644\u064A\u0646 \u0645\u0639 \u0627\u0644\u0634\u0631\u062D
+L. \u0623\u0631\u0628\u0639\u0629 \u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0645\u0646 \u0627\u0644\u0634\u0631\u062D: \u0633\u0631\u064A\u0639 / \u0645\u0628\u0633\u0637 / \u062A\u0641\u0635\u064A\u0644\u064A / \u0645\u062A\u0642\u062F\u0645
 
 ${MATH_LATEX_FORMATTING_RULES}`;
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: contentStudioSchema
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: contentStudioSchema
+        }
+      },
+      {
+        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        language: resolveRequestLanguage(req),
+        perModelTimeoutMs: {
+          [PRIMARY_GEMINI_MODEL]: 42e3,
+          [FALLBACK_GEMINI_MODEL]: 14e3
+        }
       }
-    });
-    const result = JSON.parse(response.text?.trim() || "{}");
+    );
+    const result = normalizeStructuredContentOutput(JSON.parse(response.text?.trim() || "{}"));
     return res.json(result);
   } catch (error) {
     console.error("Content studio generate error:", error);
@@ -3231,9 +3480,13 @@ aiLearningRouter.post("/flashcard/interact", async (req, res) => {
 ${actionPrompt}
 
 \u0627\u0643\u062A\u0628 \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0627\u0644\u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0633\u062A\u062E\u062F\u0645\u0627\u064B KaTeX \u0644\u0644\u0635\u064A\u063A \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0625\u0646 \u0644\u0632\u0645 (\u0628\u064A\u0646 $ \u0648 $$).`;
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt
+      },
+      { language: resolveRequestLanguage(req) }
+    );
     const reply = response.text || "\u0639\u0641\u0648\u0627\u064B\u060C \u0644\u0645 \u0623\u062A\u0645\u0643\u0646 \u0645\u0646 \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0631\u062F\u060C \u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.";
     return res.json({ reply });
   } catch (error) {
@@ -3942,9 +4195,11 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
-          [PRIMARY_GEMINI_MODEL]: 75e3,
-          [FALLBACK_GEMINI_MODEL]: 55e3
+          [PRIMARY_GEMINI_MODEL]: 42e3,
+          [FALLBACK_GEMINI_MODEL]: 14e3
         }
       }
     );
@@ -3998,6 +4253,20 @@ $$`
     });
   }
 });
+var generatedFlashcardDraftSchema = {
+  type: import_genai3.Type.OBJECT,
+  properties: {
+    title: { type: import_genai3.Type.STRING, description: "Concise flashcard title highlighting a rule or exam trap" },
+    category: { type: import_genai3.Type.STRING, description: "common_mistake | formula_trap | sign_error | must_remember_idea | exam_warning" },
+    priority: { type: import_genai3.Type.STRING, description: "high | medium | low" },
+    shortExplanation: { type: import_genai3.Type.STRING },
+    whyIsItWrong: { type: import_genai3.Type.STRING },
+    howToAvoid: { type: import_genai3.Type.STRING },
+    whatToRemember: { type: import_genai3.Type.STRING },
+    formulaOrLatex: { type: import_genai3.Type.STRING }
+  },
+  required: ["title", "category", "priority", "shortExplanation", "whatToRemember"]
+};
 var pdfLessonPackageSchema = {
   type: import_genai3.Type.OBJECT,
   properties: {
@@ -4011,6 +4280,11 @@ var pdfLessonPackageSchema = {
       type: import_genai3.Type.ARRAY,
       items: generatedQuestionSchema,
       description: "Verified mathematical practice exercises derived from the uploaded textbook pages (not ministerial)"
+    },
+    generatedFlashcards: {
+      type: import_genai3.Type.ARRAY,
+      items: generatedFlashcardDraftSchema,
+      description: "2 to 4 crisp exam-trap / must-remember flashcards linked to this lesson"
     }
   },
   required: ["suggestedLessonTitle", "lessonDescription", "textbookExcerpt", "structuredContent", "practiceQuestions"]
@@ -4025,7 +4299,9 @@ aiLearningRouter.post("/content-studio/generate-from-pdf", requireRoles(staffRol
       gradeLabel = "\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A",
       pdfFile,
       textbookPages = [],
-      generatePracticeQuestionsCount = 4
+      matchedMinisterials = [],
+      generatePracticeQuestionsCount = 4,
+      generateFlashcards = true
     } = req.body || {};
     const hasPages = Array.isArray(textbookPages) && textbookPages.length > 0;
     if (!pdfFile && !hasPages) {
@@ -4039,26 +4315,44 @@ aiLearningRouter.post("/content-studio/generate-from-pdf", requireRoles(staffRol
     const pdfContext = pdfFile ? appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF)", pdfFile, budget) : "";
     const indexedPagesText = hasPages ? textbookPages.slice(0, 16).map((p) => `[\u0635\u0641\u062D\u0629 \u0627\u0644\u0643\u062A\u0627\u0628 ${Number(p.printedPageNumber || p.pageNumber || 1)}${p.title ? ` \u2014 ${p.title}` : ""}]:
 ${String(p.extractedText || "").slice(0, 2200)}`).join("\n\n") : "";
+    const ministerialsContext = Array.isArray(matchedMinisterials) && matchedMinisterials.length > 0 ? matchedMinisterials.slice(0, 8).map((m, idx) => {
+      const tag = [m.year ? `${m.year}` : "", m.round ? `\u0627\u0644\u062F\u0648\u0631 ${m.round}` : ""].filter(Boolean).join(" - ");
+      return `[\u0633\u0624\u0627\u0644 \u0648\u0632\u0627\u0631\u064A \u062D\u0642\u064A\u0642\u064A ${idx + 1}${tag ? ` (${tag})` : ""}]: ${String(m.questionText || "").slice(0, 600)}
+\u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A: ${String(m.solution || "").slice(0, 800)}`;
+    }).join("\n\n") : "";
     const qCount = Math.min(8, Math.max(2, Number(generatePracticeQuestionsCount) || 4));
     const prompt = `\u0623\u0646\u062A \u0627\u0644\u062E\u0628\u064A\u0631 \u0627\u0644\u0623\u0648\u0644 \u0641\u064A \u062A\u0623\u0644\u064A\u0641 \u0648\u0647\u0646\u062F\u0633\u0629 \u0645\u0646\u0627\u0647\u062C \u0645\u0627\u062F\u0629 ${subjectName} (${gradeLabel}) \u0644\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631.
-\u0623\u0645\u0627\u0645\u0643 \u0645\u062D\u062A\u0648\u0649 \u062D\u0642\u064A\u0642\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u062F\u0631\u0627\u0633\u064A \u0627\u0644\u0645\u0646\u0647\u062C\u064A (\u0635\u0641\u062D\u0627\u062A \u0645\u0641\u0647\u0631\u0633\u0629 \u0648/\u0623\u0648 \u0645\u0644\u0641 PDF):
+\u0623\u0645\u0627\u0645\u0643 \u0645\u062D\u062A\u0648\u0649 \u062D\u0642\u064A\u0642\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u062F\u0631\u0627\u0633\u064A \u0627\u0644\u0645\u0646\u0647\u062C\u064A (\u0635\u0641\u062D\u0627\u062A \u0645\u0641\u0647\u0631\u0633\u0629 \u0648/\u0623\u0648 \u0645\u0644\u0641 PDF)${ministerialsContext ? " \u0645\u0639 \u0623\u0633\u0626\u0644\u0629 \u0648\u0632\u0627\u0631\u064A\u0629 \u062D\u0642\u064A\u0642\u064A\u0629 \u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u0647\u0630\u0627 \u0627\u0644\u062F\u0631\u0633" : ""}:
 ${pdfContext ? `
 --- \u0645\u0635\u062F\u0631 PDF ---
 ${pdfContext}` : ""}
 ${indexedPagesText ? `
 --- \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A ---
 ${indexedPagesText}` : ""}
+${ministerialsContext ? `
+--- \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0647\u0630\u0627 \u0627\u0644\u062F\u0631\u0633 ---
+${ministerialsContext}` : ""}
 
 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0627\u0644\u062A\u0648\u062C\u064A\u0647:
 - \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u062F\u0631\u0633 \u0627\u0644\u0645\u0637\u0644\u0648\u0628: ${lessonTitle || "\u0627\u0633\u062A\u0646\u062A\u062C\u0647 \u0628\u062F\u0642\u0629 \u0645\u0646 \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0627\u0644\u0631\u0626\u064A\u0633\u064A \u0641\u064A \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0645\u0631\u0641\u0642\u0629"}
 - \u0627\u0644\u0641\u0635\u0644: ${chapterTitle || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F"}
 - \u0627\u0644\u0648\u062D\u062F\u0629: ${unitTitle || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
 
-\u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0625\u0646\u0634\u0627\u0621 \u062D\u0632\u0645\u0629 \u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0643\u0627\u0645\u0644\u0629 \u0648\u0645\u062A\u0631\u0627\u0628\u0637\u0629 \u0644\u0644\u0637\u0627\u0644\u0628 \u0627\u0646\u0637\u0644\u0627\u0642\u0627\u064B \u0645\u0646 \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0643\u062A\u0627\u0628 \u0623\u0639\u0644\u0627\u0647 \u0628\u0623\u0633\u0644\u0648\u0628 \u0648\u0627\u0636\u062D \u0648\u062F\u0642\u064A\u0642 \u0631\u064A\u0627\u0636\u064A\u0627\u064B:
+${IRAQI_MASTER_TEACHER_PEDAGOGY}
+
+\u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0625\u0646\u0634\u0627\u0621 \u062D\u0632\u0645\u0629 \u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0628\u0635\u0631\u064A\u0629 \u0648\u062A\u0641\u0627\u0639\u0644\u064A\u0629 \u0643\u0627\u0645\u0644\u0629 \u0644\u0644\u0637\u0627\u0644\u0628 \u0627\u0646\u0637\u0644\u0627\u0642\u0627\u064B \u0645\u0646 \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0643\u062A\u0627\u0628 \u0623\u0639\u0644\u0627\u0647${ministerialsContext ? " \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629" : ""}:
 1. suggestedLessonTitle \u0648 lessonDescription \u0648 printedPageStart \u0648 printedPageEnd.
 2. textbookExcerpt: \u0646\u0635 \u0645\u0644\u062E\u0635 \u0648\u0623\u0645\u064A\u0646 \u0644\u062A\u0639\u0631\u064A\u0641\u0627\u062A \u0648\u0642\u0648\u0627\u0646\u064A\u0646 \u0648\u0623\u0645\u062B\u0644\u0629 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0638\u0627\u0647\u0631\u0629 \u0641\u064A \u0627\u0644\u0645\u0635\u062F\u0631 \u0645\u0639 \u0635\u064A\u0627\u063A\u0629 \u0643\u0644 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0628\u0640 LaTeX.
-3. structuredContent: \u0647\u064A\u0643\u0644 \u0627\u0644\u062F\u0631\u0633 \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0643\u0627\u0645\u0644 (\u0642\u0628\u0644 \u0623\u0646 \u062A\u0628\u062F\u0623\u060C \u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0628\u0633\u0627\u0637\u0629\u060C \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u062A\u0641\u0635\u064A\u0644\u064A \u0627\u0644\u0639\u0645\u064A\u0642 \u0645\u0639 \u0627\u0644\u0627\u0634\u062A\u0642\u0627\u0642\u0627\u062A \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0627\u0644\u0645\u0639\u0642\u062F\u0629\u060C \u062C\u062F\u0648\u0644/\u0628\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0648\u0643\u064A\u0641\u064A\u0629 \u0627\u0644\u062A\u0639\u0631\u0641 \u0639\u0644\u064A\u0647\u0627\u060C \u0645\u062B\u0627\u0644 \u0645\u062D\u0644\u0648\u0644 \u0645\u0641\u0635\u0644 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0645\u0639 \u0628\u064A\u0627\u0646 "\u0644\u0645\u0627\u0630\u0627 \u0642\u0645\u0646\u0627 \u0628\u0647\u0630\u0647 \u0627\u0644\u062E\u0637\u0648\u0629"\u060C \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0634\u0627\u0626\u0639\u0629 \u0648\u062A\u0635\u062D\u064A\u062D\u0647\u0627\u060C \u062C\u0631\u0628 \u0628\u0646\u0641\u0633\u0643\u060C \u0627\u062E\u062A\u0628\u0627\u0631 \u0633\u0631\u064A\u0639 Mini Quiz \u0645\u0646 \u0633\u0624\u0627\u0644\u064A\u0646\u060C \u0648\u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u0623\u0631\u0628\u0639\u0629 \u0644\u0644\u0634\u0631\u062D: \u0633\u0631\u064A\u0639/\u0645\u0628\u0633\u0637/\u062A\u0641\u0635\u064A\u0644\u064A/\u0645\u062A\u0642\u062F\u0645).
-4. practiceQuestions: \u0639\u062F\u062F ${qCount} \u0623\u0633\u0626\u0644\u0629 \u062A\u062F\u0631\u064A\u0628\u064A\u0629 \u0645\u062A\u062F\u0631\u062C\u0629 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0648\u0645\u0628\u0646\u064A\u0629 \u0628\u062F\u0642\u0629 \u0639\u0644\u0649 \u0623\u0641\u0643\u0627\u0631 \u0648\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0627\u062A (\u0645\u0639 4 \u062E\u064A\u0627\u0631\u0627\u062A \u0645\u0646\u0637\u0642\u064A\u0629\u060C \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0635\u062D\u064A\u062D\u0629\u060C \u0627\u0644\u062D\u0644 \u0627\u0644\u062A\u0641\u0635\u064A\u0644\u064A \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0628\u0640 KaTeX\u060C \u062A\u0644\u0645\u064A\u062D\u0627\u062A \u0645\u062A\u062F\u0631\u062C\u0629\u060C \u0648\u0641\u062E \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0634\u0627\u0626\u0639). \u062A\u0623\u0643\u062F \u0623\u0646 \u062C\u0645\u064A\u0639\u0647\u0627 \u062A\u062F\u0631\u064A\u0628\u064A\u0629 \u0648\u0644\u064A\u0633\u062A \u0645\u0646\u0633\u0648\u0628\u0629 \u0644\u0633\u0646\u0648\u0627\u062A \u0648\u0632\u0627\u0631\u064A\u0629 \u0648\u0647\u0645\u064A\u0629.
+3. structuredContent: \u0647\u064A\u0643\u0644 \u0627\u0644\u062F\u0631\u0633 \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0643\u0627\u0645\u0644 \u0648\u064A\u0634\u0645\u0644:
+   - executiveSummaryCards (3 \u0625\u0644\u0649 5 \u0628\u0637\u0627\u0642\u0627\u062A "\u0627\u0644\u0632\u0628\u062F\u0629 \u0641\u064A 60 \u062B\u0627\u0646\u064A\u0629") + comparisonTable \u0627\u062E\u062A\u064A\u0627\u0631\u064A \u0644\u0644\u0645\u0642\u0627\u0631\u0646\u0629 \u0628\u064A\u0646 \u0627\u0644\u062D\u0627\u0644\u0627\u062A \u0623\u0648 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646.
+   - beforeYouStart\u060C coreConcept\u060C detailedExplanation \u0627\u0644\u0645\u0646\u0638\u0645 \u0628\u0646\u0642\u0627\u0637 \u0648\u0627\u0636\u062D\u0629\u060C formulas (\u0645\u0639 "\u0634\u0648\u0643\u062A \u0646\u0633\u062A\u062E\u062F\u0645\u0647\u061F" \u0648 "\u0627\u0644\u062F\u0644\u064A\u0644 \u0628\u0627\u0644\u0633\u0624\u0627\u0644").
+   - workedExamples (3 \u0623\u0645\u062B\u0644\u0629 \u0645\u062A\u062F\u0631\u062C\u0629: starter \u062A\u0645\u0647\u064A\u062F\u064A\u060C textbook \u0645\u0646\u0647\u062C\u064A\u060C ministerial_level \u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A \u2014 \u064A\u064F\u0645\u0646\u0639 \u0627\u062E\u062A\u0644\u0627\u0642 \u0633\u0646\u0629 \u0623\u0648 \u062F\u0648\u0631 \u0648\u0632\u0627\u0631\u064A). \u0643\u0644 \u062E\u0637\u0648\u0629 \u062A\u062A\u0636\u0645\u0646 stageLabel \u0648 mathLatex \u0648 whyIraqi \u0648 watchOut \u0627\u062E\u062A\u064A\u0627\u0631\u064A.
+   - workedExample \u0623\u0633\u0627\u0633\u064A (\u0644\u0644\u062A\u0648\u0627\u0641\u0642 \u0627\u0644\u062E\u0644\u0641\u064A).
+   - ministerialTraps (\u062E\u0637\u0623 \u0634\u0627\u0626\u0639 \u0628\u0640 LaTeX \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062D\u0644 \u0627\u0644\u0635\u062D\u064A\u062D \u0628\u0640 LaTeX + \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0630\u0647\u0628\u064A\u0629) \u0645\u0633\u062A\u0644\u0647\u0645\u0629 \u0645\u0646 \u0641\u062E\u0627\u062E \u0627\u0644\u0643\u062A\u0627\u0628/\u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0627\u062A + commonMistakes.
+   - examBlueprint (\u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u0645\u062A\u0648\u0642\u0639\u0629\u060C \u0627\u0644\u062F\u0644\u0627\u0644\u0627\u062A \u0641\u064A \u0635\u064A\u063A\u0629 \u0627\u0644\u0633\u0624\u0627\u0644\u060C \u0634\u062C\u0631\u0629 \u0627\u0644\u0642\u0631\u0627\u0631 \u0644\u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0637\u0631\u064A\u0642\u0629).
+   - tryYourself\u060C miniQuiz \u0645\u0646 \u0633\u0624\u0627\u0644\u064A\u0646\u060C \u0648 explanationLevels \u0627\u0644\u0623\u0631\u0628\u0639\u0629.
+4. practiceQuestions: \u0639\u062F\u062F ${qCount} \u0623\u0633\u0626\u0644\u0629 \u062A\u062F\u0631\u064A\u0628\u064A\u0629 \u0645\u062A\u062F\u0631\u062C\u0629 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0648\u0645\u0628\u0646\u064A\u0629 \u0628\u062F\u0642\u0629 \u0639\u0644\u0649 \u0623\u0641\u0643\u0627\u0631 \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0627\u062A (\u0645\u0639 4 \u062E\u064A\u0627\u0631\u0627\u062A \u0645\u0646\u0637\u0642\u064A\u0629\u060C \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0635\u062D\u064A\u062D\u0629\u060C \u0627\u0644\u062D\u0644 \u0627\u0644\u062A\u0641\u0635\u064A\u0644\u064A \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0628\u0640 KaTeX\u060C \u062A\u0644\u0645\u064A\u062D\u0627\u062A \u0645\u062A\u062F\u0631\u062C\u0629\u060C \u0648\u0641\u062E \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0634\u0627\u0626\u0639). \u062A\u0623\u0643\u062F \u0623\u0646 \u062C\u0645\u064A\u0639\u0647\u0627 \u062A\u062F\u0631\u064A\u0628\u064A\u0629 \u0648\u0644\u064A\u0633\u062A \u0645\u0646\u0633\u0648\u0628\u0629 \u0644\u0633\u0646\u0648\u0627\u062A \u0648\u0632\u0627\u0631\u064A\u0629 \u0648\u0647\u0645\u064A\u0629.
+${generateFlashcards ? "5. generatedFlashcards: \u0639\u062F\u062F 2 \u0625\u0644\u0649 4 \u0628\u0637\u0627\u0642\u0627\u062A \u0645\u0631\u0627\u062C\u0639\u0629 \u0630\u0643\u064A\u0629 \u0644\u0623\u0647\u0645 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0648\u0627\u0644\u0641\u062E\u0627\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u062F\u0631\u0633." : ""}
 
 ${MATH_LATEX_FORMATTING_RULES}`;
     parts.push({ text: prompt });
@@ -4067,16 +4361,18 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       {
         contents: [{ role: "user", parts }],
         config: {
-          systemInstruction: "\u0623\u0646\u062A \u0645\u0647\u0646\u062F\u0633 \u0645\u0646\u0627\u0647\u062C \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0645\u062A\u0642\u062F\u0645. \u0623\u0639\u062F JSON \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u0644\u0644\u0645\u062E\u0637\u0637 \u0641\u0642\u0637\u060C \u0645\u0639 \u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0631\u064A\u0627\u0636\u064A\u0629 \u062F\u0642\u064A\u0642\u0629 \u0645\u062A\u0639\u062F\u062F\u0629 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0628\u0635\u064A\u063A\u0629 KaTeX ($...$ \u0648 $$...$$) \u0648\u0634\u0631\u062D \u0628\u064A\u062F\u0627\u063A\u0648\u062C\u064A \u0639\u0645\u064A\u0642.",
+          systemInstruction: "\u0623\u0646\u062A \u0645\u0647\u0646\u062F\u0633 \u0645\u0646\u0627\u0647\u062C \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0645\u062A\u0642\u062F\u0645 \u0648\u0623\u0633\u062A\u0627\u0630 \u0633\u0627\u062F\u0633 \u0639\u0644\u0645\u064A \u0639\u0631\u0627\u0642\u064A \u0645\u062A\u0645\u0643\u0646. \u0623\u0639\u062F JSON \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u0644\u0644\u0645\u062E\u0637\u0637 \u0641\u0642\u0637\u060C \u0645\u0639 \u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0631\u064A\u0627\u0636\u064A\u0629 \u062F\u0642\u064A\u0642\u0629 \u0628\u0635\u064A\u063A\u0629 KaTeX ($...$ \u0648 $$...$$)\u060C \u0648\u0639\u062F\u0645 \u0627\u062E\u062A\u0644\u0627\u0642 \u0623\u064A \u0633\u0646\u0629 \u0623\u0648 \u062F\u0648\u0631 \u0648\u0632\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0631\u0641\u0642.",
           responseMimeType: "application/json",
           responseSchema: pdfLessonPackageSchema
         }
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
-          [PRIMARY_GEMINI_MODEL]: 75e3,
-          [FALLBACK_GEMINI_MODEL]: 55e3
+          [PRIMARY_GEMINI_MODEL]: 42e3,
+          [FALLBACK_GEMINI_MODEL]: 14e3
         }
       }
     );
@@ -4086,18 +4382,30 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         ...q,
         isAiGenerated: true,
         isMinisterial: false,
+        practiceLabel: "\u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A",
         verified: true,
         topic: String(parsed.suggestedLessonTitle || lessonTitle || chapterTitle || "\u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A").trim()
       })
     );
+    const generatedFlashcards = Array.isArray(parsed.generatedFlashcards) ? parsed.generatedFlashcards.filter((c) => c && typeof c.title === "string" && c.title.trim()).slice(0, 5).map((c) => ({
+      title: String(c.title).trim(),
+      category: String(c.category || "must_remember_idea").trim(),
+      priority: ["high", "medium", "low"].includes(c.priority) ? c.priority : "high",
+      shortExplanation: String(c.shortExplanation || "").trim(),
+      whyIsItWrong: String(c.whyIsItWrong || "").trim(),
+      howToAvoid: String(c.howToAvoid || "").trim(),
+      whatToRemember: String(c.whatToRemember || "").trim(),
+      formulaOrLatex: String(c.formulaOrLatex || "").trim()
+    })) : [];
     return res.json({
       suggestedLessonTitle: String(parsed.suggestedLessonTitle || lessonTitle || "\u062F\u0631\u0633 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u062C\u062F\u064A\u062F").trim(),
       lessonDescription: String(parsed.lessonDescription || "").trim(),
       printedPageStart: Number(parsed.printedPageStart) > 0 ? Number(parsed.printedPageStart) : void 0,
       printedPageEnd: Number(parsed.printedPageEnd) > 0 ? Number(parsed.printedPageEnd) : void 0,
       textbookExcerpt: String(parsed.textbookExcerpt || "").trim(),
-      structuredContent: parsed.structuredContent || null,
-      practiceQuestions
+      structuredContent: normalizeStructuredContentOutput(parsed.structuredContent || null),
+      practiceQuestions,
+      generatedFlashcards
     });
   } catch (error) {
     const msg = String(error?.message || "");
@@ -4105,6 +4413,134 @@ ${MATH_LATEX_FORMATTING_RULES}`;
     console.error("Content studio PDF package generation error:", msg || error);
     return res.status(isTimeout ? 504 : 500).json({
       error: isTimeout ? "\u0627\u0633\u062A\u063A\u0631\u0642 \u0628\u0646\u0627\u0621 \u0627\u0644\u062F\u0631\u0633 \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0645\u0646 PDF \u0648\u0642\u062A\u0627\u064B \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u061B \u062C\u0631\u0651\u0628 \u062A\u062D\u062F\u064A\u062F \u0646\u0637\u0627\u0642 \u0635\u0641\u062D\u0627\u062A \u0623\u0635\u063A\u0631 (\u0645\u062B\u0644\u0627\u064B 4-8 \u0635\u0641\u062D\u0627\u062A \u0644\u0644\u062F\u0631\u0633)." : "\u062A\u0639\u0630\u0631 \u0628\u0646\u0627\u0621 \u0627\u0644\u062F\u0631\u0633 \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0645\u0646 \u0627\u0644\u0645\u0635\u062F\u0631 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649."
+    });
+  }
+});
+var pipelineBlueprintSchema = {
+  type: import_genai3.Type.OBJECT,
+  properties: {
+    textbookSummary: { type: import_genai3.Type.STRING },
+    chapters: {
+      type: import_genai3.Type.ARRAY,
+      items: {
+        type: import_genai3.Type.OBJECT,
+        properties: {
+          chapterTitle: { type: import_genai3.Type.STRING },
+          suggestedChapterId: { type: import_genai3.Type.STRING },
+          lessons: {
+            type: import_genai3.Type.ARRAY,
+            items: {
+              type: import_genai3.Type.OBJECT,
+              properties: {
+                lessonTitle: { type: import_genai3.Type.STRING },
+                suggestedLessonId: { type: import_genai3.Type.STRING },
+                pageStart: { type: import_genai3.Type.INTEGER },
+                pageEnd: { type: import_genai3.Type.INTEGER },
+                keyTopics: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+                estimatedMinutes: { type: import_genai3.Type.INTEGER },
+                difficulty: { type: import_genai3.Type.STRING, description: "easy | medium | hard" }
+              },
+              required: ["lessonTitle", "pageStart", "pageEnd", "keyTopics"]
+            }
+          }
+        },
+        required: ["chapterTitle", "lessons"]
+      }
+    }
+  },
+  required: ["textbookSummary", "chapters"]
+};
+aiLearningRouter.post("/pipeline/blueprint", requireRoles(staffRoles), async (req, res) => {
+  try {
+    const {
+      pdfFile,
+      textbookPages = [],
+      availableChapters = [],
+      availableLessons = [],
+      subjectName = "\u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A",
+      gradeLabel = "\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A"
+    } = req.body || {};
+    const hasPages = Array.isArray(textbookPages) && textbookPages.length > 0;
+    if (!pdfFile && !hasPages) {
+      return res.status(400).json({
+        error: "\u064A\u0631\u062C\u0649 \u0631\u0641\u0639 \u0641\u0647\u0631\u0633 \u0623\u0648 \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0623\u0648 \u0627\u062E\u062A\u064A\u0627\u0631 \u0643\u062A\u0627\u0628 \u0645\u0641\u0647\u0631\u0633 \u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u062E\u0627\u0631\u0637\u0629 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629."
+      });
+    }
+    const ai = getAiClient2();
+    const parts = [];
+    const budget = { remainingBytes: 12 * 1024 * 1024 };
+    const pdfContext = pdfFile ? appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF)", pdfFile, budget) : "";
+    const indexedText = hasPages ? textbookPages.slice(0, 60).map((p) => `[\u0635\u0641\u062D\u0629 ${Number(p.printedPageNumber || p.pageNumber || 1)}${p.title ? ` \u2014 ${p.title}` : ""}]: ${String(p.extractedText || "").slice(0, 400)}`).join("\n") : "";
+    const chaptersRef = Array.isArray(availableChapters) ? availableChapters.slice(0, 25).map((c) => `- id: "${c.id}" | title: "${c.title}"`).join("\n") : "";
+    const lessonsRef = Array.isArray(availableLessons) ? availableLessons.slice(0, 80).map((l) => `- id: "${l.id}" | chapterId: "${l.chapterId || ""}" | title: "${l.title}"`).join("\n") : "";
+    const prompt = `\u0623\u0646\u062A \u0645\u062D\u0644\u0644 \u0647\u064A\u0643\u0644\u0629 \u0645\u0646\u0627\u0647\u062C \u0645\u0627\u062F\u0629 ${subjectName} (${gradeLabel}) \u0641\u064A \u0627\u0644\u0639\u0631\u0627\u0642.
+\u0645\u0647\u0645\u062A\u0643 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0641\u062D\u0627\u062A/\u0627\u0644\u0641\u0647\u0631\u0633 \u0627\u0644\u0645\u0631\u0641\u0642 \u0648\u062A\u0642\u0633\u064A\u0645\u0647 \u0625\u0644\u0649 \u062E\u0627\u0631\u0637\u0629 \u0641\u0635\u0648\u0644 \u0648\u062F\u0631\u0648\u0633 \u0645\u062A\u0633\u0644\u0633\u0644\u0629 \u0628\u0646\u0637\u0627\u0642\u0627\u062A \u0635\u0641\u062D\u0627\u062A \u062F\u0642\u064A\u0642\u0629 \u0644\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0645\u0635\u0646\u0639 \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0645\u0633\u062A\u0642\u0644:
+${pdfContext ? `
+--- \u0645\u0635\u062F\u0631 PDF ---
+${pdfContext}` : ""}
+${indexedText ? `
+--- \u0645\u0644\u062E\u0635 \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0641\u0647\u0631\u0633\u0629 ---
+${indexedText}` : ""}
+
+\u0627\u0644\u0641\u0635\u0648\u0644 \u0627\u0644\u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0646\u0635\u0629 (\u0637\u0627\u0628\u0642 suggestedChapterId \u0625\u0646 \u062A\u0637\u0627\u0628\u0642\u062A):
+${chaptersRef || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
+
+\u0627\u0644\u062F\u0631\u0648\u0633 \u0627\u0644\u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0646\u0635\u0629 (\u0637\u0627\u0628\u0642 suggestedLessonId \u0625\u0646 \u062A\u0637\u0627\u0628\u0642\u062A):
+${lessonsRef || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
+
+\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0635\u0627\u0631\u0645\u0629:
+- \u0627\u0633\u062A\u062E\u062F\u0645 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0627\u0644\u0638\u0627\u0647\u0631\u0629 \u0641\u064A \u0627\u0644\u0645\u0635\u062F\u0631 \u0641\u0642\u0637 (\u0644\u0627 \u062A\u062E\u062A\u0631\u0639 \u0635\u0641\u062D\u0627\u062A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629).
+- \u0627\u062C\u0639\u0644 \u0643\u0644 \u062F\u0631\u0633 \u064A\u063A\u0637\u064A \u0646\u0637\u0627\u0642\u0627\u064B \u0639\u0645\u0644\u064A\u0627\u064B (\u0639\u0627\u062F\u0629\u064B \u0645\u0646 2 \u0625\u0644\u0649 8 \u0635\u0641\u062D\u0627\u062A) \u0644\u064A\u0643\u0648\u0646 \u0645\u0646\u0627\u0633\u0628\u0627\u064B \u0644\u0644\u062A\u0648\u0644\u064A\u062F \u0641\u064A \u062F\u0641\u0639\u0629 \u0648\u0627\u062D\u062F\u0629.
+- \u0631\u062A\u0628 \u0627\u0644\u062F\u0631\u0648\u0633 \u0645\u0646\u0637\u0642\u064A\u0627\u064B \u0643\u0645\u0627 \u0648\u0631\u062F\u062A \u0641\u064A \u0627\u0644\u0645\u0646\u0647\u062C \u0648\u0623\u0636\u0641 keyTopics \u062F\u0642\u064A\u0642\u0629 \u0644\u0643\u0644 \u062F\u0631\u0633.`;
+    parts.push({ text: prompt });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: [{ role: "user", parts }],
+        config: {
+          systemInstruction: "\u0623\u0639\u062F JSON \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u0644\u0644\u0645\u062E\u0637\u0637 \u0641\u0642\u0637 \u0628\u062E\u0627\u0631\u0637\u0629 \u0627\u0644\u0641\u0635\u0648\u0644 \u0648\u0627\u0644\u062F\u0631\u0648\u0633 \u0648\u0646\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629.",
+          responseMimeType: "application/json",
+          responseSchema: pipelineBlueprintSchema
+        }
+      },
+      {
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: import_genai3.ThinkingLevel.LOW,
+        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        perModelTimeoutMs: {
+          [PRIMARY_GEMINI_MODEL]: 38e3,
+          [FALLBACK_GEMINI_MODEL]: 14e3
+        }
+      }
+    );
+    const parsed = JSON.parse(response.text?.trim() || "{}");
+    const chapters = (Array.isArray(parsed.chapters) ? parsed.chapters : []).map((ch) => ({
+      chapterTitle: String(ch.chapterTitle || "\u0641\u0635\u0644 \u062F\u0631\u0627\u0633\u064A").trim(),
+      suggestedChapterId: String(ch.suggestedChapterId || "").trim(),
+      lessons: (Array.isArray(ch.lessons) ? ch.lessons : []).map((l) => {
+        const start = Math.max(1, Number(l.pageStart) || 1);
+        const end = Math.max(start, Number(l.pageEnd) || start);
+        return {
+          lessonTitle: String(l.lessonTitle || "\u062F\u0631\u0633 \u062C\u062F\u064A\u062F").trim(),
+          suggestedLessonId: String(l.suggestedLessonId || "").trim(),
+          pageStart: start,
+          pageEnd: end,
+          keyTopics: Array.isArray(l.keyTopics) ? l.keyTopics.map((t) => String(t).trim()).filter(Boolean) : [],
+          estimatedMinutes: Math.max(10, Math.min(90, Number(l.estimatedMinutes) || 30)),
+          difficulty: ["easy", "medium", "hard"].includes(l.difficulty) ? l.difficulty : "medium"
+        };
+      })
+    }));
+    return res.json({
+      textbookSummary: String(parsed.textbookSummary || "").trim(),
+      chapters
+    });
+  } catch (error) {
+    const msg = String(error?.message || "");
+    const isTimeout = msg.toLowerCase().includes("timeout");
+    console.error("Pipeline blueprint error:", msg || error);
+    return res.status(isTimeout ? 504 : 500).json({
+      error: isTimeout ? "\u0627\u0633\u062A\u063A\u0631\u0642 \u062A\u062D\u0644\u064A\u0644 \u062E\u0627\u0631\u0637\u0629 \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0642\u062A\u0627\u064B \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u0645\u0639\u062A\u0627\u062F\u061B \u062C\u0631\u0628 \u062A\u0642\u0644\u064A\u0644 \u0639\u062F\u062F \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0641\u0647\u0631\u0633." : "\u062A\u0639\u0630\u0631 \u062A\u062D\u0644\u064A\u0644 \u062E\u0627\u0631\u0637\u0629 \u0627\u0644\u0641\u0635\u0648\u0644 \u0648\u0627\u0644\u062F\u0631\u0648\u0633 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649."
     });
   }
 });
@@ -4322,6 +4758,7 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        language: resolveRequestLanguage(req),
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 45e3,
           [FALLBACK_GEMINI_MODEL]: 35e3
@@ -4514,6 +4951,7 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        language: resolveRequestLanguage(req),
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 4e4,
           [FALLBACK_GEMINI_MODEL]: 3e4
@@ -6039,7 +6477,7 @@ async function executeAssistantPipeline(cfg) {
       }
     }
     const geminiRes = await generateStructuredWithGemini({
-      systemInstruction: cfg.systemInstruction,
+      systemInstruction: appendLanguageInstruction(cfg.systemInstruction, cfg.actor.language || "ar"),
       contents,
       responseSchema: cfg.responseSchema,
       thinkingLevel: cfg.thinkingLevel ?? import_genai4.ThinkingLevel.LOW,
@@ -6097,32 +6535,6 @@ async function executeAssistantPipeline(cfg) {
     });
     throw err;
   }
-}
-
-// server/services/aiEngine/prompts.ts
-var IRAQI_6TH_MATH_CURRICULUM_GUARD = `\u0623\u0646\u062A \u062C\u0632\u0621 \u0645\u0646 \u0627\u0644\u0645\u062D\u0631\u0643 \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0631\u0633\u0645\u064A \u0644\u0645\u0646\u0635\u0629 "\u0645\u0650\u0639\u064A\u0627\u0631" \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0627\u0644\u0645\u062A\u062E\u0635\u0635\u0629 \u062D\u0635\u0631\u064A\u0627\u064B \u0628\u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A \u0641\u064A \u062C\u0645\u0647\u0648\u0631\u064A\u0629 \u0627\u0644\u0639\u0631\u0627\u0642.
-\u0627\u0644\u0641\u0635\u0648\u0644 \u0627\u0644\u0633\u062A\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0641\u064A \u0645\u0646\u0647\u062C \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A:
-1. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0623\u0648\u0644: \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629 (\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629 \u0648\u0627\u0644\u0642\u0637\u0628\u064A\u0629\u060C \u0645\u0628\u0631\u0647\u0646\u0629 \u062F\u064A\u0645\u0648\u0627\u0641\u0631 \u0648\u0646\u062A\u064A\u062C\u062A\u0647\u0627\u060C \u0627\u0644\u062C\u0630\u0648\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629\u060C \u0623\u0648\u0645\u064A\u0643\u0627 \u0625\u0646 \u0648\u062C\u062F\u062A \u062D\u0633\u0628 \u0627\u0644\u0645\u0642\u0631\u0631 \u0627\u0644\u0645\u0631\u0641\u0648\u0639).
-2. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0646\u064A: \u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629 (\u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0645\u0643\u0627\u0641\u0626\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0646\u0627\u0642\u0635\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0632\u0627\u0626\u062F\u060C \u0627\u0644\u0627\u0646\u0633\u062D\u0627\u0628 \u062D\u0633\u0628 \u0627\u0644\u0645\u0642\u0631\u0631).
-3. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0644\u062B: \u0627\u0644\u062A\u0641\u0627\u0636\u0644 \u0648\u062A\u0637\u0628\u064A\u0642\u0627\u062A\u0647 (\u0627\u0644\u0645\u0634\u062A\u0642\u0627\u062A \u0630\u0627\u062A \u0627\u0644\u0631\u062A\u0628 \u0627\u0644\u0639\u0644\u064A\u0627\u060C \u0627\u0644\u0645\u0639\u062F\u0644\u0627\u062A \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629 \u0628\u0627\u0644\u0632\u0645\u0646\u060C \u0645\u0628\u0631\u0647\u0646\u0629 \u0631\u0648\u0644 \u0648\u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0627\u0644\u062A\u0642\u0631\u064A\u0628 \u0628\u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u062A\u0642\u0639\u0631 \u0648\u0646\u0642\u0627\u0637 \u0627\u0644\u0627\u0646\u0642\u0644\u0627\u0628\u060C \u0631\u0633\u0645 \u0627\u0644\u062F\u0648\u0627\u0644\u060C \u0627\u0644\u062A\u0637\u0628\u064A\u0642\u0627\u062A \u0639\u0644\u0649 \u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A).
-4. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0631\u0627\u0628\u0639: \u0627\u0644\u062A\u0643\u0627\u0645\u0644 (\u0627\u0644\u062F\u0627\u0644\u0629 \u0627\u0644\u0645\u0642\u0627\u0628\u0644\u0629\u060C \u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u062D\u062F\u062F \u0648\u0627\u0644\u0645\u062D\u062F\u062F\u060C \u0627\u0644\u0644\u0648\u063A\u0627\u0631\u064A\u062A\u0645 \u0627\u0644\u0637\u0628\u064A\u0639\u064A \u0648\u0627\u0644\u062F\u0627\u0644\u0629 \u0627\u0644\u0623\u0633\u064A\u0629\u060C \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u062A\u062D\u062A \u0627\u0644\u0645\u0646\u062D\u0646\u064A \u0648\u0628\u064A\u0646 \u0645\u0646\u062D\u0646\u064A\u064A\u0646\u060C \u0627\u0644\u062D\u062C\u0648\u0645 \u0627\u0644\u062F\u0648\u0631\u0627\u0646\u064A\u0629\u060C \u0627\u0644\u0645\u0633\u0627\u0641\u0629 \u0648\u0627\u0644\u0633\u0631\u0639\u0629 \u0648\u0627\u0644\u062A\u0639\u062C\u064A\u0644).
-5. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062E\u0627\u0645\u0633: \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629 \u0627\u0644\u0627\u0639\u062A\u064A\u0627\u062F\u064A\u0629 (\u0631\u062A\u0628\u0629 \u0648\u062F\u0631\u062C\u0629 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629\u060C \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u062D\u0644\u060C \u0641\u0635\u0644 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u0645\u062A\u062C\u0627\u0646\u0633\u0629).
-6. \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0633\u0627\u062F\u0633: \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629 (\u0627\u0644\u0645\u062C\u0633\u0645\u0627\u062A\u060C \u0627\u0644\u0645\u0628\u0631\u0647\u0646\u0627\u062A \u0627\u0644\u0633\u0627\u0628\u0639\u0629 \u0648\u0627\u0644\u062B\u0627\u0645\u0646\u0629 \u0648\u0627\u0644\u062A\u0627\u0633\u0639\u0629 \u0648\u0646\u062A\u0627\u0626\u062C\u0647\u0627\u060C \u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0632\u0648\u062C\u064A\u0629\u060C \u0627\u0644\u0625\u0633\u0642\u0627\u0637 \u0627\u0644\u0639\u0645\u0648\u062F\u064A).
-
-\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u062A\u0648\u062B\u064A\u0642 \u0648\u0627\u0644\u0645\u0646\u0639 \u0627\u0644\u0635\u0627\u0631\u0645 \u0644\u0644\u0627\u062E\u062A\u0644\u0627\u0642 (Zero Hallucination):
-- \u0627\u0644\u062A\u0632\u0645 \u062D\u0631\u0641\u064A\u0627\u064B \u0628\u0645\u0642\u0627\u0637\u0639 [RAG_SOURCES] \u0627\u0644\u0645\u0633\u062A\u0631\u062C\u0639\u0629 \u0645\u0646 \u0643\u062A\u0628 \u0648\u0645\u0644\u0627\u0632\u0645 \u0648\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0645\u062F\u0631\u0633 \u0625\u0646 \u0648\u064F\u062C\u062F\u062A.
-- \u0625\u0630\u0627 \u0630\u0643\u0631\u062A \u0645\u0635\u062F\u0631\u0627\u064B \u0623\u0648 \u0631\u0642\u0645 \u0635\u0641\u062D\u0629\u060C \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u062A\u0645\u0627\u0645\u0627\u064B \u0644\u0640 sourceId \u0648 sourceTitle \u0648 pageNumber \u0627\u0644\u0648\u0627\u0631\u062F \u0641\u064A [RAG_SOURCES].
-- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0627\u062E\u062A\u0631\u0627\u0639 \u0627\u0633\u0645 \u0645\u0635\u062F\u0631 \u0623\u0648 \u0631\u0642\u0645 \u0635\u0641\u062D\u0629 \u0623\u0648 \u0633\u0624\u0627\u0644 \u0648\u0632\u0627\u0631\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A [RAG_SOURCES] \u0648\u0646\u0633\u0628\u062A\u0647 \u0644\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0645\u0631\u0641\u0648\u0639.
-- \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0645\u0642\u0627\u0637\u0639 [RAG_SOURCES] \u0641\u0627\u0631\u063A\u0629 \u0623\u0648 \u063A\u064A\u0631 \u0643\u0627\u0641\u064A\u0629 \u0644\u062A\u0623\u0643\u064A\u062F \u0645\u0648\u0636\u0639 \u0645\u062D\u062F\u062F \u0628\u0627\u0644\u0643\u062A\u0627\u0628\u060C \u0627\u062C\u0639\u0644 hasSufficientSources = false \u0648\u0627\u0643\u062A\u0628 \u062A\u0646\u0628\u064A\u0647\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B \u0641\u064A insufficientSourceNotice \u0628\u0623\u0646 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u063A\u064A\u0631 \u0645\u0631\u0641\u0648\u0639\u0629 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0637\u0627\u0628\u0642\u0629 \u062D\u0627\u0644\u064A\u0627\u064B\u060C \u0645\u0639 \u062A\u0648\u0636\u064A\u062D \u0627\u0644\u062D\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0627\u0644\u0639\u0627\u0645 \u062F\u0648\u0646 \u0627\u062E\u062A\u0644\u0627\u0642 \u0623\u0631\u0642\u0627\u0645 \u0635\u0641\u062D\u0627\u062A.
-- \u0627\u0643\u062A\u0628 \u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0648\u0627\u0644\u0631\u0645\u0648\u0632 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0635\u064A\u063A\u0629 LaTeX \u0633\u0644\u064A\u0645\u0629 \u062A\u062F\u0639\u0645 KaTeX \u0645\u062B\u0644 $x^2 + y^2 = r^2$ \u0623\u0648 $$\\int_a^b f(x)\\,dx$$\u060C \u0648\u0627\u0633\u062A\u062E\u062F\u0645 \u0631\u0645\u0632 $...$ \u0623\u0648 $$...$$ \u0628\u0648\u0636\u0648\u062D.`;
-function getDialectInstruction(dialect = "mixed_iraqi_formal") {
-  if (dialect === "iraqi_friendly") {
-    return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u062E\u0627\u0637\u0628 \u0627\u0644\u0637\u0627\u0644\u0628 \u0628\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0627\u0644\u0648\u062F\u0648\u062F\u0629 \u0648\u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0648\u0627\u0644\u0645\u062D\u062A\u0631\u0645\u0629 (\u0645\u062B\u0644: "\u0647\u0644\u0648 \u0628\u0637\u0644"\u060C "\u0634\u0648\u0641 \u0648\u064A\u0627\u064A \u0647\u0627\u064A \u0627\u0644\u0641\u0643\u0631\u0629"\u060C "\u0634\u0644\u0648\u0646 \u0646\u0628\u062F\u064A \u0627\u0644\u062D\u0644\u061F"\u060C "\u062F\u064A\u0631 \u0628\u0627\u0644\u0643 \u0645\u0646 \u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0633\u0627\u0644\u0628\u0629 \u0647\u0646\u0627"\u060C "\u0647\u0627\u064A \u0627\u0644\u0644\u0642\u0637\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0643\u0644\u0634 \u0645\u0647\u0645\u0629") \u0645\u0639 \u0625\u0628\u0642\u0627\u0621 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0648\u0627\u0644\u0645\u0635\u0637\u0644\u062D\u0627\u062A \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0628\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A.`;
-  }
-  if (dialect === "formal_arabic") {
-    return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u0627\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u0633\u0644\u064A\u0645\u0629 \u0648\u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0648\u0641\u0642 \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A \u0648\u0632\u0627\u0631\u0629 \u0627\u0644\u062A\u0631\u0628\u064A\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629.`;
-  }
-  return `\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629: \u0627\u0645\u0632\u062C \u0628\u064A\u0646 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0639\u0644\u0645\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0644\u0644\u0634\u0631\u062D \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u062F\u0642\u064A\u0642 \u0648\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629 \u0627\u0644\u0642\u0631\u064A\u0628\u0629 \u0645\u0646 \u0627\u0644\u0637\u0627\u0644\u0628 \u0644\u0644\u062A\u0646\u0628\u064A\u0647\u0627\u062A \u0648\u0627\u0644\u062A\u062D\u0641\u064A\u0632 \u0648\u062A\u0628\u0633\u064A\u0637 \u0627\u0644\u0623\u0641\u0643\u0627\u0631 \u0627\u0644\u0635\u0639\u0628\u0629 (\u0645\u062B\u0644: "\u0631\u0643\u0632 \u0648\u064A\u0627\u064A \u0647\u0646\u0627"\u060C "\u062F\u064A\u0631 \u0628\u0627\u0644\u0643 \u062A\u0646\u0633\u0649"\u060C "\u062E\u0644\u064A \u0646\u0631\u062A\u0628 \u0627\u0644\u0645\u0639\u0637\u064A\u0627\u062A \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629").`;
 }
 
 // server/services/aiEngine/assistants/mathTutor.ts
@@ -7257,7 +7669,8 @@ function buildActor(req) {
     role: user.role,
     authProvider: user.authProvider,
     supabaseUserId: user.supabaseUserId,
-    knownPiiValues: piiValues
+    knownPiiValues: piiValues,
+    language: resolveRequestLanguage(req)
   };
 }
 function handleAiError(res, err) {
@@ -11748,6 +12161,7 @@ function sanitizeQuestionForStudent(q, seedStr) {
   delete copy.correctAnswer;
   delete copy.acceptedAnswers;
   delete copy.solution;
+  delete copy.structuredSolution;
   delete copy.explanation;
   delete copy.hints;
   delete copy.commonMistakeGuidance;
@@ -12099,8 +12513,10 @@ questionBankRouter.post("/:id/check-answer", async (req, res) => {
       correctAnswer: qData.correctAnswer,
       acceptedAnswers: qData.acceptedAnswers || void 0,
       solution: qData.solution || "",
+      structuredSolution: qData.structuredSolution || void 0,
       explanation: qData.explanation || "",
-      commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance) ? qData.commonMistakeGuidance : []
+      commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance) ? qData.commonMistakeGuidance : [],
+      rubricSteps: Array.isArray(qData.rubricSteps) ? qData.rubricSteps : void 0
     });
   } catch (error) {
     console.error("Error checking answer:", error);
@@ -12124,8 +12540,10 @@ questionBankRouter.post("/:id/reveal-solution", async (req, res) => {
       correctAnswer: qData.correctAnswer,
       acceptedAnswers: qData.acceptedAnswers || void 0,
       solution: qData.solution || "",
+      structuredSolution: qData.structuredSolution || void 0,
       explanation: qData.explanation || "",
-      commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance) ? qData.commonMistakeGuidance : []
+      commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance) ? qData.commonMistakeGuidance : [],
+      rubricSteps: Array.isArray(qData.rubricSteps) ? qData.rubricSteps : void 0
     });
   } catch (error) {
     console.error("Error revealing solution:", error);
@@ -14933,6 +15351,81 @@ var topicBreakdownItemSchema = {
     "explanationModes"
   ]
 };
+var structuredSolutionStepSchema = {
+  type: import_genai14.Type.OBJECT,
+  properties: {
+    id: { type: import_genai14.Type.STRING },
+    label: { type: import_genai14.Type.STRING, description: "Short Arabic or equation label e.g. \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 (1)." },
+    equationLatex: { type: import_genai14.Type.STRING, description: "Pure LaTeX equation without surrounding $." },
+    annotation: { type: import_genai14.Type.STRING, description: "Concise Arabic side justification." },
+    accent: { type: import_genai14.Type.STRING, description: "rule | transform | result" },
+    highlightNote: { type: import_genai14.Type.STRING, description: "Optional expandable tip." }
+  },
+  required: ["equationLatex"]
+};
+var structuredSolutionSchema = {
+  type: import_genai14.Type.OBJECT,
+  description: "Optional structured pedagogical layout matching one of the 4 templates. Omit if uncertain.",
+  properties: {
+    template: {
+      type: import_genai14.Type.STRING,
+      description: "sequential_steps | multi_stage_linked | word_problem_rates | concept_summary"
+    },
+    strategySummary: { type: import_genai14.Type.STRING },
+    strategyFlow: {
+      type: import_genai14.Type.ARRAY,
+      items: { type: import_genai14.Type.STRING }
+    },
+    givens: {
+      type: import_genai14.Type.ARRAY,
+      items: {
+        type: import_genai14.Type.OBJECT,
+        properties: {
+          symbolLatex: { type: import_genai14.Type.STRING },
+          meaning: { type: import_genai14.Type.STRING },
+          valueLatex: { type: import_genai14.Type.STRING }
+        },
+        required: ["meaning"]
+      }
+    },
+    stages: {
+      type: import_genai14.Type.ARRAY,
+      items: {
+        type: import_genai14.Type.OBJECT,
+        properties: {
+          id: { type: import_genai14.Type.STRING },
+          title: { type: import_genai14.Type.STRING },
+          subtitle: { type: import_genai14.Type.STRING },
+          connectorLabel: { type: import_genai14.Type.STRING },
+          steps: {
+            type: import_genai14.Type.ARRAY,
+            items: structuredSolutionStepSchema
+          },
+          conclusionLatex: { type: import_genai14.Type.STRING }
+        },
+        required: ["title", "steps"]
+      }
+    },
+    methods: {
+      type: import_genai14.Type.ARRAY,
+      items: {
+        type: import_genai14.Type.OBJECT,
+        properties: {
+          id: { type: import_genai14.Type.STRING },
+          title: { type: import_genai14.Type.STRING },
+          steps: {
+            type: import_genai14.Type.ARRAY,
+            items: structuredSolutionStepSchema
+          }
+        },
+        required: ["title", "steps"]
+      }
+    },
+    finalAnswerLatex: { type: import_genai14.Type.STRING },
+    finalAnswerText: { type: import_genai14.Type.STRING }
+  },
+  required: ["template"]
+};
 var drivePdfExtractionSchema = {
   type: import_genai14.Type.OBJECT,
   properties: {
@@ -15077,6 +15570,7 @@ var drivePdfExtractionSchema = {
             type: import_genai14.Type.STRING,
             description: "Complete step-by-step solution formatted in Markdown + KaTeX."
           },
+          structuredSolution: structuredSolutionSchema,
           explanation: {
             type: import_genai14.Type.STRING,
             description: "Key pedagogical idea or summary note."
@@ -15263,6 +15757,78 @@ async function commitBatchedWrites(ops) {
     await batch.commit();
   }
 }
+var VALID_SOLUTION_TEMPLATES = /* @__PURE__ */ new Set([
+  "sequential_steps",
+  "multi_stage_linked",
+  "word_problem_rates",
+  "concept_summary"
+]);
+var VALID_STEP_ACCENTS = /* @__PURE__ */ new Set(["rule", "transform", "result"]);
+function normalizeStructuredStep(raw, idx) {
+  if (!raw || typeof raw !== "object") return null;
+  const equationLatex = String(raw.equationLatex || "").trim();
+  if (!equationLatex) return null;
+  const accent = VALID_STEP_ACCENTS.has(String(raw.accent || "").trim()) ? String(raw.accent).trim() : void 0;
+  return {
+    id: String(raw.id || `s-${idx + 1}`).trim(),
+    ...raw.label ? { label: normalizeMathProse(String(raw.label)) } : {},
+    equationLatex,
+    ...raw.annotation ? { annotation: normalizeMathProse(String(raw.annotation)) } : {},
+    ...accent ? { accent } : {},
+    ...raw.highlightNote ? { highlightNote: normalizeMathProse(String(raw.highlightNote)) } : {}
+  };
+}
+function normalizeStructuredSolution(raw) {
+  if (!raw || typeof raw !== "object") return void 0;
+  const template = String(raw.template || "").trim();
+  if (!VALID_SOLUTION_TEMPLATES.has(template)) return void 0;
+  const givens = Array.isArray(raw.givens) ? raw.givens.map((g) => {
+    const meaning = normalizeMathProse(String(g?.meaning || ""));
+    if (!meaning) return null;
+    return {
+      ...g?.symbolLatex ? { symbolLatex: String(g.symbolLatex).trim() } : {},
+      meaning,
+      ...g?.valueLatex ? { valueLatex: String(g.valueLatex).trim() } : {}
+    };
+  }).filter(Boolean) : [];
+  const stages = Array.isArray(raw.stages) ? raw.stages.map((st, sIdx) => {
+    const title = normalizeMathProse(String(st?.title || ""));
+    const steps = Array.isArray(st?.steps) ? st.steps.map((step, i) => normalizeStructuredStep(step, i)).filter(Boolean) : [];
+    if (!title || steps.length === 0) return null;
+    return {
+      id: String(st?.id || `stage-${sIdx + 1}`).trim(),
+      title,
+      ...st?.subtitle ? { subtitle: normalizeMathProse(String(st.subtitle)) } : {},
+      ...st?.connectorLabel ? { connectorLabel: normalizeMathProse(String(st.connectorLabel)) } : {},
+      steps,
+      ...st?.conclusionLatex ? { conclusionLatex: String(st.conclusionLatex).trim() } : {}
+    };
+  }).filter(Boolean) : [];
+  const methods = Array.isArray(raw.methods) ? raw.methods.map((m, mIdx) => {
+    const title = normalizeMathProse(String(m?.title || ""));
+    const steps = Array.isArray(m?.steps) ? m.steps.map((step, i) => normalizeStructuredStep(step, i)).filter(Boolean) : [];
+    if (!title || steps.length === 0) return null;
+    return {
+      id: String(m?.id || `method-${mIdx + 1}`).trim(),
+      title,
+      steps
+    };
+  }).filter(Boolean) : [];
+  if (stages.length === 0 && methods.length === 0 && givens.length === 0) {
+    return void 0;
+  }
+  const strategyFlow = Array.isArray(raw.strategyFlow) ? raw.strategyFlow.map((s) => normalizeMathProse(String(s || ""))).filter(Boolean) : [];
+  return {
+    template,
+    ...raw.strategySummary ? { strategySummary: normalizeMathProse(String(raw.strategySummary)) } : {},
+    ...strategyFlow.length > 0 ? { strategyFlow } : {},
+    ...givens.length > 0 ? { givens } : {},
+    ...stages.length > 0 ? { stages } : {},
+    ...methods.length > 0 ? { methods } : {},
+    ...raw.finalAnswerLatex ? { finalAnswerLatex: String(raw.finalAnswerLatex).trim() } : {},
+    ...raw.finalAnswerText ? { finalAnswerText: normalizeMathProse(String(raw.finalAnswerText)) } : {}
+  };
+}
 async function analyzePdfBufferWithGemini(input) {
   if (!adminDb) {
     throw new Error("\u062E\u062F\u0645\u0629 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A Firestore (Admin SDK) \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u062D\u0627\u0644\u064A\u0627\u064B.");
@@ -15363,7 +15929,7 @@ ${lessonsContext || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
    - \u0641\u0635\u0651\u0644 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0648\u0627\u0644\u062B\u0648\u0627\u0628\u062A \u0641\u064A variables (symbol + meaning) \u0648\u0627\u0630\u0643\u0631 \u0634\u0631\u0648\u0637 \u0627\u0644\u062A\u0637\u0628\u064A\u0642 \u0648\u0645\u062A\u0649 \u064A\u064F\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0642\u0627\u0646\u0648\u0646.
 4. \u0627\u0633\u062A\u062E\u0631\u062C \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0648\u0627\u0644\u062A\u0645\u0627\u0631\u064A\u0646 \u0648\u0627\u0644\u0645\u0633\u0627\u0626\u0644 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u0639\u0644\u064A\u0627\u064B \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0641\u064A \u0645\u0635\u0641\u0648\u0641\u0629 questions \u0648\u0627\u0631\u0628\u0637\u0647\u0627 \u0628\u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0648\u0627\u0644\u0641\u0635\u0644 \u0648\u0627\u0644\u062F\u0631\u0633 \u0627\u0644\u0645\u0646\u0627\u0633\u0628\u064A\u0646:
    - \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u062F\u0642\u064A\u0642 \u0645\u0639 \u062A\u0646\u0633\u064A\u0642 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0628\u0640 $...$ \u0648 $$...$$.
-   - \u0623\u0631\u0641\u0642 \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0641\u064A correctAnswer\u060C \u0648\u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u0643\u0627\u0645\u0644\u0629 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0641\u064A solutionSteps \u0648 fullSolution.
+   - \u0623\u0631\u0641\u0642 \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0641\u064A correctAnswer\u060C \u0648\u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0627\u0644\u0643\u0627\u0645\u0644\u0629 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0641\u064A solutionSteps \u0648 fullSolution\u060C \u0648\u0639\u0646\u062F \u0648\u0636\u0648\u062D \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u064A\u0645\u0643\u0646\u0643 \u062A\u0639\u0628\u0626\u0629 structuredSolution \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631\u064A \u0628\u0623\u062D\u062F \u0627\u0644\u0642\u0648\u0627\u0644\u0628 (sequential_steps \u0644\u0644\u062E\u0637\u0648\u0627\u062A \u0627\u0644\u0645\u062A\u0633\u0644\u0633\u0644\u0629 \u0623\u0648 \u062A\u0639\u062F\u062F \u0637\u0631\u0642 \u0627\u0644\u062D\u0644\u060C multi_stage_linked \u0644\u0644\u0645\u0633\u0627\u0626\u0644 \u0645\u062A\u0639\u062F\u062F\u0629 \u0627\u0644\u0645\u0631\u0627\u062D\u0644\u060C word_problem_rates \u0644\u0644\u0645\u0633\u0627\u0626\u0644 \u0627\u0644\u0643\u0644\u0627\u0645\u064A\u0629 \u0648\u0627\u0644\u0645\u0639\u062F\u0644\u0627\u062A \u0627\u0644\u0632\u0645\u0646\u064A\u0629 \u0645\u0639 givens\u060C concept_summary \u0644\u0644\u0645\u0644\u062E\u0635\u0627\u062A \u0648\u0627\u0644\u0645\u0641\u0627\u0647\u064A\u0645).
    - \u0635\u0646\u0641 \u0627\u0644\u0633\u0624\u0627\u0644: \u0647\u0644 \u0647\u0648 \u0648\u0632\u0627\u0631\u064A (isMinisterial)\u060C \u0646\u0648\u0639 \u0627\u0644\u0633\u0624\u0627\u0644 (essay / multiple_choice / numerical)\u060C \u0648\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629.
    - \u0625\u0630\u0627 \u0648\u0631\u062F \u0633\u0624\u0627\u0644 \u062F\u0648\u0646 \u062D\u0644 \u0645\u0637\u0628\u0648\u0639 \u0641\u064A \u0627\u0644\u0645\u0644\u0641\u060C \u0623\u0639\u062F\u0651 \u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A \u0627\u0644\u062F\u0642\u064A\u0642 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0648\u0641\u0639\u0651\u0644 needsReview: true.
    - \u0623\u0636\u0641 \u0644\u0643\u0644 \u0633\u0624\u0627\u0644 \u0645\u0635\u0641\u0648\u0641\u0629 commonMistakeGuidance \u062A\u062A\u0648\u0642\u0639 \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0634\u0627\u0626\u0639\u0629 \u0627\u0644\u062A\u064A \u0642\u062F \u064A\u0642\u0639 \u0641\u064A\u0647\u0627 \u0627\u0644\u0637\u0627\u0644\u0628 \u0623\u062B\u0646\u0627\u0621 \u062D\u0644\u0647\u060C \u0645\u0631\u062A\u0628\u0629 \u062A\u0635\u0627\u0639\u062F\u064A\u0627\u064B \u0645\u0646 \u0627\u0644\u0628\u0633\u064A\u0637 (simple) \u0625\u0644\u0649 \u0627\u0644\u0645\u062A\u0648\u0633\u0637 (intermediate) \u0641\u0627\u0644\u0645\u0639\u0642\u062F (complex).
@@ -15507,6 +16073,7 @@ $$` : ""}`
       const isMinisterial = sourceType === "ministerial" || sourceType === "solutions" || Boolean(q.isMinisterial);
       const resolvedYear = Number(q.year) > 1990 ? Number(q.year) : fallbackYear;
       const resolvedRound = VALID_ROUNDS.has(String(q.round || "").trim()) ? String(q.round).trim() : fallbackRound;
+      const structuredSolution = normalizeStructuredSolution(q.structuredSolution);
       const qRecord = {
         id: qRef.id,
         extractionId,
@@ -15519,6 +16086,7 @@ $$` : ""}`
         options: Array.isArray(q.options) ? q.options.map((o) => normalizeMathProse(String(o))).filter(Boolean) : [],
         correctAnswer: normalizeMathProse(q.correctAnswer) || fullSolution.slice(0, 140),
         solution: fullSolution,
+        ...structuredSolution ? { structuredSolution } : {},
         solutionSteps: steps,
         explanation: normalizeMathProse(q.explanation || q.extractionNotes || ""),
         hints: Array.isArray(q.hints) ? q.hints.map((h) => normalizeMathProse(String(h))).filter(Boolean) : [],

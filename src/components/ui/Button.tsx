@@ -15,14 +15,14 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', isLoading, children, ...props }, ref) => {
     
-    const baseStyles = "inline-flex items-center justify-center rounded-xl font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer";
+    const baseStyles = "inline-flex items-center justify-center rounded-xl font-semibold transition-all duration-150 ease-out active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/80 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-canvas disabled:opacity-50 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer";
     
     const variants = {
-      primary: "bg-primary-600 text-white hover:bg-primary-700 active:bg-primary-800 shadow-xs",
-      secondary: "bg-secondary-500 text-white hover:bg-sky-700 shadow-xs",
-      danger: "bg-danger-600 text-white hover:bg-danger-700 shadow-xs",
-      outline: "border border-slate-300 bg-white hover:bg-slate-50 hover:border-slate-400 text-slate-800",
-      ghost: "bg-transparent hover:bg-slate-100 text-slate-700"
+      primary: "bg-primary-600 text-white hover:bg-primary-700 active:bg-primary-800 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_4px_12px_-4px_rgba(15,23,42,0.22)] hover:shadow-[0_2px_4px_rgba(15,23,42,0.1),0_6px_16px_-4px_rgba(15,23,42,0.28)]",
+      secondary: "bg-secondary-500 text-white hover:bg-sky-700 active:bg-sky-800 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_-4px_rgba(2,132,199,0.28)]",
+      danger: "bg-danger-600 text-white hover:bg-danger-700 active:bg-danger-800 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_-4px_rgba(220,38,38,0.25)]",
+      outline: "border border-border-hairline bg-surface-card hover:bg-surface-subtle hover:border-slate-300 dark:hover:border-slate-500 text-slate-800 dark:text-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)]",
+      ghost: "bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200"
     };
 
     const sizes = {

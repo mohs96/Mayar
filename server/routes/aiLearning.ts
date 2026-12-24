@@ -4,7 +4,16 @@ import express from 'express';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
-import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
+import {
+  FALLBACK_GEMINI_MODEL,
+  PRIMARY_GEMINI_MODEL,
+} from '../services/aiEngine/geminiClient';
+import {
+  AiLanguage,
+  IRAQI_MASTER_TEACHER_PEDAGOGY,
+  appendLanguageInstruction,
+  resolveRequestLanguage,
+} from '../services/aiEngine/prompts';
 
 export const aiLearningRouter = express.Router();
 aiLearningRouter.use(authenticateFirebaseUser);
@@ -52,49 +61,75 @@ async function generateLearningAiWithFallback(
   options?: {
     models?: string[];
     perModelTimeoutMs?: Record<string, number> | number;
+    thinkingLevel?: ThinkingLevel;
+    fallbackThinkingLevel?: ThinkingLevel;
+    language?: AiLanguage;
   }
 ) {
   const models = options?.models || [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastError: any;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const defaultThinking =
-      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+    let activeThinking: ThinkingLevel | undefined =
+      model === FALLBACK_GEMINI_MODEL
+        ? options?.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL
+        : options?.thinkingLevel ?? ThinkingLevel.LOW;
     const timeoutMs =
       typeof options?.perModelTimeoutMs === 'number'
         ? options.perModelTimeoutMs
         : options?.perModelTimeoutMs?.[model] ?? LEARNING_AI_TIMEOUT_MS;
 
-    try {
-      const effectiveConfig = {
-        thinkingConfig: { thinkingLevel: defaultThinking },
-        ...(request.config || {}),
-      };
-      return await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: request.contents,
-          config: effectiveConfig,
-        }),
-        timeoutMs
-      );
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || '').toLowerCase();
-      const canFallback =
-        err?.status === 429 ||
-        err?.status === 404 ||
-        err?.status === 503 ||
-        err?.status === 504 ||
-        msg.includes('quota') ||
-        msg.includes('not_found') ||
-        msg.includes('not found') ||
-        msg.includes('unavailable') ||
-        msg.includes('timeout');
-      if (canFallback && i < models.length - 1) {
-        continue;
+    // Allow one automatic thinkingLevel downgrade if a model rejects the requested level
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const effectiveConfig: Record<string, any> = {
+          ...(request.config || {}),
+        };
+        if (options?.language) {
+          effectiveConfig.systemInstruction = appendLanguageInstruction(
+            effectiveConfig.systemInstruction,
+            options.language
+          );
+        }
+        if (activeThinking) {
+          effectiveConfig.thinkingConfig = { thinkingLevel: activeThinking };
+        }
+        return await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: request.contents,
+            config: effectiveConfig,
+          }),
+          timeoutMs
+        );
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || '').toLowerCase();
+        if (
+          attempt === 0 &&
+          err?.status === 400 &&
+          (msg.includes('thinking') || msg.includes('thinkinglevel')) &&
+          activeThinking
+        ) {
+          activeThinking =
+            activeThinking === ThinkingLevel.MEDIUM ? ThinkingLevel.LOW : undefined;
+          continue;
+        }
+        const canFallback =
+          err?.status === 429 ||
+          err?.status === 404 ||
+          err?.status === 503 ||
+          err?.status === 504 ||
+          msg.includes('quota') ||
+          msg.includes('not_found') ||
+          msg.includes('not found') ||
+          msg.includes('unavailable') ||
+          msg.includes('timeout');
+        if (canFallback && i < models.length - 1) {
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
   throw lastError;
@@ -219,13 +254,17 @@ ${JSON.stringify(correctAnswer)}
 3. اكتب خطوة التصحيح الدقيقة بصيغة LaTeX وخطوات واضحة
 4. اكتب نصيحة ذهبية لمنع تكرار الخطأ في الامتحان الوزاري.`;
 
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: diagnoseSchema,
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: diagnoseSchema,
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
 
     const result = JSON.parse(response.text?.trim() || "{}");
     return res.json(result);
@@ -280,14 +319,18 @@ ${JSON.stringify(previousDiscussion)}
 المطلوب:
 توليد التلميح المناسب للمستوى ${hintLevel}، مع سؤال استكشافي يحث الطالب على الحل.`;
 
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: "application/json",
-        responseSchema: hintSchema,
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: hintSchema,
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
 
     const result = JSON.parse(response.text?.trim() || "{}");
     return res.json(result);
@@ -345,13 +388,17 @@ ${focusArea ? `التركيز على: ${focusArea}` : ''}
 
 ${MATH_LATEX_FORMATTING_RULES}`;
 
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: generatedQuestionSchema,
-      }
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: generatedQuestionSchema,
+        }
+      },
+      { language: resolveRequestLanguage(req) }
+    );
 
     const result = JSON.parse(response.text?.trim() || "{}");
     result.isAiGenerated = true;
@@ -453,6 +500,86 @@ const contentStudioSchema: Schema = {
         required: ["questionText", "options", "correctAnswer", "explanation"]
       }
     },
+    executiveSummaryCards: {
+      type: Type.ARRAY,
+      description: "3 to 5 crisp visual summary cards ('الزبدة في 60 ثانية')",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          badge: { type: Type.STRING, description: "Short label e.g. الفكرة الأساسية or قاعدة ذهبية or فخ وزاري" },
+          title: { type: Type.STRING },
+          keyPoint: { type: Type.STRING },
+          formulaLatex: { type: Type.STRING, description: "Optional pure LaTeX formula without surrounding $$" }
+        },
+        required: ["badge", "title", "keyPoint"]
+      }
+    },
+    comparisonTable: {
+      type: Type.OBJECT,
+      description: "Optional compact comparison table when the lesson compares cases/rules/signs",
+      properties: {
+        title: { type: Type.STRING },
+        headers: { type: Type.ARRAY, items: { type: Type.STRING } },
+        rows: {
+          type: Type.ARRAY,
+          items: { type: Type.ARRAY, items: { type: Type.STRING } }
+        }
+      },
+      required: ["headers", "rows"]
+    },
+    workedExamples: {
+      type: Type.ARRAY,
+      description: "3 progressive worked examples: starter (تمهيدي), textbook (منهجي), ministerial_level (تدريبي بمستوى وزاري — never claim invented years)",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          level: { type: Type.STRING, description: "starter | textbook | ministerial_level" },
+          title: { type: Type.STRING },
+          problem: { type: Type.STRING },
+          steps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                stepNumber: { type: Type.NUMBER },
+                stageLabel: { type: Type.STRING, description: "Short Arabic label for this step" },
+                mathLatex: { type: Type.STRING, description: "KaTeX math expression for this step" },
+                whyIraqi: { type: Type.STRING, description: "Concise natural Iraqi-friendly explanation of why we took this step" },
+                watchOut: { type: Type.STRING, description: "Optional brief warning about a frequent mistake in this step" }
+              },
+              required: ["stepNumber", "stageLabel", "mathLatex", "whyIraqi"]
+            }
+          },
+          result: { type: Type.STRING }
+        },
+        required: ["level", "title", "problem", "steps", "result"]
+      }
+    },
+    ministerialTraps: {
+      type: Type.ARRAY,
+      description: "2 to 4 frequent exam traps contrasting wrong vs right approaches",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          trapTitle: { type: Type.STRING },
+          wrongApproachLatex: { type: Type.STRING },
+          rightApproachLatex: { type: Type.STRING },
+          goldenRule: { type: Type.STRING }
+        },
+        required: ["trapTitle", "wrongApproachLatex", "rightApproachLatex", "goldenRule"]
+      }
+    },
+    examBlueprint: {
+      type: Type.OBJECT,
+      description: "Compact exam guide for how this lesson shows up in ministerial exams",
+      properties: {
+        typicalMarks: { type: Type.STRING, description: "e.g. عادةً 10 درجات (فرع واحد)" },
+        keyIndicatorsInQuestion: { type: Type.ARRAY, items: { type: Type.STRING } },
+        decisionTreeSteps: { type: Type.ARRAY, items: { type: Type.STRING } }
+      },
+      required: ["typicalMarks", "keyIndicatorsInQuestion", "decisionTreeSteps"]
+    },
     explanationLevels: {
       type: Type.OBJECT,
       properties: {
@@ -473,9 +600,55 @@ const contentStudioSchema: Schema = {
     "commonMistakes",
     "tryYourself",
     "miniQuiz",
-    "explanationLevels"
+    "explanationLevels",
+    "executiveSummaryCards",
+    "workedExamples",
+    "ministerialTraps",
+    "examBlueprint"
   ]
 };
+
+function normalizeProgressiveWorkedExamples(raw: any): any[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  return raw
+    .filter((ex: any) => ex && typeof ex.problem === 'string' && ex.problem.trim().length > 0)
+    .map((ex: any, idx: number) => {
+      const level = ['starter', 'textbook', 'ministerial_level'].includes(ex.level)
+        ? ex.level
+        : idx === 0
+          ? 'starter'
+          : idx === 1
+            ? 'textbook'
+            : 'ministerial_level';
+      const steps = Array.isArray(ex.steps)
+        ? ex.steps.map((st: any, sIdx: number) => ({
+            stepNumber: Number(st.stepNumber) || sIdx + 1,
+            stageLabel: String(st.stageLabel || st.action || `الخطوة ${sIdx + 1}`).trim(),
+            mathLatex: String(st.mathLatex || st.math || '').trim(),
+            whyIraqi: String(st.whyIraqi || st.why || '').trim(),
+            ...(st.watchOut ? { watchOut: String(st.watchOut).trim() } : {}),
+          }))
+        : [];
+      return {
+        id: String(ex.id || `ex-${level}-${idx + 1}`).trim(),
+        level,
+        title: String(ex.title || (level === 'starter' ? 'مثال تمهيدي' : level === 'textbook' ? 'مثال منهجي' : 'مثال تدريبي بمستوى وزاري')).trim(),
+        label: level === 'ministerial_level' ? 'تدريبي بمستوى وزاري' : undefined,
+        problem: String(ex.problem).trim(),
+        steps,
+        result: String(ex.result || '').trim(),
+      };
+    });
+}
+
+function normalizeStructuredContentOutput(raw: any) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const workedExamples = normalizeProgressiveWorkedExamples(raw.workedExamples);
+  return {
+    ...raw,
+    ...(workedExamples ? { workedExamples } : {}),
+  };
+}
 
 aiLearningRouter.post('/content-studio/generate', requireRoles(staffRoles), async (req, res) => {
   try {
@@ -487,39 +660,52 @@ aiLearningRouter.post('/content-studio/generate', requireRoles(staffRoles), asyn
 
     const ai = getAiClient();
     const prompt = `أنت المساعد الذكي لمؤلفي المناهج في منصة مِعيار التعليمية لمادة الرياضيات للسادس الإعدادي العلمي (العراق).
-قم بتوليد محتوى تعليمي كامل ومتكامل للدرس التالي، ليدخل في مسار المراجعة والاعتماد (Draft -> Review -> Approve -> Publish):
+قم بتوليد محتوى تعليمي بصري وتفاعلي كامل ومتكامل للدرس التالي، ليدخل في مسار المراجعة والاعتماد (Draft -> Review -> Approve -> Publish):
 
 عنوان الدرس: ${lessonTitle}
 الفصل: ${chapterTitle || 'المنهج العراقي'}
 الوحدة: ${unitTitle || 'عام'}
 الأهداف التعليمية: ${learningObjectives.join(', ')}
 
+${IRAQI_MASTER_TEACHER_PEDAGOGY}
+
 المطلوب هيكل تعليمي احترافي يضم المراحل الآتية:
 A. قبل أن تبدأ: ماذا ستتعلم، المتطلبات السابقة، الأهمية
 B. الفكرة ببساطة
-C. الشرح التفصيلي مع صياغة رياضية محكمة بـ LaTeX
-D. القوانين الأساسية: المعنى، متى تستخدم، كيف يتعرف الطالب على وقت استخدامها
-E. مثال محلول خطوة بخطوة مع بيان "لماذا قمنا بهذه الخطوة"
-F. أخطاء شائعة يقع فيها الطلاب مع التحذير والتصحيح
-G. جرب بنفسك: سؤال تطبيقي فوري مع خيارات وتلميح
-H. اختبار سريع (Mini Quiz) من سؤالين مع الشرح
-I. أربعة مستويات من الشرح:
-   1. سريع جداً (ملخص مركز في دقيقتين)
-   2. مبسط مع تشبيه ملموس
-   3. تفصيلي مدرسي دقيق
-   4. متقدم مع الحالات الخاصة والفخاخ الوزارية
+C. الشرح التفصيلي المنظم بنقاط قصيرة مع صياغة رياضية محكمة بـ LaTeX
+D. بطاقات الملخص السريع executiveSummaryCards (3 إلى 5 بطاقات: "الزبدة في 60 ثانية") + comparisonTable إن كان الدرس يقارن بين حالات/قوانين/إشارات
+E. القوانين الأساسية formulas: المعنى، متى تستخدم ("شوكت نستخدمه؟")، كيف يتعرف الطالب عليها ("الدليل بالسؤال")
+F. الأمثلة المتدرجة workedExamples (3 أمثلة: starter تمهيدي، textbook منهجي، ministerial_level تدريبي بمستوى وزاري — يُمنع اختلاق سنة أو دور وزاري). كل خطوة تشمل stageLabel و mathLatex و whyIraqi ("ليش سوينا هاي الخطوة؟") و watchOut اختياري.
+G. مثال محلول أساسي workedExample (للتوافق الخلفي)
+H. الفخاخ الوزارية ministerialTraps (خطأ شائع بـ LaTeX مقابل الحل الصحيح بـ LaTeX + القاعدة الذهبية) + commonMistakes
+I. خارطة الامتحان examBlueprint (الدرجة المتوقعة عادةً، الكلمات الدالة بالسؤال، خطوات شجرة القرار لاختيار الطريقة)
+J. جرب بنفسك: سؤال تطبيقي فوري مع خيارات وتلميح
+K. اختبار سريع (Mini Quiz) من سؤالين مع الشرح
+L. أربعة مستويات من الشرح: سريع / مبسط / تفصيلي / متقدم
 
 ${MATH_LATEX_FORMATTING_RULES}`;
 
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: contentStudioSchema,
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: contentStudioSchema,
+        }
+      },
+      {
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: ThinkingLevel.MINIMAL,
+        language: resolveRequestLanguage(req),
+        perModelTimeoutMs: {
+          [PRIMARY_GEMINI_MODEL]: 42000,
+          [FALLBACK_GEMINI_MODEL]: 14000,
+        },
       }
-    });
+    );
 
-    const result = JSON.parse(response.text?.trim() || "{}");
+    const result = normalizeStructuredContentOutput(JSON.parse(response.text?.trim() || "{}"));
     return res.json(result);
   } catch (error: any) {
     console.error("Content studio generate error:", error);
@@ -656,9 +842,13 @@ ${actionPrompt}
 
 اكتب الإجابة باللغة العربية الواضحة المباشرة مستخدماً KaTeX للصيغ الرياضية إن لزم (بين $ و $$).`;
 
-    const response = await generateLearningAiWithFallback(ai, {
-      contents: prompt,
-    });
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: prompt,
+      },
+      { language: resolveRequestLanguage(req) }
+    );
 
     const reply = response.text || "عفواً، لم أتمكن من صياغة الرد، حاول مرة أخرى.";
     return res.json({ reply });
@@ -1490,9 +1680,11 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
-          [PRIMARY_GEMINI_MODEL]: 75000,
-          [FALLBACK_GEMINI_MODEL]: 55000,
+          [PRIMARY_GEMINI_MODEL]: 42000,
+          [FALLBACK_GEMINI_MODEL]: 14000,
         },
       }
     );
@@ -1565,6 +1757,21 @@ ${MATH_LATEX_FORMATTING_RULES}`;
 // 14. AI Complete Math Lesson + Practice Questions Package from PDF / Textbook Pages
 // =========================================================================
 
+const generatedFlashcardDraftSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    title: { type: Type.STRING, description: 'Concise flashcard title highlighting a rule or exam trap' },
+    category: { type: Type.STRING, description: 'common_mistake | formula_trap | sign_error | must_remember_idea | exam_warning' },
+    priority: { type: Type.STRING, description: 'high | medium | low' },
+    shortExplanation: { type: Type.STRING },
+    whyIsItWrong: { type: Type.STRING },
+    howToAvoid: { type: Type.STRING },
+    whatToRemember: { type: Type.STRING },
+    formulaOrLatex: { type: Type.STRING },
+  },
+  required: ['title', 'category', 'priority', 'shortExplanation', 'whatToRemember'],
+};
+
 const pdfLessonPackageSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -1578,6 +1785,11 @@ const pdfLessonPackageSchema: Schema = {
       type: Type.ARRAY,
       items: generatedQuestionSchema,
       description: 'Verified mathematical practice exercises derived from the uploaded textbook pages (not ministerial)',
+    },
+    generatedFlashcards: {
+      type: Type.ARRAY,
+      items: generatedFlashcardDraftSchema,
+      description: '2 to 4 crisp exam-trap / must-remember flashcards linked to this lesson',
     },
   },
   required: ['suggestedLessonTitle', 'lessonDescription', 'textbookExcerpt', 'structuredContent', 'practiceQuestions'],
@@ -1593,7 +1805,9 @@ aiLearningRouter.post('/content-studio/generate-from-pdf', requireRoles(staffRol
       gradeLabel = 'السادس الإعدادي العلمي',
       pdfFile,
       textbookPages = [],
+      matchedMinisterials = [],
       generatePracticeQuestionsCount = 4,
+      generateFlashcards = true,
     } = req.body || {};
 
     const hasPages = Array.isArray(textbookPages) && textbookPages.length > 0;
@@ -1618,23 +1832,45 @@ aiLearningRouter.post('/content-studio/generate-from-pdf', requireRoles(staffRol
           .join('\n\n')
       : '';
 
+    const ministerialsContext =
+      Array.isArray(matchedMinisterials) && matchedMinisterials.length > 0
+        ? matchedMinisterials
+            .slice(0, 8)
+            .map((m: any, idx: number) => {
+              const tag = [m.year ? `${m.year}` : '', m.round ? `الدور ${m.round}` : ''].filter(Boolean).join(' - ');
+              return `[سؤال وزاري حقيقي ${idx + 1}${tag ? ` (${tag})` : ''}]: ${String(m.questionText || '').slice(0, 600)}\nالحل النموذجي: ${String(m.solution || '').slice(0, 800)}`;
+            })
+            .join('\n\n')
+        : '';
+
     const qCount = Math.min(8, Math.max(2, Number(generatePracticeQuestionsCount) || 4));
 
     const prompt = `أنت الخبير الأول في تأليف وهندسة مناهج مادة ${subjectName} (${gradeLabel}) لمنصة مِعيار.
-أمامك محتوى حقيقي مستخرج من الكتاب الدراسي المنهجي (صفحات مفهرسة و/أو ملف PDF):
+أمامك محتوى حقيقي مستخرج من الكتاب الدراسي المنهجي (صفحات مفهرسة و/أو ملف PDF)${ministerialsContext ? ' مع أسئلة وزارية حقيقية مطابقة لهذا الدرس' : ''}:
 ${pdfContext ? `\n--- مصدر PDF ---\n${pdfContext}` : ''}
 ${indexedPagesText ? `\n--- صفحات الكتاب المنهجي ---\n${indexedPagesText}` : ''}
+${ministerialsContext ? `\n--- الأسئلة الوزارية الحقيقية المرتبطة بهذا الدرس ---\n${ministerialsContext}` : ''}
 
 معلومات التوجيه:
 - عنوان الدرس المطلوب: ${lessonTitle || 'استنتجه بدقة من عنوان الموضوع الرئيسي في الصفحات المرفقة'}
 - الفصل: ${chapterTitle || 'غير محدد'}
 - الوحدة: ${unitTitle || 'غير محددة'}
 
-المطلوب إنشاء حزمة تعليمية كاملة ومترابطة للطالب انطلاقاً من صفحات الكتاب أعلاه بأسلوب واضح ودقيق رياضياً:
+${IRAQI_MASTER_TEACHER_PEDAGOGY}
+
+المطلوب إنشاء حزمة تعليمية بصرية وتفاعلية كاملة للطالب انطلاقاً من صفحات الكتاب أعلاه${ministerialsContext ? ' والأسئلة الوزارية المرتبطة' : ''}:
 1. suggestedLessonTitle و lessonDescription و printedPageStart و printedPageEnd.
 2. textbookExcerpt: نص ملخص وأمين لتعريفات وقوانين وأمثلة الكتاب الظاهرة في المصدر مع صياغة كل المعادلات بـ LaTeX.
-3. structuredContent: هيكل الدرس الذكي الكامل (قبل أن تبدأ، الفكرة ببساطة، الشرح التفصيلي العميق مع الاشتقاقات الرياضية المعقدة، جدول/بطاقات القوانين الأساسية وكيفية التعرف عليها، مثال محلول مفصل خطوة بخطوة مع بيان "لماذا قمنا بهذه الخطوة"، الأخطاء الشائعة وتصحيحها، جرب بنفسك، اختبار سريع Mini Quiz من سؤالين، والمستويات الأربعة للشرح: سريع/مبسط/تفصيلي/متقدم).
-4. practiceQuestions: عدد ${qCount} أسئلة تدريبية متدرجة الصعوبة ومبنية بدقة على أفكار ومعادلات هذه الصفحات (مع 4 خيارات منطقية، الإجابة الصحيحة، الحل التفصيلي خطوة بخطوة بـ KaTeX، تلميحات متدرجة، وفخ السؤال الشائع). تأكد أن جميعها تدريبية وليست منسوبة لسنوات وزارية وهمية.
+3. structuredContent: هيكل الدرس الذكي الكامل ويشمل:
+   - executiveSummaryCards (3 إلى 5 بطاقات "الزبدة في 60 ثانية") + comparisonTable اختياري للمقارنة بين الحالات أو القوانين.
+   - beforeYouStart، coreConcept، detailedExplanation المنظم بنقاط واضحة، formulas (مع "شوكت نستخدمه؟" و "الدليل بالسؤال").
+   - workedExamples (3 أمثلة متدرجة: starter تمهيدي، textbook منهجي، ministerial_level تدريبي بمستوى وزاري — يُمنع اختلاق سنة أو دور وزاري). كل خطوة تتضمن stageLabel و mathLatex و whyIraqi و watchOut اختياري.
+   - workedExample أساسي (للتوافق الخلفي).
+   - ministerialTraps (خطأ شائع بـ LaTeX مقابل الحل الصحيح بـ LaTeX + القاعدة الذهبية) مستلهمة من فخاخ الكتاب/الوزاريات + commonMistakes.
+   - examBlueprint (الدرجة المتوقعة، الدلالات في صيغة السؤال، شجرة القرار لاختيار الطريقة).
+   - tryYourself، miniQuiz من سؤالين، و explanationLevels الأربعة.
+4. practiceQuestions: عدد ${qCount} أسئلة تدريبية متدرجة الصعوبة ومبنية بدقة على أفكار هذه الصفحات (مع 4 خيارات منطقية، الإجابة الصحيحة، الحل التفصيلي خطوة بخطوة بـ KaTeX، تلميحات متدرجة، وفخ السؤال الشائع). تأكد أن جميعها تدريبية وليست منسوبة لسنوات وزارية وهمية.
+${generateFlashcards ? '5. generatedFlashcards: عدد 2 إلى 4 بطاقات مراجعة ذكية لأهم القوانين والفخاخ الوزارية في هذا الدرس.' : ''}
 
 ${MATH_LATEX_FORMATTING_RULES}`;
 
@@ -1646,16 +1882,18 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         contents: [{ role: 'user', parts }],
         config: {
           systemInstruction:
-            'أنت مهندس مناهج رياضيات متقدم. أعد JSON مطابقاً للمخطط فقط، مع معادلات رياضية دقيقة متعددة المتغيرات بصيغة KaTeX ($...$ و $$...$$) وشرح بيداغوجي عميق.',
+            'أنت مهندس مناهج رياضيات متقدم وأستاذ سادس علمي عراقي متمكن. أعد JSON مطابقاً للمخطط فقط، مع معادلات رياضية دقيقة بصيغة KaTeX ($...$ و $$...$$)، وعدم اختلاق أي سنة أو دور وزاري غير مرفق.',
           responseMimeType: 'application/json',
           responseSchema: pdfLessonPackageSchema,
         },
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
-          [PRIMARY_GEMINI_MODEL]: 75000,
-          [FALLBACK_GEMINI_MODEL]: 55000,
+          [PRIMARY_GEMINI_MODEL]: 42000,
+          [FALLBACK_GEMINI_MODEL]: 14000,
         },
       }
     );
@@ -1666,10 +1904,27 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         ...q,
         isAiGenerated: true,
         isMinisterial: false,
+        practiceLabel: 'تدريبي بمستوى وزاري',
         verified: true,
         topic: String(parsed.suggestedLessonTitle || lessonTitle || chapterTitle || 'الرياضيات').trim(),
       })
     );
+
+    const generatedFlashcards = Array.isArray(parsed.generatedFlashcards)
+      ? parsed.generatedFlashcards
+          .filter((c: any) => c && typeof c.title === 'string' && c.title.trim())
+          .slice(0, 5)
+          .map((c: any) => ({
+            title: String(c.title).trim(),
+            category: String(c.category || 'must_remember_idea').trim(),
+            priority: ['high', 'medium', 'low'].includes(c.priority) ? c.priority : 'high',
+            shortExplanation: String(c.shortExplanation || '').trim(),
+            whyIsItWrong: String(c.whyIsItWrong || '').trim(),
+            howToAvoid: String(c.howToAvoid || '').trim(),
+            whatToRemember: String(c.whatToRemember || '').trim(),
+            formulaOrLatex: String(c.formulaOrLatex || '').trim(),
+          }))
+      : [];
 
     return res.json({
       suggestedLessonTitle: String(parsed.suggestedLessonTitle || lessonTitle || 'درس رياضيات جديد').trim(),
@@ -1677,8 +1932,9 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       printedPageStart: Number(parsed.printedPageStart) > 0 ? Number(parsed.printedPageStart) : undefined,
       printedPageEnd: Number(parsed.printedPageEnd) > 0 ? Number(parsed.printedPageEnd) : undefined,
       textbookExcerpt: String(parsed.textbookExcerpt || '').trim(),
-      structuredContent: parsed.structuredContent || null,
+      structuredContent: normalizeStructuredContentOutput(parsed.structuredContent || null),
       practiceQuestions,
+      generatedFlashcards,
     });
   } catch (error: any) {
     const msg = String(error?.message || '');
@@ -1688,6 +1944,160 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       error: isTimeout
         ? 'استغرق بناء الدرس والأسئلة من PDF وقتاً أطول من المعتاد؛ جرّب تحديد نطاق صفحات أصغر (مثلاً 4-8 صفحات للدرس).'
         : 'تعذر بناء الدرس والأسئلة من المصدر حالياً. يرجى المحاولة مرة أخرى.',
+    });
+  }
+});
+
+// =========================================================================
+// 14b. Autonomous Curriculum Pipeline Blueprint (Chapter / Lesson Map)
+// =========================================================================
+
+const pipelineBlueprintSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    textbookSummary: { type: Type.STRING },
+    chapters: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          chapterTitle: { type: Type.STRING },
+          suggestedChapterId: { type: Type.STRING },
+          lessons: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                lessonTitle: { type: Type.STRING },
+                suggestedLessonId: { type: Type.STRING },
+                pageStart: { type: Type.INTEGER },
+                pageEnd: { type: Type.INTEGER },
+                keyTopics: { type: Type.ARRAY, items: { type: Type.STRING } },
+                estimatedMinutes: { type: Type.INTEGER },
+                difficulty: { type: Type.STRING, description: 'easy | medium | hard' },
+              },
+              required: ['lessonTitle', 'pageStart', 'pageEnd', 'keyTopics'],
+            },
+          },
+        },
+        required: ['chapterTitle', 'lessons'],
+      },
+    },
+  },
+  required: ['textbookSummary', 'chapters'],
+};
+
+aiLearningRouter.post('/pipeline/blueprint', requireRoles(staffRoles), async (req, res) => {
+  try {
+    const {
+      pdfFile,
+      textbookPages = [],
+      availableChapters = [],
+      availableLessons = [],
+      subjectName = 'الرياضيات',
+      gradeLabel = 'السادس الإعدادي العلمي',
+    } = req.body || {};
+
+    const hasPages = Array.isArray(textbookPages) && textbookPages.length > 0;
+    if (!pdfFile && !hasPages) {
+      return res.status(400).json({
+        error: 'يرجى رفع فهرس أو صفحات الكتاب المنهجي أو اختيار كتاب مفهرس لتحليل الخارطة الدراسية.',
+      });
+    }
+
+    const ai = getAiClient();
+    const parts: any[] = [];
+    const budget = { remainingBytes: 12 * 1024 * 1024 };
+
+    const pdfContext = pdfFile
+      ? appendPdfFileToMultimodalParts(parts, 'ملف الكتاب المنهجي (PDF)', pdfFile, budget)
+      : '';
+
+    const indexedText = hasPages
+      ? textbookPages
+          .slice(0, 60)
+          .map((p: any) => `[صفحة ${Number(p.printedPageNumber || p.pageNumber || 1)}${p.title ? ` — ${p.title}` : ''}]: ${String(p.extractedText || '').slice(0, 400)}`)
+          .join('\n')
+      : '';
+
+    const chaptersRef = Array.isArray(availableChapters)
+      ? availableChapters.slice(0, 25).map((c: any) => `- id: "${c.id}" | title: "${c.title}"`).join('\n')
+      : '';
+    const lessonsRef = Array.isArray(availableLessons)
+      ? availableLessons.slice(0, 80).map((l: any) => `- id: "${l.id}" | chapterId: "${l.chapterId || ''}" | title: "${l.title}"`).join('\n')
+      : '';
+
+    const prompt = `أنت محلل هيكلة مناهج مادة ${subjectName} (${gradeLabel}) في العراق.
+مهمتك قراءة الصفحات/الفهرس المرفق وتقسيمه إلى خارطة فصول ودروس متسلسلة بنطاقات صفحات دقيقة لتشغيل المصنع الذكي المستقل:
+${pdfContext ? `\n--- مصدر PDF ---\n${pdfContext}` : ''}
+${indexedText ? `\n--- ملخص صفحات الكتاب المفهرسة ---\n${indexedText}` : ''}
+
+الفصول الموجودة في المنصة (طابق suggestedChapterId إن تطابقت):
+${chaptersRef || 'غير محددة'}
+
+الدروس الموجودة في المنصة (طابق suggestedLessonId إن تطابقت):
+${lessonsRef || 'غير محددة'}
+
+القواعد الصارمة:
+- استخدم أرقام الصفحات الحقيقية الظاهرة في المصدر فقط (لا تخترع صفحات غير موجودة).
+- اجعل كل درس يغطي نطاقاً عملياً (عادةً من 2 إلى 8 صفحات) ليكون مناسباً للتوليد في دفعة واحدة.
+- رتب الدروس منطقياً كما وردت في المنهج وأضف keyTopics دقيقة لكل درس.`;
+
+    parts.push({ text: prompt });
+
+    const response = await generateLearningAiWithFallback(
+      ai,
+      {
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction:
+            'أعد JSON مطابقاً للمخطط فقط بخارطة الفصول والدروس ونطاقات الصفحات الحقيقية.',
+          responseMimeType: 'application/json',
+          responseSchema: pipelineBlueprintSchema,
+        },
+      },
+      {
+        models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        thinkingLevel: ThinkingLevel.LOW,
+        fallbackThinkingLevel: ThinkingLevel.MINIMAL,
+        perModelTimeoutMs: {
+          [PRIMARY_GEMINI_MODEL]: 38000,
+          [FALLBACK_GEMINI_MODEL]: 14000,
+        },
+      }
+    );
+
+    const parsed = JSON.parse(response.text?.trim() || '{}');
+    const chapters = (Array.isArray(parsed.chapters) ? parsed.chapters : []).map((ch: any) => ({
+      chapterTitle: String(ch.chapterTitle || 'فصل دراسي').trim(),
+      suggestedChapterId: String(ch.suggestedChapterId || '').trim(),
+      lessons: (Array.isArray(ch.lessons) ? ch.lessons : []).map((l: any) => {
+        const start = Math.max(1, Number(l.pageStart) || 1);
+        const end = Math.max(start, Number(l.pageEnd) || start);
+        return {
+          lessonTitle: String(l.lessonTitle || 'درس جديد').trim(),
+          suggestedLessonId: String(l.suggestedLessonId || '').trim(),
+          pageStart: start,
+          pageEnd: end,
+          keyTopics: Array.isArray(l.keyTopics) ? l.keyTopics.map((t: any) => String(t).trim()).filter(Boolean) : [],
+          estimatedMinutes: Math.max(10, Math.min(90, Number(l.estimatedMinutes) || 30)),
+          difficulty: ['easy', 'medium', 'hard'].includes(l.difficulty) ? l.difficulty : 'medium',
+        };
+      }),
+    }));
+
+    return res.json({
+      textbookSummary: String(parsed.textbookSummary || '').trim(),
+      chapters,
+    });
+  } catch (error: any) {
+    const msg = String(error?.message || '');
+    const isTimeout = msg.toLowerCase().includes('timeout');
+    console.error('Pipeline blueprint error:', msg || error);
+    return res.status(isTimeout ? 504 : 500).json({
+      error: isTimeout
+        ? 'استغرق تحليل خارطة الكتاب وقتاً أطول من المعتاد؛ جرب تقليل عدد صفحات الفهرس.'
+        : 'تعذر تحليل خارطة الفصول والدروس حالياً. يرجى المحاولة مرة أخرى.',
     });
   }
 });
@@ -1916,6 +2326,7 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        language: resolveRequestLanguage(req),
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 45000,
           [FALLBACK_GEMINI_MODEL]: 35000,
@@ -2121,6 +2532,7 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
+        language: resolveRequestLanguage(req),
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 40000,
           [FALLBACK_GEMINI_MODEL]: 30000,

@@ -19,6 +19,7 @@ import {
   runRevisionPlanAssistant,
   runStudentLevelAnalyzerAssistant,
 } from '../services/aiEngine';
+import { resolveRequestLanguage } from '../services/aiEngine/prompts';
 
 export const aiEngineRouter = Router();
 
@@ -36,6 +37,7 @@ function buildActor(req: PlatformAuthenticatedRequest): AiActorContext {
     authProvider: user.authProvider,
     supabaseUserId: user.supabaseUserId,
     knownPiiValues: piiValues,
+    language: resolveRequestLanguage(req),
   };
 }
 

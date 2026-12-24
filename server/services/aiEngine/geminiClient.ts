@@ -108,6 +108,7 @@ export interface StructuredGeminiCallOptions {
   contents: any[];
   responseSchema: Schema;
   thinkingLevel?: ThinkingLevel;
+  fallbackThinkingLevel?: ThinkingLevel;
   timeoutMs?: number;
   maxOutputTokens?: number;
 }
@@ -138,7 +139,8 @@ export async function generateStructuredWithGemini<T>(
 ): Promise<StructuredGeminiCallResult<T>> {
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 55000;
-  const thinkingLevel = options.thinkingLevel ?? ThinkingLevel.LOW;
+  const primaryThinking = options.thinkingLevel ?? ThinkingLevel.LOW;
+  const fallbackThinking = options.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL;
   const modelsToTry = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
 
   let lastError: any = null;
@@ -146,22 +148,26 @@ export async function generateStructuredWithGemini<T>(
   for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
     const modelName = modelsToTry[mIdx];
     const maxAttemptsForModel = mIdx === 0 ? 2 : 1;
+    let activeThinking: ThinkingLevel | undefined =
+      modelName === FALLBACK_GEMINI_MODEL ? fallbackThinking : primaryThinking;
 
     for (let attempt = 1; attempt <= maxAttemptsForModel; attempt++) {
       try {
+        const config: Record<string, any> = {
+          systemInstruction: options.systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: options.responseSchema,
+          ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+        };
+        if (activeThinking) {
+          config.thinkingConfig = { thinkingLevel: activeThinking };
+        }
+
         const response = await runWithTimeout(
           ai.models.generateContent({
             model: modelName,
             contents: options.contents,
-            config: {
-              systemInstruction: options.systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: options.responseSchema,
-              ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-              thinkingConfig: {
-                thinkingLevel,
-              },
-            },
+            config,
           }),
           timeoutMs
         );
@@ -183,9 +189,22 @@ export async function generateStructuredWithGemini<T>(
       } catch (err: any) {
         lastError = err;
         const transient = err instanceof AiEngineError ? err.isTransient : isTransientError(err);
+        const statusNum = Number(err?.status || err?.code || 0);
+        const errMsg = String(err?.message || '').toLowerCase();
+
+        // Automatically downgrade unsupported thinkingLevel before failing
+        if (
+          statusNum === 400 &&
+          (errMsg.includes('thinking') || errMsg.includes('thinkinglevel')) &&
+          activeThinking &&
+          attempt < maxAttemptsForModel
+        ) {
+          activeThinking =
+            activeThinking === ThinkingLevel.MEDIUM ? ThinkingLevel.LOW : undefined;
+          continue;
+        }
 
         // If client error (4xx validation/schema/bad image), fail immediately without retry
-        const statusNum = Number(err?.status || err?.code || 0);
         if (statusNum >= 400 && statusNum < 500 && statusNum !== 429) {
           throw new AiEngineError(
             'GEMINI_BAD_REQUEST',

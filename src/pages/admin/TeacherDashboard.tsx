@@ -9,9 +9,12 @@ import { useAuthStore } from '../../store/authStore';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/Button';
 import { Exam } from '../../types';
+import { useTranslation } from '../../i18n';
 
 export function TeacherDashboard() {
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
   const [data, setData] = useState<{
     groupCount: number;
     studentCount: number;
@@ -62,25 +65,31 @@ export function TeacherDashboard() {
 
   if (isLoading) return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-primary-600" /></div>;
 
-  const displayName = (user as any)?.displayName || (user as any)?.name || 'أستاذ المادة';
+  const displayName = (user as any)?.displayName || (user as any)?.name || (isEn ? 'Teacher' : 'أستاذ المادة');
 
   return (
     <div className="space-y-6 pb-8 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-3xl font-bold font-cairo text-slate-900">مرحباً {displayName}</h1>
-          <p className="text-slate-500 text-xs sm:text-sm mt-1">لوحة الأستاذ لإدارة الامتحانات، مراقبة الطلبة، وتصحيح الحلول الورقية والمقالية.</p>
+          <h1 className="text-xl sm:text-3xl font-bold font-cairo text-slate-900">
+            {isEn ? `Welcome, ${displayName}` : `مرحباً ${displayName}`}
+          </h1>
+          <p className="text-slate-500 text-xs sm:text-sm mt-1">
+            {isEn
+              ? 'Teacher dashboard to manage exams, monitor students, and grade handwritten & essay solutions.'
+              : 'لوحة الأستاذ لإدارة الامتحانات، مراقبة الطلبة، وتصحيح الحلول الورقية والمقالية.'}
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2">
           <Link to="/admin/exams/new" className="w-full sm:w-auto">
             <Button variant="outline" className="w-full sm:w-auto min-h-[44px] h-11 gap-2">
-              <Plus className="w-4 h-4" /> إنشاء امتحان
+              <Plus className="w-4 h-4" /> {isEn ? 'Create Exam' : 'إنشاء امتحان'}
             </Button>
           </Link>
           <Link to="/admin/grading" className="w-full sm:w-auto">
             <Button className="w-full sm:w-auto min-h-[44px] h-11 bg-primary-600 hover:bg-primary-700 text-white font-bold gap-2">
-              <CheckSquare className="w-4 h-4" /> مركز تصحيح الحلول
+              <CheckSquare className="w-4 h-4" /> {isEn ? 'Grading Center' : 'مركز تصحيح الحلول'}
             </Button>
           </Link>
         </div>
@@ -88,18 +97,20 @@ export function TeacherDashboard() {
 
       {/* Real Metric Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-        <MetricCard title="الطلاب المسجلون" value={data?.studentCount || 0} icon={<Users className="w-6 h-6 text-primary-600" />} bg="bg-primary-50" />
-        <MetricCard title="الامتحانات المعلنة" value={data?.exams.filter(e => e.status === 'published').length || 0} icon={<FileText className="w-6 h-6 text-indigo-600" />} bg="bg-indigo-50" />
-        <MetricCard title="امتحانات بانتظار التصحيح" value={data?.pendingExamGradingsCount || 0} icon={<BookOpen className="w-6 h-6 text-amber-600" />} bg="bg-amber-50" />
-        <MetricCard title="أوراق حل بانتظار التدقيق" value={data?.pendingSubmissionsCount || 0} icon={<Clock className="w-6 h-6 text-red-600" />} bg="bg-red-50" />
+        <MetricCard title={isEn ? 'Enrolled Students' : 'الطلاب المسجلون'} value={data?.studentCount || 0} icon={<Users className="w-6 h-6 text-primary-600" />} bg="bg-primary-50" />
+        <MetricCard title={isEn ? 'Published Exams' : 'الامتحانات المعلنة'} value={data?.exams.filter(e => e.status === 'published').length || 0} icon={<FileText className="w-6 h-6 text-indigo-600" />} bg="bg-indigo-50" />
+        <MetricCard title={isEn ? 'Exams Awaiting Grading' : 'امتحانات بانتظار التصحيح'} value={data?.pendingExamGradingsCount || 0} icon={<BookOpen className="w-6 h-6 text-amber-600" />} bg="bg-amber-50" />
+        <MetricCard title={isEn ? 'Pending Solution Papers' : 'أوراق حل بانتظار التدقيق'} value={data?.pendingSubmissionsCount || 0} icon={<Clock className="w-6 h-6 text-red-600" />} bg="bg-red-50" />
       </div>
 
       {/* Exams Monitoring Quick Panel */}
       <Card className="border-slate-200">
         <CardHeader className="flex flex-row items-center justify-between gap-2 flex-wrap">
-          <CardTitle className="text-base sm:text-lg font-bold font-cairo">الامتحانات والمراقبة المباشرة</CardTitle>
+          <CardTitle className="text-base sm:text-lg font-bold font-cairo">
+            {isEn ? 'Exams & Live Monitoring' : 'الامتحانات والمراقبة المباشرة'}
+          </CardTitle>
           <Link to="/admin/exams" className="text-xs font-bold text-primary-600 hover:underline flex items-center gap-1 whitespace-nowrap">
-            عرض كل الامتحانات <ArrowLeft className="w-3.5 h-3.5" />
+            {isEn ? 'View All Exams' : 'عرض كل الامتحانات'} <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
           </Link>
         </CardHeader>
         <CardContent>
@@ -109,18 +120,24 @@ export function TeacherDashboard() {
                 <div key={ex.id} className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h4 className="font-bold text-slate-800 text-sm truncate">{ex.title}</h4>
-                    <p className="text-xs text-slate-500 mt-0.5">{ex.questionCount} أسئلة • {ex.totalMarks} درجة • {ex.status === 'published' ? 'منشور' : 'مسودة'}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {isEn
+                        ? `${ex.questionCount} questions • ${ex.totalMarks} marks • ${ex.status === 'published' ? 'Published' : 'Draft'}`
+                        : `${ex.questionCount} أسئلة • ${ex.totalMarks} درجة • ${ex.status === 'published' ? 'منشور' : 'مسودة'}`}
+                    </p>
                   </div>
                   <Link to={`/admin/exams/${ex.id}/monitor`} className="w-full sm:w-auto shrink-0">
                     <Button size="sm" variant="outline" className="w-full sm:w-auto min-h-[40px] gap-1.5 text-primary-700 border-primary-200">
-                      <Activity className="w-4 h-4" /> متابعة وتصحيح
+                      <Activity className="w-4 h-4" /> {isEn ? 'Monitor & Grade' : 'متابعة وتصحيح'}
                     </Button>
                   </Link>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="text-center py-6 text-slate-500 text-sm">لا توجد امتحانات منشأة بعد.</p>
+            <p className="text-center py-6 text-slate-500 text-sm">
+              {isEn ? 'No exams created yet.' : 'لا توجد امتحانات منشأة بعد.'}
+            </p>
           )}
         </CardContent>
       </Card>
@@ -128,9 +145,11 @@ export function TeacherDashboard() {
       {/* Groups Section */}
       <Card className="border-slate-200">
         <CardHeader className="flex flex-row items-center justify-between gap-2 flex-wrap">
-          <CardTitle className="text-base sm:text-lg font-bold font-cairo">المجموعات الدراسية</CardTitle>
+          <CardTitle className="text-base sm:text-lg font-bold font-cairo">
+            {isEn ? 'Study Groups' : 'المجموعات الدراسية'}
+          </CardTitle>
           <Link to="/admin/groups" className="text-xs font-bold text-primary-600 hover:underline flex items-center gap-1 whitespace-nowrap">
-            إدارة المجموعات <ArrowLeft className="w-3.5 h-3.5" />
+            {isEn ? 'Manage Groups' : 'إدارة المجموعات'} <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
           </Link>
         </CardHeader>
         <CardContent>
@@ -140,16 +159,18 @@ export function TeacherDashboard() {
                 <div key={group.id} className="flex flex-wrap items-center justify-between gap-2 p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <div className="min-w-0">
                     <h4 className="font-bold text-slate-800 text-sm truncate">{group.name}</h4>
-                    <p className="text-xs text-slate-500 mt-0.5">{group.description || 'مجموعة دراسية'}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">{group.description || (isEn ? 'Study group' : 'مجموعة دراسية')}</p>
                   </div>
                   <span className="text-xs bg-white px-3 py-1 rounded-md border border-slate-200 font-bold text-slate-700 shrink-0 tabular-nums">
-                    {group.studentCount || group.studentIds?.length || 0} طالب
+                    {group.studentCount || group.studentIds?.length || 0} {isEn ? 'students' : 'طالب'}
                   </span>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-center py-8 text-slate-500 text-sm">لم يتم إنشاء مجموعات دراسية بعد.</div>
+            <div className="text-center py-8 text-slate-500 text-sm">
+              {isEn ? 'No study groups created yet.' : 'لم يتم إنشاء مجموعات دراسية بعد.'}
+            </div>
           )}
         </CardContent>
       </Card>

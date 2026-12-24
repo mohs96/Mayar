@@ -1,4 +1,5 @@
 import { getAuthHeaders, parseJsonResponse } from '../lib/api';
+import { useLanguageStore } from '../store/languageStore';
 import type {
   AiEngineResult,
   ExamGeneratorPayload,
@@ -11,6 +12,14 @@ import type {
   StudentLevelAnalyzerPayload,
 } from '../types/aiEngine';
 
+async function getEngineHeaders() {
+  const language = useLanguageStore.getState().language;
+  return {
+    language,
+    headers: await getAuthHeaders({ 'X-Miyar-Language': language }),
+  };
+}
+
 async function postEngine<TPayload, TResult>(
   endpoint: string,
   payload: TPayload,
@@ -18,22 +27,35 @@ async function postEngine<TPayload, TResult>(
 ): Promise<AiEngineResult<TResult>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { language, headers } = await getEngineHeaders();
   try {
-    const headers = await getAuthHeaders();
+    const bodyObj =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? { ...(payload as Record<string, any>), language }
+        : payload;
     const res = await fetch(`/api/ai/engine/${endpoint}`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyObj),
       signal: controller.signal,
     });
     if (!res.ok) {
       const err = await parseJsonResponse(res).catch(() => ({}));
-      throw new Error(err.error || `تعذر إتمام الطلب (رمز الحالة: ${res.status})`);
+      throw new Error(
+        err.error ||
+          (language === 'en'
+            ? `Request failed (status: ${res.status})`
+            : `تعذر إتمام الطلب (رمز الحالة: ${res.status})`)
+      );
     }
     return parseJsonResponse<AiEngineResult<TResult>>(res);
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      throw new Error('انتهت مهلة الاتصال بمحرك الذكاء الاصطناعي، يرجى المحاولة مجدداً.');
+      throw new Error(
+        language === 'en'
+          ? 'The AI engine timed out. Please try again.'
+          : 'انتهت مهلة الاتصال بمحرك الذكاء الاصطناعي، يرجى المحاولة مجدداً.'
+      );
     }
     throw err;
   } finally {
@@ -50,21 +72,31 @@ export const aiEngineService = {
     assistants: string[];
     quota: QuotaSnapshot;
   }> {
-    const headers = await getAuthHeaders();
+    const { language, headers } = await getEngineHeaders();
     const res = await fetch('/api/ai/engine/status', { headers });
     if (!res.ok) {
       const err = await parseJsonResponse(res).catch(() => ({}));
-      throw new Error(err.error || 'تعذر التحقق من حالة محرك الذكاء الاصطناعي.');
+      throw new Error(
+        err.error ||
+          (language === 'en'
+            ? 'Unable to verify AI engine status.'
+            : 'تعذر التحقق من حالة محرك الذكاء الاصطناعي.')
+      );
     }
     return parseJsonResponse(res);
   },
 
   async getQuota(): Promise<{ quota: QuotaSnapshot }> {
-    const headers = await getAuthHeaders();
+    const { language, headers } = await getEngineHeaders();
     const res = await fetch('/api/ai/engine/quota', { headers });
     if (!res.ok) {
       const err = await parseJsonResponse(res).catch(() => ({}));
-      throw new Error(err.error || 'تعذر جلب رصيد الطلبات اليومية.');
+      throw new Error(
+        err.error ||
+          (language === 'en'
+            ? 'Unable to fetch daily usage quota.'
+            : 'تعذر جلب رصيد الطلبات اليومية.')
+      );
     }
     return parseJsonResponse(res);
   },

@@ -462,6 +462,84 @@ const topicBreakdownItemSchema: Schema = {
   ],
 };
 
+const structuredSolutionStepSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    id: { type: Type.STRING },
+    label: { type: Type.STRING, description: 'Short Arabic or equation label e.g. المعادلة (1).' },
+    equationLatex: { type: Type.STRING, description: 'Pure LaTeX equation without surrounding $.' },
+    annotation: { type: Type.STRING, description: 'Concise Arabic side justification.' },
+    accent: { type: Type.STRING, description: 'rule | transform | result' },
+    highlightNote: { type: Type.STRING, description: 'Optional expandable tip.' },
+  },
+  required: ['equationLatex'],
+};
+
+const structuredSolutionSchema: Schema = {
+  type: Type.OBJECT,
+  description:
+    'Optional structured pedagogical layout matching one of the 4 templates. Omit if uncertain.',
+  properties: {
+    template: {
+      type: Type.STRING,
+      description: 'sequential_steps | multi_stage_linked | word_problem_rates | concept_summary',
+    },
+    strategySummary: { type: Type.STRING },
+    strategyFlow: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    givens: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          symbolLatex: { type: Type.STRING },
+          meaning: { type: Type.STRING },
+          valueLatex: { type: Type.STRING },
+        },
+        required: ['meaning'],
+      },
+    },
+    stages: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          title: { type: Type.STRING },
+          subtitle: { type: Type.STRING },
+          connectorLabel: { type: Type.STRING },
+          steps: {
+            type: Type.ARRAY,
+            items: structuredSolutionStepSchema,
+          },
+          conclusionLatex: { type: Type.STRING },
+        },
+        required: ['title', 'steps'],
+      },
+    },
+    methods: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          title: { type: Type.STRING },
+          steps: {
+            type: Type.ARRAY,
+            items: structuredSolutionStepSchema,
+          },
+        },
+        required: ['title', 'steps'],
+      },
+    },
+    finalAnswerLatex: { type: Type.STRING },
+    finalAnswerText: { type: Type.STRING },
+  },
+  required: ['template'],
+};
+
 const drivePdfExtractionSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -610,6 +688,7 @@ const drivePdfExtractionSchema: Schema = {
             type: Type.STRING,
             description: 'Complete step-by-step solution formatted in Markdown + KaTeX.',
           },
+          structuredSolution: structuredSolutionSchema,
           explanation: {
             type: Type.STRING,
             description: 'Key pedagogical idea or summary note.',
@@ -847,6 +926,114 @@ async function commitBatchedWrites(
   }
 }
 
+const VALID_SOLUTION_TEMPLATES = new Set([
+  'sequential_steps',
+  'multi_stage_linked',
+  'word_problem_rates',
+  'concept_summary',
+]);
+
+const VALID_STEP_ACCENTS = new Set(['rule', 'transform', 'result']);
+
+function normalizeStructuredStep(raw: any, idx: number): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const equationLatex = String(raw.equationLatex || '').trim();
+  if (!equationLatex) return null;
+  const accent = VALID_STEP_ACCENTS.has(String(raw.accent || '').trim())
+    ? String(raw.accent).trim()
+    : undefined;
+  return {
+    id: String(raw.id || `s-${idx + 1}`).trim(),
+    ...(raw.label ? { label: normalizeMathProse(String(raw.label)) } : {}),
+    equationLatex,
+    ...(raw.annotation ? { annotation: normalizeMathProse(String(raw.annotation)) } : {}),
+    ...(accent ? { accent } : {}),
+    ...(raw.highlightNote ? { highlightNote: normalizeMathProse(String(raw.highlightNote)) } : {}),
+  };
+}
+
+function normalizeStructuredSolution(raw: any): Record<string, any> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const template = String(raw.template || '').trim();
+  if (!VALID_SOLUTION_TEMPLATES.has(template)) return undefined;
+
+  const givens = Array.isArray(raw.givens)
+    ? raw.givens
+        .map((g: any) => {
+          const meaning = normalizeMathProse(String(g?.meaning || ''));
+          if (!meaning) return null;
+          return {
+            ...(g?.symbolLatex ? { symbolLatex: String(g.symbolLatex).trim() } : {}),
+            meaning,
+            ...(g?.valueLatex ? { valueLatex: String(g.valueLatex).trim() } : {}),
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  const stages = Array.isArray(raw.stages)
+    ? raw.stages
+        .map((st: any, sIdx: number) => {
+          const title = normalizeMathProse(String(st?.title || ''));
+          const steps = Array.isArray(st?.steps)
+            ? st.steps.map((step: any, i: number) => normalizeStructuredStep(step, i)).filter(Boolean)
+            : [];
+          if (!title || steps.length === 0) return null;
+          return {
+            id: String(st?.id || `stage-${sIdx + 1}`).trim(),
+            title,
+            ...(st?.subtitle ? { subtitle: normalizeMathProse(String(st.subtitle)) } : {}),
+            ...(st?.connectorLabel
+              ? { connectorLabel: normalizeMathProse(String(st.connectorLabel)) }
+              : {}),
+            steps,
+            ...(st?.conclusionLatex ? { conclusionLatex: String(st.conclusionLatex).trim() } : {}),
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  const methods = Array.isArray(raw.methods)
+    ? raw.methods
+        .map((m: any, mIdx: number) => {
+          const title = normalizeMathProse(String(m?.title || ''));
+          const steps = Array.isArray(m?.steps)
+            ? m.steps.map((step: any, i: number) => normalizeStructuredStep(step, i)).filter(Boolean)
+            : [];
+          if (!title || steps.length === 0) return null;
+          return {
+            id: String(m?.id || `method-${mIdx + 1}`).trim(),
+            title,
+            steps,
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  if (stages.length === 0 && methods.length === 0 && givens.length === 0) {
+    return undefined;
+  }
+
+  const strategyFlow = Array.isArray(raw.strategyFlow)
+    ? raw.strategyFlow.map((s: any) => normalizeMathProse(String(s || ''))).filter(Boolean)
+    : [];
+
+  return {
+    template,
+    ...(raw.strategySummary
+      ? { strategySummary: normalizeMathProse(String(raw.strategySummary)) }
+      : {}),
+    ...(strategyFlow.length > 0 ? { strategyFlow } : {}),
+    ...(givens.length > 0 ? { givens } : {}),
+    ...(stages.length > 0 ? { stages } : {}),
+    ...(methods.length > 0 ? { methods } : {}),
+    ...(raw.finalAnswerLatex ? { finalAnswerLatex: String(raw.finalAnswerLatex).trim() } : {}),
+    ...(raw.finalAnswerText
+      ? { finalAnswerText: normalizeMathProse(String(raw.finalAnswerText)) }
+      : {}),
+  };
+}
+
 interface AnalyzePdfSourceInput {
   buffer?: Buffer;
   filePath?: string;
@@ -994,7 +1181,7 @@ ${lessonsContext || 'غير محددة'}
    - فصّل المتغيرات والثوابت في variables (symbol + meaning) واذكر شروط التطبيق ومتى يُستخدم القانون.
 4. استخرج جميع الأسئلة والتمارين والمسائل الوزارية الموجودة فعلياً في الملف في مصفوفة questions واربطها بالموضوع والفصل والدرس المناسبين:
    - حافظ على نص السؤال الدقيق مع تنسيق المعادلات بـ $...$ و $$...$$.
-   - أرفق الإجابة النهائية الدقيقة في correctAnswer، وخطوات الحل الرياضي الكاملة خطوة بخطوة في solutionSteps و fullSolution.
+   - أرفق الإجابة النهائية الدقيقة في correctAnswer، وخطوات الحل الرياضي الكاملة خطوة بخطوة في solutionSteps و fullSolution، وعند وضوح خطوات الحل يمكنك تعبئة structuredSolution الاختياري بأحد القوالب (sequential_steps للخطوات المتسلسلة أو تعدد طرق الحل، multi_stage_linked للمسائل متعددة المراحل، word_problem_rates للمسائل الكلامية والمعدلات الزمنية مع givens، concept_summary للملخصات والمفاهيم).
    - صنف السؤال: هل هو وزاري (isMinisterial)، نوع السؤال (essay / multiple_choice / numerical)، ومستوى الصعوبة.
    - إذا ورد سؤال دون حل مطبوع في الملف، أعدّ الحل النموذجي الدقيق خطوة بخطوة وفعّل needsReview: true.
    - أضف لكل سؤال مصفوفة commonMistakeGuidance تتوقع الأخطاء الشائعة التي قد يقع فيها الطالب أثناء حله، مرتبة تصاعدياً من البسيط (simple) إلى المتوسط (intermediate) فالمعقد (complex).
@@ -1205,6 +1392,8 @@ ${lessonsContext || 'غير محددة'}
         ? String(q.round).trim()
         : fallbackRound;
 
+      const structuredSolution = normalizeStructuredSolution(q.structuredSolution);
+
       const qRecord: Record<string, any> = {
         id: qRef.id,
         extractionId,
@@ -1219,6 +1408,7 @@ ${lessonsContext || 'غير محددة'}
           : [],
         correctAnswer: normalizeMathProse(q.correctAnswer) || fullSolution.slice(0, 140),
         solution: fullSolution,
+        ...(structuredSolution ? { structuredSolution } : {}),
         solutionSteps: steps,
         explanation: normalizeMathProse(q.explanation || q.extractionNotes || ''),
         hints: Array.isArray(q.hints)

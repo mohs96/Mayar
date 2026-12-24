@@ -19,6 +19,7 @@ import {
   stripHallucinatedPageNumbers,
   verifyAndFilterCitations,
 } from './ragRetriever';
+import { appendLanguageInstruction } from './prompts';
 import type {
   AiActorContext,
   AiAssistantId,
@@ -133,7 +134,7 @@ export async function executeAssistantPipeline<TModelRaw, TFinalData>(
 
     // 4. Execute Gemini structured request
     const geminiRes = await generateStructuredWithGemini<TModelRaw>({
-      systemInstruction: cfg.systemInstruction,
+      systemInstruction: appendLanguageInstruction(cfg.systemInstruction, cfg.actor.language || 'ar'),
       contents,
       responseSchema: cfg.responseSchema,
       thinkingLevel: cfg.thinkingLevel ?? ThinkingLevel.LOW,

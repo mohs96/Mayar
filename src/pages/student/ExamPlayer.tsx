@@ -25,11 +25,13 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import { Input } from '../../components/ui/Input';
 import { SolutionPaperUploader } from '../../components/ui/SolutionPaperUploader';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function ExamPlayer() {
   const { id: examId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { t, language } = useTranslation();
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -57,14 +59,14 @@ export function ExamPlayer() {
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      setSyncMessage('تمت استعادة الاتصال — جاري مزامنة إجاباتك...');
+      setSyncMessage(t('exams.syncRestored'));
       flushAllAnswersToServer().finally(() => {
         setTimeout(() => setSyncMessage(''), 3000);
       });
     };
     const handleOffline = () => {
       setIsOnline(false);
-      setSyncMessage('انقطع الاتصال — يتم حفظ إجاباتك محلياً بأمان حتى عودة الإنترنت.');
+      setSyncMessage(t('exams.syncOffline'));
     };
 
     window.addEventListener('online', handleOnline);
@@ -123,7 +125,7 @@ export function ExamPlayer() {
   async function initExam() {
     try {
       const eData = await examService.getExam(examId!);
-      if (!eData) throw new Error('الامتحان غير موجود');
+      if (!eData) throw new Error(t('exams.examNotFound'));
       setExam(eData);
 
       const aData = await examService.startAttempt(user!.uid, eData, (user as any).displayName || (user as any).email);
@@ -201,7 +203,7 @@ export function ExamPlayer() {
       }
     } catch (error: any) {
       console.error(error);
-      setLoadError(error.message || 'تعذر بدء الامتحان');
+      setLoadError(error.message || t('exams.failedToStart'));
     } finally {
       setIsLoading(false);
     }
@@ -238,7 +240,7 @@ export function ExamPlayer() {
           const eqObj = qList.find(q => q.question.id === qId)?.examQuestion;
           const sub = await submissionService.submitSolution({
             studentId: user!.uid,
-            studentName: (user as any).displayName || (user as any).email || 'طالب مِعيار',
+            studentName: (user as any).displayName || (user as any).email || t('exams.studentFallbackName'),
             questionId: qId,
             pages,
             maxGrade: eqObj?.marks || qObj?.defaultMarks || 10,
@@ -273,7 +275,7 @@ export function ExamPlayer() {
       console.error(error);
       submitLockRef.current = false;
       setIsSubmitting(false);
-      setSyncMessage(error.message || 'حدث خطأ أثناء إرسال الامتحان. تأكد من اتصالك وأعد المحاولة.');
+      setSyncMessage(error.message || t('exams.submitError'));
     }
   };
 
@@ -362,13 +364,13 @@ export function ExamPlayer() {
     return (
       <div className="max-w-lg mx-auto my-20 p-8 bg-white rounded-2xl border border-danger-200 text-center space-y-4">
         <h2 className="text-xl font-bold text-danger-700">{loadError}</h2>
-        <Button onClick={() => navigate('/student/exams')}>العودة إلى قائمة الامتحانات</Button>
+        <Button onClick={() => navigate('/student/exams')}>{t('exams.backToExams')}</Button>
       </div>
     );
   }
 
   if (!exam || !attempt || questions.length === 0) {
-    return <div className="text-center py-20 text-slate-500">لا توجد أسئلة متاحة لهذا الامتحان.</div>;
+    return <div className="text-center py-20 text-slate-500">{t('exams.noQuestionsInExam')}</div>;
   }
 
   const currentQ = questions[currentIndex];
@@ -394,9 +396,15 @@ export function ExamPlayer() {
 
   const renderQuestionInput = () => {
     if (qType === 'multiple_choice' || qType === 'MULTIPLE_CHOICE') {
+      const hasLocalizedOptions =
+        language === 'en' &&
+        Array.isArray(q.optionsEn) &&
+        Array.isArray(q.options) &&
+        q.optionsEn.length === q.options.length;
       return (
         <div className="space-y-3">
           {(q.options || []).map((opt: string, idx: number) => {
+            const displayOpt = hasLocalizedOptions ? q.optionsEn[idx] : opt;
             const isSelected = currentAns.selectedAnswer === opt;
             return (
               <div
@@ -412,9 +420,9 @@ export function ExamPlayer() {
                 <div className={cn('w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0', isSelected ? 'border-primary-500' : 'border-slate-300')}>
                   {isSelected && <div className="w-2.5 h-2.5 bg-primary-500 rounded-full" />}
                 </div>
-                <div className="prose prose-sm max-w-none rtl font-medium">
+                <div className="prose prose-sm max-w-none font-medium">
                   <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                    {opt}
+                    {displayOpt}
                   </ReactMarkdown>
                 </div>
               </div>
@@ -427,8 +435,9 @@ export function ExamPlayer() {
     if (qType === 'true_false') {
       return (
         <div className="grid grid-cols-2 gap-4 max-w-md">
-          {['صح', 'خطأ'].map(opt => {
+          {(['صح', 'خطأ'] as const).map(opt => {
             const isSelected = currentAns.selectedAnswer === opt;
+            const displayLabel = opt === 'صح' ? t('exams.trueOption') : t('exams.falseOption');
             return (
               <button
                 key={opt}
@@ -439,7 +448,7 @@ export function ExamPlayer() {
                   isSelected ? 'border-primary-600 bg-primary-50 text-primary-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                 )}
               >
-                {opt}
+                {displayLabel}
               </button>
             );
           })}
@@ -453,7 +462,7 @@ export function ExamPlayer() {
       const curMap = currentAns.matchingAnswer || {};
       return (
         <div className="space-y-3">
-          <p className="text-sm text-slate-500 mb-2">اختر ما يناسب كل عبارة من القائمة المقابلة:</p>
+          <p className="text-sm text-slate-500 mb-2">{t('exams.matchingInstruction')}</p>
           {lefts.map((leftItem, idx) => (
             <div key={idx} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center p-3 rounded-xl bg-slate-50 border border-slate-200">
               <div className="font-bold text-slate-800">{idx + 1}. {leftItem}</div>
@@ -466,7 +475,7 @@ export function ExamPlayer() {
                 }
                 className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm"
               >
-                <option value="">-- اختر المطابق --</option>
+                <option value="">{t('exams.chooseMatch')}</option>
                 {rights.map((r, rIdx) => (
                   <option key={rIdx} value={r}>{r}</option>
                 ))}
@@ -481,7 +490,7 @@ export function ExamPlayer() {
       const list: string[] = currentAns.orderingAnswer || q.orderingShuffled || [];
       return (
         <div className="space-y-2.5">
-          <p className="text-sm text-slate-500 mb-2">رتب الخطوات التالية بالتسلسل الصحيح من الأعلى إلى الأسفل:</p>
+          <p className="text-sm text-slate-500 mb-2">{t('exams.orderingInstruction')}</p>
           {list.map((item, idx) => (
             <div key={idx} className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
               <div className="flex items-center gap-3">
@@ -508,11 +517,11 @@ export function ExamPlayer() {
       return (
         <div className="mt-4 max-w-xl">
           <Input
-            label="اكتب الإجابة النهائية هنا:"
+            label={t('exams.finalAnswerLabel')}
             value={currentAns.textAnswer || ''}
             onChange={e => saveAnswerState(q.id, { textAnswer: e.target.value })}
             className="h-14 text-lg"
-            placeholder="أدخل القيمة أو الكلمة المطلوبة..."
+            placeholder={t('exams.finalAnswerPlaceholder')}
           />
         </div>
       );
@@ -528,24 +537,24 @@ export function ExamPlayer() {
         <div>
           <label className="block text-sm font-bold text-slate-700 mb-2">
             {qType === 'definition'
-              ? 'اكتب التعريف أو المصطلح العلمي كاملاً:'
+              ? t('exams.definitionLabel')
               : qType === 'proof' || qType === 'PROOF'
-                ? 'اكتب خطوات البرهان والتعليل:'
-                : 'اكتب خطوات الحل أو الإجابة التفصيلية:'}
+                ? t('exams.proofLabel')
+                : t('exams.stepsLabel')}
           </label>
           <textarea
             value={currentAns.textAnswer || ''}
             onChange={e => saveAnswerState(q.id, { textAnswer: e.target.value })}
             className="w-full p-4 rounded-xl border border-slate-200 focus:border-primary-500 outline-none min-h-[160px] text-base"
             dir="auto"
-            placeholder="اكتب خطواتك بوضوح..."
+            placeholder={t('exams.stepsPlaceholder')}
           />
         </div>
 
         {(requiresUpload || qType === 'math_problem' || qType === 'essay') && (
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
             <h4 className="font-bold text-sm text-slate-800">
-              {requiresUpload ? 'إرفاق ورقة الحل بخط اليد / الرسم (مطلوب أو مدعوم للتصحيح):' : 'إرفاق ورقة الحل الورقية (اختياري):'}
+              {requiresUpload ? t('exams.uploadRequiredLabel') : t('exams.uploadOptionalLabel')}
             </h4>
             <SolutionPaperUploader
               studentId={user!.uid}
@@ -567,13 +576,13 @@ export function ExamPlayer() {
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <h1 className="font-bold font-cairo text-sm sm:text-base text-slate-800 truncate">
-              {exam.title}
+              {getLocalizedField(exam.title, exam.titleEn, language)}
             </h1>
             <span className="hidden xs:inline-block text-[11px] sm:text-xs bg-primary-50 text-primary-700 font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md shrink-0">
-              نموذج {attempt.variantCode || 'A'}
+              {t('exams.variantModel', { code: attempt.variantCode || 'A' })}
             </span>
             <span className="text-xs bg-slate-100 text-slate-600 px-2.5 py-1 rounded-md hidden md:inline-block shrink-0 tabular-nums">
-              سؤال {currentIndex + 1} من {questions.length}
+              {t('exams.questionProgress', { current: currentIndex + 1, total: questions.length })}
             </span>
           </div>
 
@@ -585,7 +594,7 @@ export function ExamPlayer() {
               )}
             >
               {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
-              {isOnline ? 'حفظ تلقائي متصل' : 'حفظ محلي'}
+              {isOnline ? t('exams.autosaveOnline') : t('exams.autosaveLocal')}
             </span>
 
             <div
@@ -603,7 +612,7 @@ export function ExamPlayer() {
               disabled={isSubmitting}
               className="min-h-[40px] h-10 px-3 sm:px-4 text-xs sm:text-sm bg-slate-900 hover:bg-slate-800 shrink-0"
             >
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'إنهاء وإرسال'}
+              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : t('exams.finishAndSubmit')}
             </Button>
           </div>
         </div>
@@ -621,10 +630,10 @@ export function ExamPlayer() {
             <div className="flex justify-between items-start gap-2 mb-5 border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-base sm:text-lg font-bold text-slate-800 tabular-nums">
-                  السؤال {currentIndex + 1} من {questions.length}
+                  {t('exams.questionHeading', { current: currentIndex + 1, total: questions.length })}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  الدرجة المخصصة: {currentQ.examQuestion.marks} درجة
+                  {t('exams.marksAllocated', { marks: currentQ.examQuestion.marks })}
                 </p>
               </div>
               <button
@@ -639,14 +648,14 @@ export function ExamPlayer() {
               >
                 <Flag className="w-4 h-4" />
                 <span className="hidden xs:inline">
-                  {markedForReview[q.id] ? 'مُعلّم للمراجعة' : 'تعليم للمراجعة'}
+                  {markedForReview[q.id] ? t('exams.markedForReview') : t('exams.markForReview')}
                 </span>
               </button>
             </div>
 
-            <div className="prose prose-slate prose-base sm:prose-lg max-w-none rtl font-medium text-slate-800 mb-6 sm:mb-8">
+            <div className="prose prose-slate prose-base sm:prose-lg max-w-none font-medium text-slate-800 mb-6 sm:mb-8">
               <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
-                {q.questionText}
+                {getLocalizedField(q.questionText, q.questionTextEn, language)}
               </ReactMarkdown>
             </div>
 
@@ -659,7 +668,7 @@ export function ExamPlayer() {
                 disabled={currentIndex === 0}
                 className="min-h-[44px] h-11 gap-1.5 px-3 sm:px-6 text-xs sm:text-sm"
               >
-                <ArrowRight className="w-4 h-4 shrink-0" /> السابق
+                <ArrowRight className="w-4 h-4 shrink-0 ltr:rotate-180" /> {t('exams.previous')}
               </Button>
 
               <Button
@@ -675,7 +684,7 @@ export function ExamPlayer() {
                   onClick={() => setCurrentIndex((p) => Math.min(questions.length - 1, p + 1))}
                   className="min-h-[44px] h-11 gap-1.5 px-3 sm:px-6 text-xs sm:text-sm bg-primary-600 hover:bg-primary-700"
                 >
-                  التالي <ArrowLeft className="w-4 h-4 shrink-0" />
+                  {t('exams.next')} <ArrowLeft className="w-4 h-4 shrink-0 ltr:rotate-180" />
                 </Button>
               ) : (
                 <Button
@@ -688,7 +697,7 @@ export function ExamPlayer() {
                   ) : (
                     <CheckCircle className="w-4 h-4 shrink-0" />
                   )}
-                  إنهاء
+                  {t('exams.finish')}
                 </Button>
               )}
             </div>
@@ -696,8 +705,8 @@ export function ExamPlayer() {
         </div>
 
         {/* Desktop Sidebar Map */}
-        <div className="w-full md:w-80 border-l border-slate-200 bg-white p-6 overflow-y-auto hidden md:block">
-          <h3 className="font-bold text-slate-800 mb-4 font-cairo">خريطة الأسئلة</h3>
+        <div className="w-full md:w-80 border-s border-slate-200 bg-white p-6 overflow-y-auto hidden md:block">
+          <h3 className="font-bold text-slate-800 mb-4 font-cairo">{t('exams.questionMap')}</h3>
           <div className="grid grid-cols-5 gap-2">
             {questions.map((item, idx) => {
               const isAnswered = isAnswerFilled(answers[item.question.id]);
@@ -722,9 +731,16 @@ export function ExamPlayer() {
           </div>
 
           <div className="mt-8 space-y-2.5 text-sm text-slate-600">
-            <div className="flex items-center gap-2"><div className="w-4 h-4 rounded bg-success-50 border border-success-200" /> تمت الإجابة ({Object.values(answers).filter(isAnswerFilled).length})</div>
-            <div className="flex items-center gap-2"><div className="w-4 h-4 rounded bg-slate-50 border border-slate-200" /> غير مجاب</div>
-            <div className="flex items-center gap-2"><div className="w-4 h-4 rounded bg-warning-100 border border-warning-300" /> معلّم للمراجعة</div>
+            <div className="flex items-center gap-2">
+              <div className="w-4 h-4 rounded bg-success-50 border border-success-200" />{' '}
+              {t('exams.answeredCount', { count: Object.values(answers).filter(isAnswerFilled).length })}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-4 h-4 rounded bg-slate-50 border border-slate-200" /> {t('exams.unanswered')}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-4 h-4 rounded bg-warning-100 border border-warning-300" /> {t('exams.markedForReview')}
+            </div>
           </div>
         </div>
       </div>
@@ -734,10 +750,10 @@ export function ExamPlayer() {
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end md:hidden">
           <div className="bg-white w-full rounded-t-3xl p-5 pb-safe space-y-4 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-slate-900">خريطة الأسئلة</h3>
+              <h3 className="font-bold text-slate-900">{t('exams.questionMap')}</h3>
               <button
                 type="button"
-                aria-label="إغلاق خريطة الأسئلة"
+                aria-label={t('exams.closeQuestionMap')}
                 onClick={() => setShowMobileMap(false)}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100"
               >
@@ -774,12 +790,19 @@ export function ExamPlayer() {
       {showConfirmModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl">
-            <h3 className="text-lg sm:text-xl font-bold text-slate-900">تأكيد إنهاء وتسليم الامتحان</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-slate-900">
+              {t('exams.confirmSubmitTitle')}
+            </h3>
             <p className="text-sm text-slate-600">
-              أجبت عن <strong>{Object.values(answers).filter(isAnswerFilled).length}</strong> من أصل <strong>{questions.length}</strong> أسئلة. لن تتمكن من تعديل إجاباتك بعد الإرسال.
+              {t('exams.confirmSubmitDesc', {
+                answered: Object.values(answers).filter(isAnswerFilled).length,
+                total: questions.length,
+              })}
             </p>
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
-              <Button variant="outline" onClick={() => setShowConfirmModal(false)} disabled={isSubmitting} className="min-h-[44px] w-full sm:w-auto">العودة للمراجعة</Button>
+              <Button variant="outline" onClick={() => setShowConfirmModal(false)} disabled={isSubmitting} className="min-h-[44px] w-full sm:w-auto">
+                {t('exams.backToReview')}
+              </Button>
               <Button
                 onClick={() => {
                   setShowConfirmModal(false);
@@ -788,7 +811,7 @@ export function ExamPlayer() {
                 disabled={isSubmitting}
                 className="min-h-[44px] w-full sm:w-auto bg-success-600 hover:bg-success-700"
               >
-                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'نعم، تسليم الامتحان الآن'}
+                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : t('exams.confirmSubmitNow')}
               </Button>
             </div>
           </div>

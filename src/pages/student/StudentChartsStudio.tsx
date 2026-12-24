@@ -46,36 +46,10 @@ import {
   aiLearningService,
   type ChartDiagramResult,
 } from '../../services/aiLearningService';
+import { useTranslation } from '../../i18n';
 
 const STORAGE_KEY = 'miyar_free_charts_studio_saved_v1';
 const PALETTE = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DC2626', '#0284C7'];
-
-const STUDIO_TEMPLATES: Array<{
-  title: string;
-  mode: 'auto' | 'math_function' | 'statistical' | 'flowchart' | 'mindmap';
-  prompt: string;
-}> = [
-  {
-    title: 'رسم دوال مثلثية ومتقاطعة',
-    mode: 'math_function',
-    prompt: 'ارسم الدالتين y = sin(x) و y = 0.5*cos(2*x) في الفترة من -2*pi إلى 2*pi مع بيان نقاط التقاطع',
-  },
-  {
-    title: 'مقارنة إحصائية للدرجات',
-    mode: 'statistical',
-    prompt: 'أنشئ رسماً بيانياً عمودياً يقارن بين درجات الطالب ومعدل الصف في الفصول الخمسة للرياضيات: الأعداد المركبة (92 و 78)، القطوع (88 و 74)، التفاضل (95 و 71)، التكامل (85 و 69)، المعادلات التفاضلية (90 و 75)',
-  },
-  {
-    title: 'مخطط انسيابي: خطوات رسم الدالة',
-    mode: 'flowchart',
-    prompt: 'ارسم مخططاً انسيابياً (Flowchart) يوضح خطوات رسم الدوال في التفاضل: أوسع مجال -> نقاط التقاطع -> التناظر -> المحاذيات -> النهايات العظمى والصغرى -> الانقلاب والتقعر',
-  },
-  {
-    title: 'خريطة ذهنية: القطوع المخروطية',
-    mode: 'mindmap',
-    prompt: 'صمم خريطة ذهنية للقطوع المخروطية (القطع المكافئ، القطع الناقص، القطع الزائد) مع قوانين البؤرة والدليل والاختلاف المركزي لكل نوع',
-  },
-];
 
 interface SavedChartEntry {
   id: string;
@@ -84,6 +58,64 @@ interface SavedChartEntry {
 }
 
 export function StudentChartsStudio() {
+  const { language } = useTranslation();
+  const isEn = language === 'en';
+  const dateLocale = isEn ? 'en-US' : 'ar-IQ';
+
+  const STUDIO_TEMPLATES: Array<{
+    title: string;
+    mode: 'auto' | 'math_function' | 'statistical' | 'flowchart' | 'mindmap';
+    prompt: string;
+  }> = useMemo(
+    () =>
+      isEn
+        ? [
+            {
+              title: 'Intersecting trig functions',
+              mode: 'math_function',
+              prompt: 'Plot y = sin(x) and y = 0.5*cos(2*x) over [-2*pi, 2*pi] and highlight intersection points',
+            },
+            {
+              title: 'Statistical score comparison',
+              mode: 'statistical',
+              prompt: 'Create a bar chart comparing student scores vs class average across the 5 math chapters: Complex Numbers (92 vs 78), Conic Sections (88 vs 74), Differentiation (95 vs 71), Integration (85 vs 69), Differential Equations (90 vs 75)',
+            },
+            {
+              title: 'Flowchart: curve sketching steps',
+              mode: 'flowchart',
+              prompt: 'Create a flowchart showing curve sketching steps in calculus: Domain -> Intercepts -> Symmetry -> Asymptotes -> Local Extrema -> Inflection & Concavity',
+            },
+            {
+              title: 'Mindmap: conic sections',
+              mode: 'mindmap',
+              prompt: 'Design a mindmap for conic sections (Parabola, Ellipse, Hyperbola) with focus, directrix, and eccentricity formulas',
+            },
+          ]
+        : [
+            {
+              title: 'رسم دوال مثلثية ومتقاطعة',
+              mode: 'math_function',
+              prompt: 'ارسم الدالتين y = sin(x) و y = 0.5*cos(2*x) في الفترة من -2*pi إلى 2*pi مع بيان نقاط التقاطع',
+            },
+            {
+              title: 'مقارنة إحصائية للدرجات',
+              mode: 'statistical',
+              prompt: 'أنشئ رسماً بيانياً عمودياً يقارن بين درجات الطالب ومعدل الصف في الفصول الخمسة للرياضيات: الأعداد المركبة (92 و 78)، القطوع (88 و 74)، التفاضل (95 و 71)، التكامل (85 و 69)، المعادلات التفاضلية (90 و 75)',
+            },
+            {
+              title: 'مخطط انسيابي: خطوات رسم الدالة',
+              mode: 'flowchart',
+              prompt: 'ارسم مخططاً انسيابياً (Flowchart) يوضح خطوات رسم الدوال في التفاضل: أوسع مجال -> نقاط التقاطع -> التناظر -> المحاذيات -> النهايات العظمى والصغرى -> الانقلاب والتقعر',
+            },
+            {
+              title: 'خريطة ذهنية: القطوع المخروطية',
+              mode: 'mindmap',
+              prompt: 'صمم خريطة ذهنية للقطوع المخروطية (القطع المكافئ، القطع الناقص، القطع الزائد) مع قوانين البؤرة والدليل والاختلاف المركزي لكل نوع',
+            },
+          ],
+    [isEn]
+  );
+
   const [promptInput, setPromptInput] = useState('');
   const [preferredMode, setPreferredMode] = useState<'auto' | 'math_function' | 'statistical' | 'flowchart' | 'mindmap'>('auto');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -115,7 +147,11 @@ export function StudentChartsStudio() {
     const p = (customPrompt ?? promptInput).trim();
     const m = customMode ?? preferredMode;
     if (!p) {
-      setErrorMsg('يرجى كتابة وصف الرسم البياني أو المعادلة أو المخطط المطلوب.');
+      setErrorMsg(
+        isEn
+          ? 'Please describe the chart, equation, or diagram you want to generate.'
+          : 'يرجى كتابة وصف الرسم البياني أو المعادلة أو المخطط المطلوب.'
+      );
       return;
     }
 
@@ -129,7 +165,7 @@ export function StudentChartsStudio() {
       });
       setResult(generated);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'تعذر إنشاء الرسم البياني حالياً.');
+      setErrorMsg(err?.message || (isEn ? 'Failed to generate chart right now.' : 'تعذر إنشاء الرسم البياني حالياً.'));
     } finally {
       setIsGenerating(false);
     }
@@ -139,11 +175,11 @@ export function StudentChartsStudio() {
     if (!result) return;
     const entry: SavedChartEntry = {
       id: `chart_${Date.now()}`,
-      savedAt: new Date().toLocaleDateString('ar-IQ'),
+      savedAt: new Date().toLocaleDateString(dateLocale),
       data: result,
     };
     setSavedItems((prev) => [entry, ...prev].slice(0, 20));
-    setSavedNotice('تم حفظ الرسم في مكتبتك المحلية');
+    setSavedNotice(isEn ? 'Chart saved to your local library' : 'تم حفظ الرسم في مكتبتك المحلية');
     setTimeout(() => setSavedNotice(null), 2600);
   };
 
@@ -176,7 +212,7 @@ export function StudentChartsStudio() {
         ...result.statisticalSpec,
         rows: [
           ...result.statisticalSpec.rows,
-          { name: `عنصر ${result.statisticalSpec.rows.length + 1}`, val1: 50 },
+          { name: `${isEn ? 'Item' : 'عنصر'} ${result.statisticalSpec.rows.length + 1}`, val1: 50 },
         ],
       },
     });
@@ -221,8 +257,8 @@ export function StudentChartsStudio() {
     if (!result?.statisticalSpec) return [];
     return result.statisticalSpec.series.length > 0
       ? result.statisticalSpec.series
-      : [{ key: 'val1', label: 'القيمة', color: '#2563EB' }];
-  }, [result?.statisticalSpec]);
+      : [{ key: 'val1', label: isEn ? 'Value' : 'القيمة', color: '#2563EB' }];
+  }, [result?.statisticalSpec, isEn]);
 
   return (
     <div className="space-y-6 font-cairo pb-10 min-w-0">
@@ -234,10 +270,12 @@ export function StudentChartsStudio() {
           </div>
           <div className="min-w-0 space-y-1">
             <h1 className="text-lg sm:text-xl font-black text-slate-900">
-              استوديو الرسوم البيانية والمخططات بالذكاء الاصطناعي
+              {isEn ? 'AI Charts & Diagrams Studio' : 'استوديو الرسوم البيانية والمخططات بالذكاء الاصطناعي'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 font-tajawal">
-              أداة مجانية متكاملة لرسم الدوال الرياضية، المخططات الإحصائية، المخططات الانسيابية، والخرائط الذهنية وتعديلها وتصديرها فوراً.
+              {isEn
+                ? 'A complete free tool to plot math functions, statistical charts, flowcharts, and mindmaps — editable and exportable instantly.'
+                : 'أداة مجانية متكاملة لرسم الدوال الرياضية، المخططات الإحصائية، المخططات الانسيابية، والخرائط الذهنية وتعديلها وتصديرها فوراً.'}
             </p>
           </div>
         </div>
@@ -251,7 +289,7 @@ export function StudentChartsStudio() {
               className="min-h-[42px] px-4 rounded-xl border-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5"
             >
               <BookmarkCheck className="w-4 h-4 text-emerald-600" />
-              <span>حفظ في مكتبتي</span>
+              <span>{isEn ? 'Save to Library' : 'حفظ في مكتبتي'}</span>
             </Button>
           </div>
         )}
@@ -267,13 +305,13 @@ export function StudentChartsStudio() {
       {/* Generator Input Console */}
       <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-slate-600 ml-1">نوع المخطط:</span>
+          <span className="text-xs font-bold text-slate-600 me-1">{isEn ? 'Chart Type:' : 'نوع المخطط:'}</span>
           {[
-            { id: 'auto', label: 'تلقائي (ذكي)', icon: Sparkles },
-            { id: 'math_function', label: 'منحنى / دالة رياضية', icon: LineChartIcon },
-            { id: 'statistical', label: 'رسم إحصائي / بيانات', icon: BarChart3 },
-            { id: 'flowchart', label: 'مخطط انسيابي', icon: GitBranch },
-            { id: 'mindmap', label: 'خريطة ذهنية', icon: PieChartIcon },
+            { id: 'auto', label: isEn ? 'Auto (Smart)' : 'تلقائي (ذكي)', icon: Sparkles },
+            { id: 'math_function', label: isEn ? 'Math Function' : 'منحنى / دالة رياضية', icon: LineChartIcon },
+            { id: 'statistical', label: isEn ? 'Statistical / Data' : 'رسم إحصائي / بيانات', icon: BarChart3 },
+            { id: 'flowchart', label: isEn ? 'Flowchart' : 'مخطط انسيابي', icon: GitBranch },
+            { id: 'mindmap', label: isEn ? 'Mindmap' : 'خريطة ذهنية', icon: PieChartIcon },
           ].map((mode) => (
             <button
               key={mode.id}
@@ -297,7 +335,11 @@ export function StudentChartsStudio() {
             rows={2}
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
-            placeholder="صف الرسم البياني أو المخطط أو أدخل البيانات الرقمية... مثال: ارسم مخططاً يقارن أرباح أو درجات 4 أشهر، أو ارسم خريطة ذهنية لأنواع التكامل، أو ارسم y = x^2 - 4"
+            placeholder={
+              isEn
+                ? 'Describe your chart, diagram, or numeric data... e.g., compare scores across 4 months, draw a mindmap of integration types, or plot y = x^2 - 4'
+                : 'صف الرسم البياني أو المخطط أو أدخل البيانات الرقمية... مثال: ارسم مخططاً يقارن أرباح أو درجات 4 أشهر، أو ارسم خريطة ذهنية لأنواع التكامل، أو ارسم y = x^2 - 4'
+            }
             className="flex-1 min-h-[54px] px-4 py-3 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 resize-y"
           />
           <Button
@@ -311,12 +353,12 @@ export function StudentChartsStudio() {
             ) : (
               <Sparkles className="w-4 h-4" />
             )}
-            <span>إنشاء الرسم بالذكاء الاصطناعي</span>
+            <span>{isEn ? 'Generate with AI' : 'إنشاء الرسم بالذكاء الاصطناعي'}</span>
           </Button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <span className="text-[11px] font-bold text-slate-500">قوالب جاهزة:</span>
+          <span className="text-[11px] font-bold text-slate-500">{isEn ? 'Quick Templates:' : 'قوالب جاهزة:'}</span>
           {STUDIO_TEMPLATES.map((tpl) => (
             <button
               key={tpl.title}
@@ -340,7 +382,7 @@ export function StudentChartsStudio() {
         <div className="bg-white border border-slate-200 rounded-2xl p-12 flex flex-col items-center justify-center gap-3 text-center">
           <Loader2 className="w-9 h-9 text-blue-600 animate-spin" />
           <p className="text-sm font-bold text-slate-800">
-            جاري تصميم وتوليد الرسم البياني والمخطط التفاعلي...
+            {isEn ? 'Designing and generating your interactive chart...' : 'جاري تصميم وتوليد الرسم البياني والمخطط التفاعلي...'}
           </p>
         </div>
       )}
@@ -368,12 +410,12 @@ export function StudentChartsStudio() {
                 {isStatistical && (
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { id: 'bar', label: 'أعمدة' },
-                      { id: 'line', label: 'خطي' },
-                      { id: 'area', label: 'مساحي' },
-                      { id: 'pie', label: 'دائري' },
-                      { id: 'radar', label: 'رادار' },
-                      { id: 'scatter', label: 'نقطي' },
+                      { id: 'bar', label: isEn ? 'Bar' : 'أعمدة' },
+                      { id: 'line', label: isEn ? 'Line' : 'خطي' },
+                      { id: 'area', label: isEn ? 'Area' : 'مساحي' },
+                      { id: 'pie', label: isEn ? 'Pie' : 'دائري' },
+                      { id: 'radar', label: isEn ? 'Radar' : 'رادار' },
+                      { id: 'scatter', label: isEn ? 'Scatter' : 'نقطي' },
                     ].map((ct) => (
                       <button
                         key={ct.id}
@@ -543,7 +585,7 @@ export function StudentChartsStudio() {
                         />
                         <Tooltip cursor={{ strokeDasharray: '3 3' }} />
                         <Scatter
-                          name={statSeries[0]?.label || 'البيانات'}
+                          name={statSeries[0]?.label || (isEn ? 'Data' : 'البيانات')}
                           data={result.statisticalSpec.rows.map((r, i) => ({
                             ...r,
                             xNumeric: r.xNumeric ?? i + 1,
@@ -563,7 +605,7 @@ export function StudentChartsStudio() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-black text-slate-800">
                     <Table2 className="w-4 h-4 text-blue-600" />
-                    <span>تعديل بيانات الرسم مباشرة (تحديث فوري)</span>
+                    <span>{isEn ? 'Edit chart data live (instant update)' : 'تعديل بيانات الرسم مباشرة (تحديث فوري)'}</span>
                   </div>
                   <Button
                     type="button"
@@ -573,21 +615,21 @@ export function StudentChartsStudio() {
                     className="min-h-[34px] text-xs font-bold border-slate-200 gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>إضافة صف</span>
+                    <span>{isEn ? 'Add Row' : 'إضافة صف'}</span>
                   </Button>
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-right border-collapse">
+                  <table className="w-full text-xs text-start border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-2 px-2">التسمية / الفئة</th>
+                        <th className="py-2 px-2">{isEn ? 'Label / Category' : 'التسمية / الفئة'}</th>
                         {statSeries.map((s) => (
                           <th key={s.key} className="py-2 px-2">
                             {s.label}
                           </th>
                         ))}
-                        <th className="py-2 px-2 w-10">حذف</th>
+                        <th className="py-2 px-2 w-10">{isEn ? 'Del' : 'حذف'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -617,7 +659,7 @@ export function StudentChartsStudio() {
                             <button
                               type="button"
                               onClick={() => handleRemoveStatRow(rIdx)}
-                              aria-label="حذف الصف"
+                              aria-label={isEn ? 'Delete row' : 'حذف الصف'}
                               className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -635,7 +677,9 @@ export function StudentChartsStudio() {
           {/* Right Insights & Explanation Panel (4 cols) */}
           <div className="lg:col-span-4 space-y-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
-              <h3 className="text-sm font-black text-slate-900">التحليل والشرح العلمي</h3>
+              <h3 className="text-sm font-black text-slate-900">
+                {isEn ? 'Scientific Analysis & Explanation' : 'التحليل والشرح العلمي'}
+              </h3>
               <div className="text-xs sm:text-sm text-slate-700 leading-relaxed">
                 <MathMarkdown content={result.explanationMarkdown} />
               </div>
@@ -643,7 +687,9 @@ export function StudentChartsStudio() {
 
             {result.insights && result.insights.length > 0 && (
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-2.5">
-                <h3 className="text-sm font-black text-slate-900">استنتاجات وملاحظات سريعة</h3>
+                <h3 className="text-sm font-black text-slate-900">
+                  {isEn ? 'Key Takeaways' : 'استنتاجات وملاحظات سريعة'}
+                </h3>
                 <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
                   {result.insights.map((ins, i) => (
                     <li
@@ -667,7 +713,9 @@ export function StudentChartsStudio() {
       {savedItems.length > 0 && (
         <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
           <h3 className="text-sm font-black text-slate-900">
-            الرسوم والمخططات المحفوظة ({savedItems.length})
+            {isEn
+              ? `Saved Charts & Diagrams (${savedItems.length})`
+              : `الرسوم والمخططات المحفوظة (${savedItems.length})`}
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {savedItems.map((entry) => (
@@ -678,7 +726,7 @@ export function StudentChartsStudio() {
                 <button
                   type="button"
                   onClick={() => setResult(entry.data)}
-                  className="text-right flex-1 min-w-0 space-y-1"
+                  className="text-start flex-1 min-w-0 space-y-1"
                 >
                   <div className="text-xs font-black text-slate-900 truncate">
                     {entry.data.title}
@@ -690,7 +738,7 @@ export function StudentChartsStudio() {
                 <button
                   type="button"
                   onClick={() => handleDeleteSaved(entry.id)}
-                  aria-label="حذف من المحفوظات"
+                  aria-label={isEn ? 'Remove from saved' : 'حذف من المحفوظات'}
                   className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

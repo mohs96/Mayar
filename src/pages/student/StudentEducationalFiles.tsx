@@ -21,8 +21,11 @@ import type {
   EducationalFileRecord,
   EducationalSignedUrlResponse,
 } from '../../types/educationalFiles';
+import { useTranslation } from '../../i18n';
 
 export function StudentEducationalFiles() {
+  const { language } = useTranslation();
+  const isEn = language === 'en';
   const [files, setFiles] = useState<EducationalFileRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -49,7 +52,7 @@ export function StudentEducationalFiles() {
       const res = await educationalFilesService.listFiles({ limit: 100 });
       setFiles(res.files);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'تعذر تحميل مكتبة الملفات التعليمية.');
+      setErrorMsg(err?.message || (isEn ? 'Failed to load educational files library.' : 'تعذر تحميل مكتبة الملفات التعليمية.'));
     } finally {
       setIsLoading(false);
     }
@@ -118,7 +121,7 @@ export function StudentEducationalFiles() {
       const signed = await educationalFilesService.getSignedUrl(file.id, 'inline');
       setPreviewSigned(signed);
     } catch (err: any) {
-      setPreviewError(err?.message || 'تعذر فتح الملف مؤقتاً.');
+      setPreviewError(err?.message || (isEn ? 'Failed to open temporary file preview.' : 'تعذر فتح الملف مؤقتاً.'));
     } finally {
       setIsPreviewLoading(false);
     }
@@ -135,20 +138,24 @@ export function StudentEducationalFiles() {
       a.click();
       a.remove();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'تعذر تنزيل الملف.');
+      setErrorMsg(err?.message || (isEn ? 'Failed to download file.' : 'تعذر تنزيل الملف.'));
     }
   };
 
   return (
-    <div dir="rtl" className="space-y-6 pb-12 font-cairo min-w-0">
-      <div className="rounded-3xl bg-gradient-to-l from-indigo-900 via-primary-900 to-slate-900 text-white p-5 sm:p-7 shadow-xl space-y-2">
+    <div className="space-y-6 pb-12 font-cairo min-w-0">
+      <div className="rounded-3xl rtl:bg-gradient-to-l ltr:bg-gradient-to-r from-indigo-900 via-primary-900 to-slate-900 text-white p-5 sm:p-7 shadow-xl space-y-2">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold">
           <Lock className="w-3.5 h-3.5" />
-          <span>مكتبة الملفات والملازم المحمية</span>
+          <span>{isEn ? 'Protected Files & Handouts Library' : 'مكتبة الملفات والملازم المحمية'}</span>
         </div>
-        <h1 className="text-xl sm:text-3xl font-black">الملفات التعليمية والمصادر</h1>
+        <h1 className="text-xl sm:text-3xl font-black">
+          {isEn ? 'Educational Files & Resources' : 'الملفات التعليمية والمصادر'}
+        </h1>
         <p className="text-xs sm:text-sm text-slate-200 max-w-2xl">
-          تصفح الملفات والملازم والصور التعليمية مصنفة حسب المادة والفصل والمحاضرة والموضوع مع توثيق المصدر ورقم الصفحة.
+          {isEn
+            ? 'Browse educational handouts, documents, and images organized by subject, chapter, lecture, and topic with verified source and page references.'
+            : 'تصفح الملفات والملازم والصور التعليمية مصنفة حسب المادة والفصل والمحاضرة والموضوع مع توثيق المصدر ورقم الصفحة.'}
         </p>
       </div>
 
@@ -156,17 +163,17 @@ export function StudentEducationalFiles() {
       <Card className="border-slate-200">
         <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
           <div className="relative lg:col-span-2">
-            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث بالموضوع، اسم الملف، المصدر..."
-              className="pr-9 min-h-[42px] text-xs"
+              placeholder={isEn ? 'Search by topic, file name, source...' : 'ابحث بالموضوع، اسم الملف، المصدر...'}
+              className="ps-9 min-h-[42px] text-xs"
             />
           </div>
 
           <select
-            aria-label="المادة"
+            aria-label={isEn ? 'Subject' : 'المادة'}
             value={selectedSubject}
             onChange={(e) => {
               setSelectedSubject(e.target.value);
@@ -175,14 +182,14 @@ export function StudentEducationalFiles() {
             }}
             className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold"
           >
-            <option value="all">جميع المواد</option>
+            <option value="all">{isEn ? 'All Subjects' : 'جميع المواد'}</option>
             {subjects.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
 
           <select
-            aria-label="الفصل"
+            aria-label={isEn ? 'Chapter' : 'الفصل'}
             value={selectedChapter}
             onChange={(e) => {
               setSelectedChapter(e.target.value);
@@ -190,7 +197,7 @@ export function StudentEducationalFiles() {
             }}
             className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold"
           >
-            <option value="all">جميع الفصول</option>
+            <option value="all">{isEn ? 'All Chapters' : 'جميع الفصول'}</option>
             {chapters.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
@@ -198,26 +205,26 @@ export function StudentEducationalFiles() {
 
           <div className="flex gap-2">
             <select
-              aria-label="المحاضرة"
+              aria-label={isEn ? 'Lecture' : 'المحاضرة'}
               value={selectedLecture}
               onChange={(e) => setSelectedLecture(e.target.value)}
               className="flex-1 p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold"
             >
-              <option value="all">كل المحاضرات</option>
+              <option value="all">{isEn ? 'All Lectures' : 'كل المحاضرات'}</option>
               {lectures.map((l) => (
                 <option key={l} value={l}>{l}</option>
               ))}
             </select>
             <select
-              aria-label="النوع"
+              aria-label={isEn ? 'Type' : 'النوع'}
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value as any)}
               className="w-24 p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold"
             >
-              <option value="all">الكل</option>
+              <option value="all">{isEn ? 'All' : 'الكل'}</option>
               <option value="pdf">PDF</option>
               <option value="docx">DOCX</option>
-              <option value="image">صور</option>
+              <option value="image">{isEn ? 'Images' : 'صور'}</option>
             </select>
           </div>
         </CardContent>
@@ -232,12 +239,14 @@ export function StudentEducationalFiles() {
       {isLoading ? (
         <div className="py-16 flex flex-col items-center gap-3 text-slate-500">
           <Loader2 className="w-7 h-7 animate-spin text-primary-600" />
-          <span className="text-xs font-bold">جاري تحميل المكتبة التعليمية...</span>
+          <span className="text-xs font-bold">{isEn ? 'Loading educational library...' : 'جاري تحميل المكتبة التعليمية...'}</span>
         </div>
       ) : filteredFiles.length === 0 ? (
         <div className="py-14 bg-white rounded-3xl border border-dashed border-slate-300 text-center space-y-2">
           <FolderOpen className="w-10 h-10 mx-auto text-slate-300" />
-          <p className="font-bold text-sm text-slate-700">لا توجد ملفات منشورة مطابقة للبحث</p>
+          <p className="font-bold text-sm text-slate-700">
+            {isEn ? 'No published files match your search' : 'لا توجد ملفات منشورة مطابقة للبحث'}
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -251,7 +260,7 @@ export function StudentEducationalFiles() {
                     </span>
                     {file.page_number && (
                       <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold">
-                        صـ {file.page_number}
+                        {isEn ? `p. ${file.page_number}` : `صـ ${file.page_number}`}
                       </span>
                     )}
                   </div>
@@ -272,7 +281,7 @@ export function StudentEducationalFiles() {
 
                   <div className="bg-slate-50 rounded-xl p-3 border border-slate-100 text-[11px] space-y-1 text-slate-600">
                     <div>
-                      <span className="text-slate-400">التصنيف: </span>
+                      <span className="text-slate-400">{isEn ? 'Category: ' : 'التصنيف: '}</span>
                       <strong className="text-slate-800">
                         {[file.subject_name, file.chapter_name, file.lecture_name, file.topic]
                           .filter(Boolean)
@@ -280,7 +289,7 @@ export function StudentEducationalFiles() {
                       </strong>
                     </div>
                     <div>
-                      <span className="text-slate-400">المصدر: </span>
+                      <span className="text-slate-400">{isEn ? 'Source: ' : 'المصدر: '}</span>
                       <strong className="text-slate-800">{file.source_name}</strong>
                     </div>
                   </div>
@@ -294,7 +303,7 @@ export function StudentEducationalFiles() {
                     className="flex-1 gap-1.5 text-xs min-h-[40px]"
                   >
                     <Eye className="w-4 h-4" />
-                    <span>معاينة آمنة</span>
+                    <span>{isEn ? 'Secure Preview' : 'معاينة آمنة'}</span>
                   </Button>
                   <Button
                     type="button"
@@ -304,7 +313,7 @@ export function StudentEducationalFiles() {
                     className="gap-1.5 text-xs min-h-[40px]"
                   >
                     <Download className="w-4 h-4" />
-                    <span>تحميل</span>
+                    <span>{isEn ? 'Download' : 'تحميل'}</span>
                   </Button>
                 </div>
               </CardContent>

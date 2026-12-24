@@ -4,10 +4,13 @@ import { signOut } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { useAuthStore } from '../store/authStore';
 import { LogOut, Users } from 'lucide-react';
+import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { useTranslation } from '../i18n';
 
 export function ParentLayout() {
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
+  const { t } = useTranslation();
 
   const handleLogout = async () => {
     try {
@@ -25,19 +28,20 @@ export function ParentLayout() {
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-primary-600 text-white flex items-center justify-center font-bold font-cairo shrink-0">
-              م
+              {t('common.brandMonogram')}
             </div>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-lg font-bold font-cairo text-slate-900 truncate">
-                بوابة ولي الأمر | مِعيار
+                {t('parent.portalTitle')}
               </h1>
               <p className="text-[11px] text-slate-500 hidden sm:block truncate">
-                متابعة التحصيل الدراسي والتقارير الذكية
+                {t('parent.portalSubtitle')}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <LanguageSwitcher />
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600 bg-slate-100 px-3 py-1.5 rounded-lg">
               <Users className="w-4 h-4 text-primary-600" />
               <span className="font-bold text-slate-800">{user?.fullName || user?.email}</span>
@@ -48,7 +52,7 @@ export function ParentLayout() {
               className="flex items-center gap-1.5 min-h-[44px] text-xs font-bold text-red-600 hover:bg-red-50 px-3 py-2 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span>تسجيل الخروج</span>
+              <span>{t('common.logout')}</span>
             </button>
           </div>
         </div>

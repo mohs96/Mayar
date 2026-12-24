@@ -36,12 +36,16 @@ import {
 import { useAuthStore } from '../../store/authStore';
 import { curriculumService } from '../../services/curriculumService';
 import { formatSafeDate } from '../../lib/dateUtils';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function StudentTextbookReader() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
+  const dateLocale = isEn ? 'en-US' : 'ar-IQ';
 
   const [textbook, setTextbook] = useState<Textbook | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -211,7 +215,9 @@ export function StudentTextbookReader() {
           textbookId: textbook.id,
           pageNumber: page,
           printedPageNumber: printed > 0 ? printed : page,
-          title: `صفحة ${page} (${printed > 0 ? `مطبوعة: ${printed}` : ''})`
+          title: isEn
+            ? `Page ${page}${printed > 0 ? ` (printed: ${printed})` : ''}`
+            : `صفحة ${page} (${printed > 0 ? `مطبوعة: ${printed}` : ''})`
         });
         setBookmarks(prev => [
           ...prev, 
@@ -221,7 +227,7 @@ export function StudentTextbookReader() {
             textbookId: textbook.id, 
             pageNumber: page, 
             printedPageNumber: printed,
-            title: `صفحة ${page}`,
+            title: isEn ? `Page ${page}` : `صفحة ${page}`,
             createdAt: new Date().toISOString() 
           }
         ]);
@@ -256,8 +262,12 @@ export function StudentTextbookReader() {
     return (
       <div className="flex flex-col items-center justify-center min-h-[70vh] space-y-4 font-cairo">
         <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
-        <p className="text-base font-bold text-slate-700">جاري فتح الكتاب المنهجي التفاعلي...</p>
-        <p className="text-xs text-slate-400">تحميل محرك المعالجة والملاحظات المتزامنة</p>
+        <p className="text-base font-bold text-slate-700">
+          {isEn ? 'Opening interactive textbook...' : 'جاري فتح الكتاب المنهجي التفاعلي...'}
+        </p>
+        <p className="text-xs text-slate-400">
+          {isEn ? 'Loading viewer engine and synced annotations' : 'تحميل محرك المعالجة والملاحظات المتزامنة'}
+        </p>
       </div>
     );
   }
@@ -266,9 +276,11 @@ export function StudentTextbookReader() {
     return (
       <div className="p-8 text-center space-y-4 font-cairo">
         <BookOpen className="w-12 h-12 text-slate-300 mx-auto" />
-        <h2 className="text-lg font-bold text-slate-800">الكتاب المطلوب غير متوفر</h2>
+        <h2 className="text-lg font-bold text-slate-800">
+          {isEn ? 'Requested textbook is unavailable' : 'الكتاب المطلوب غير متوفر'}
+        </h2>
         <Button onClick={() => navigate('/student/textbooks')} className="bg-blue-600 text-white">
-          العودة لمكتبة الكتب
+          {isEn ? 'Back to Library' : 'العودة لمكتبة الكتب'}
         </Button>
       </div>
     );
@@ -292,15 +304,15 @@ export function StudentTextbookReader() {
             onClick={() => navigate('/student/textbooks')}
             className="flex items-center gap-1.5 text-xs min-h-[40px] text-slate-600 hover:text-slate-900 border-slate-200 shrink-0"
           >
-            <ArrowRight className="w-4 h-4" />
-            <span>المكتبة</span>
+            <ArrowRight className="w-4 h-4 ltr:rotate-180" />
+            <span>{isEn ? 'Library' : 'المكتبة'}</span>
           </Button>
 
           <div className="h-6 w-px bg-slate-200 hidden sm:block shrink-0" />
 
           <div className="min-w-0 flex-1">
             <h1 className="text-sm sm:text-base font-black text-slate-900 line-clamp-1 break-words">{textbook.title}</h1>
-            <p className="text-[11px] text-slate-500 truncate">{textbook.edition || 'طبعة معتمدة'} • {textbook.grade}</p>
+            <p className="text-[11px] text-slate-500 truncate">{textbook.edition || (isEn ? 'Approved Edition' : 'طبعة معتمدة')} • {textbook.grade}</p>
           </div>
         </div>
 
@@ -317,7 +329,7 @@ export function StudentTextbookReader() {
             )}
           >
             <ListOrdered className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden sm:inline">الفهرس</span>
+            <span className="hidden sm:inline">{isEn ? 'Contents' : 'الفهرس'}</span>
           </Button>
 
           {/* Bookmarks Toggle */}
@@ -331,7 +343,7 @@ export function StudentTextbookReader() {
             )}
           >
             <Bookmark className="w-3.5 h-3.5 text-amber-600" />
-            <span className="hidden sm:inline">العلامات</span>
+            <span className="hidden sm:inline">{isEn ? 'Bookmarks' : 'العلامات'}</span>
             {bookmarks.length > 0 && (
               <span className="px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded-full text-[10px] font-bold">
                 {bookmarks.length}
@@ -350,7 +362,7 @@ export function StudentTextbookReader() {
             )}
           >
             <FileText className="w-3.5 h-3.5 text-indigo-600" />
-            <span className="hidden sm:inline">ملاحظاتي</span>
+            <span className="hidden sm:inline">{isEn ? 'My Notes' : 'ملاحظاتي'}</span>
             {notes.length > 0 && (
               <span className="px-1.5 py-0.2 bg-indigo-100 text-indigo-800 rounded-full text-[10px] font-bold">
                 {notes.length}
@@ -364,7 +376,7 @@ export function StudentTextbookReader() {
             className="min-h-[40px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-xs flex items-center gap-1.5"
           >
             <LineChart className="w-4 h-4 text-emerald-100" />
-            <span>تحليل ورسم المعادلات</span>
+            <span>{isEn ? 'Analyze & Plot Equations' : 'تحليل ورسم المعادلات'}</span>
           </Button>
 
           {/* AI Tutor Button */}
@@ -373,7 +385,7 @@ export function StudentTextbookReader() {
             className="min-h-[40px] bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl shadow-xs flex items-center gap-1.5"
           >
             <Bot className="w-4 h-4 text-blue-200" />
-            <span>اسأل المساعد الذكي</span>
+            <span>{isEn ? 'Ask AI Helper' : 'اسأل المساعد الذكي'}</span>
           </Button>
 
           <Button
@@ -383,7 +395,7 @@ export function StudentTextbookReader() {
             className="min-h-[40px] text-xs flex items-center gap-1.5 border-slate-200 text-slate-700 hover:bg-slate-50"
           >
             <BarChart3 className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden md:inline">استوديو الرسوم</span>
+            <span className="hidden md:inline">{isEn ? 'Charts Studio' : 'استوديو الرسوم'}</span>
           </Button>
 
           <Button
@@ -393,7 +405,7 @@ export function StudentTextbookReader() {
             className="min-h-[40px] text-xs flex items-center gap-1.5 border-indigo-200 text-indigo-700 hover:bg-indigo-50"
           >
             <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span className="hidden md:inline">استوديو المدرس الذكي</span>
+            <span className="hidden md:inline">{isEn ? 'AI Tutor Studio' : 'استوديو المدرس الذكي'}</span>
           </Button>
         </div>
       </div>
@@ -401,9 +413,9 @@ export function StudentTextbookReader() {
       {/* Multi-Chapter PDF Selector when book has independent chapter PDFs */}
       {sortedChapterSources.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 p-3 shadow-xs w-full max-w-full min-w-0 overflow-x-auto no-scrollbar flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 ml-1 whitespace-nowrap shrink-0">
+          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 me-1 whitespace-nowrap shrink-0">
             <Layers className="w-4 h-4 text-indigo-600" />
-            ملفات الفصول ({sortedChapterSources.length}):
+            {isEn ? `Chapter PDFs (${sortedChapterSources.length}):` : `ملفات الفصول (${sortedChapterSources.length}):`}
           </span>
           {sortedChapterSources.map((src) => (
             <button
@@ -454,9 +466,13 @@ export function StudentTextbookReader() {
           ) : (
             <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 text-center space-y-3 shadow-xs">
               <BookOpen className="w-12 h-12 text-slate-300 mx-auto" />
-              <h2 className="text-lg font-bold text-slate-800">لم يتم إرفاق ملف PDF لهذا الكتاب أو الفصل بعد</h2>
+              <h2 className="text-lg font-bold text-slate-800">
+                {isEn ? 'No PDF attached to this book or chapter yet' : 'لم يتم إرفاق ملف PDF لهذا الكتاب أو الفصل بعد'}
+              </h2>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                يرجى التواصل مع إدارة المنصة أو اختيار فصل آخر إذا كان الكتاب مقسماً إلى ملفات فصول مستقلة.
+                {isEn
+                  ? 'Please contact the platform administration or choose another chapter if the book is split into separate chapter files.'
+                  : 'يرجى التواصل مع إدارة المنصة أو اختيار فصل آخر إذا كان الكتاب مقسماً إلى ملفات فصول مستقلة.'}
               </p>
             </div>
           )}
@@ -471,13 +487,13 @@ export function StudentTextbookReader() {
                 {activeSidePanel === 'bookmarks' && <Bookmark className="w-4 h-4 text-amber-600" />}
                 {activeSidePanel === 'notes' && <FileText className="w-4 h-4 text-indigo-600" />}
                 
-                {activeSidePanel === 'toc' && 'فهرس فصول الكتاب'}
-                {activeSidePanel === 'bookmarks' && 'العلامات المرجعية المحفوظة'}
-                {activeSidePanel === 'notes' && 'ملاحظاتي وتلخيصاتي'}
+                {activeSidePanel === 'toc' && (isEn ? 'Book Chapters' : 'فهرس فصول الكتاب')}
+                {activeSidePanel === 'bookmarks' && (isEn ? 'Saved Bookmarks' : 'العلامات المرجعية المحفوظة')}
+                {activeSidePanel === 'notes' && (isEn ? 'My Notes & Summaries' : 'ملاحظاتي وتلخيصاتي')}
               </h3>
               <button 
                 onClick={() => setActiveSidePanel('none')}
-                aria-label="إغلاق اللوحة الجانبية"
+                aria-label={isEn ? 'Close side panel' : 'إغلاق اللوحة الجانبية'}
                 className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -488,7 +504,9 @@ export function StudentTextbookReader() {
             {activeSidePanel === 'toc' && (
               <div className="space-y-2">
                 {chapters.length === 0 ? (
-                  <p className="text-xs text-slate-400 p-3 text-center">لا توجد فصول مدرجة</p>
+                  <p className="text-xs text-slate-400 p-3 text-center">
+                    {isEn ? 'No chapters listed' : 'لا توجد فصول مدرجة'}
+                  </p>
                 ) : (
                   chapters.map((ch, idx) => (
                     <div 
@@ -500,8 +518,10 @@ export function StudentTextbookReader() {
                         handlePageChange(estPage);
                       }}
                     >
-                      <div className="font-bold text-slate-800">{ch.title}</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">{ch.description || 'فصل معتمد'}</div>
+                      <div className="font-bold text-slate-800">{getLocalizedField(ch.title, ch.titleEn, language)}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {getLocalizedField(ch.description, ch.descriptionEn, language) || (isEn ? 'Approved chapter' : 'فصل معتمد')}
+                      </div>
                     </div>
                   ))
                 )}
@@ -514,8 +534,12 @@ export function StudentTextbookReader() {
                 {bookmarks.length === 0 ? (
                   <div className="text-center p-6 text-slate-400">
                     <Bookmark className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                    <p className="text-xs">لم تضف أي علامة مرجعية بعد.</p>
-                    <p className="text-[11px] text-slate-400 mt-1">اضغط على أيقونة الإشارة المرجعية أثناء القراءة لحفظ الصفحة.</p>
+                    <p className="text-xs">{isEn ? 'No bookmarks added yet.' : 'لم تضف أي علامة مرجعية بعد.'}</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {isEn
+                        ? 'Click the bookmark icon while reading to save a page.'
+                        : 'اضغط على أيقونة الإشارة المرجعية أثناء القراءة لحفظ الصفحة.'}
+                    </p>
                   </div>
                 ) : (
                   bookmarks.map((bm) => (
@@ -527,13 +551,15 @@ export function StudentTextbookReader() {
                       <div className="flex items-center gap-2">
                         <Bookmark className="w-4 h-4 text-amber-600 fill-amber-500" />
                         <div>
-                          <div className="font-bold text-amber-950">صفحة {bm.pageNumber}</div>
+                          <div className="font-bold text-amber-950">{isEn ? `Page ${bm.pageNumber}` : `صفحة ${bm.pageNumber}`}</div>
                           {bm.printedPageNumber && (
-                            <div className="text-[10px] text-amber-700">مطبوعة: {bm.printedPageNumber}</div>
+                            <div className="text-[10px] text-amber-700">
+                              {isEn ? `Printed: ${bm.printedPageNumber}` : `مطبوعة: ${bm.printedPageNumber}`}
+                            </div>
                           )}
                         </div>
                       </div>
-                      <ChevronLeft className="w-4 h-4 text-amber-600" />
+                      <ChevronLeft className="w-4 h-4 text-amber-600 ltr:rotate-180" />
                     </div>
                   ))
                 )}
@@ -546,8 +572,12 @@ export function StudentTextbookReader() {
                 {notes.length === 0 ? (
                   <div className="text-center p-6 text-slate-400">
                     <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                    <p className="text-xs">لا توجد ملاحظات مسجلة.</p>
-                    <p className="text-[11px] text-slate-400 mt-1">ظلل أي نص واضغط "إضافة ملاحظة" لتدوين أفكارك.</p>
+                    <p className="text-xs">{isEn ? 'No notes saved yet.' : 'لا توجد ملاحظات مسجلة.'}</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {isEn
+                        ? 'Highlight any text and click "Add Note" to jot down your thoughts.'
+                        : 'ظلل أي نص واضغط "إضافة ملاحظة" لتدوين أفكارك.'}
+                    </p>
                   </div>
                 ) : (
                   notes.map((n) => (
@@ -557,10 +587,10 @@ export function StudentTextbookReader() {
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-indigo-900 text-[11px]">
-                          صفحة {n.pageNumber}
+                          {isEn ? `Page ${n.pageNumber}` : `صفحة ${n.pageNumber}`}
                         </span>
                         <span className="text-[10px] text-slate-400">
-                          {formatSafeDate(n.createdAt, 'ar-IQ', '—')}
+                          {formatSafeDate(n.createdAt, dateLocale, '—')}
                         </span>
                       </div>
                       <p className="text-slate-700 leading-relaxed font-sans">{n.content}</p>
@@ -568,8 +598,8 @@ export function StudentTextbookReader() {
                         onClick={() => handlePageChange(n.pageNumber, n.printedPageNumber)}
                         className="text-[10px] text-blue-600 font-bold hover:underline flex items-center gap-1"
                       >
-                        الانتقال إلى الصفحة
-                        <ChevronLeft className="w-3 h-3" />
+                        {isEn ? 'Jump to page' : 'الانتقال إلى الصفحة'}
+                        <ChevronLeft className="w-3 h-3 ltr:rotate-180" />
                       </button>
                     </div>
                   ))

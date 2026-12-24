@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
-import { LogIn, UserPlus, KeyRound, AlertCircle, CheckCircle2, RefreshCw, LogOut } from 'lucide-react';
+import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
+import { useTranslation } from '../../i18n';
+import { LogIn, UserPlus, KeyRound, AlertCircle, CheckCircle2, RefreshCw, LogOut, ArrowRight } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   signInWithEmailAndPassword, 
@@ -64,6 +66,7 @@ export function Login() {
   const [resetError, setResetError] = useState('');
 
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const { refreshUser } = useAuth();
   const { user, isAuthenticated, authError, setAuthError, logout } = useAuthStore();
 
@@ -92,9 +95,7 @@ export function Login() {
     if (ok) return;
     const state = useAuthStore.getState();
     if (state.isAuthenticated || state.isLoading) return;
-    setError(
-      state.authError || 'تعذر التحقق من الجلسة مع الخادم. يرجى المحاولة مجدداً.'
-    );
+    setError(state.authError || t('auth.sessionVerifyError'));
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -116,15 +117,15 @@ export function Login() {
       
       if (code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
         setIsCredentialError(true);
-        setError('بيانات الدخول غير مسجلة أو كلمة المرور غير صحيحة.');
+        setError(t('auth.invalidCredentialError'));
       } else if (code === 'auth/wrong-password') {
-        setError('كلمة المرور غير صحيحة. يمكنك النقر على "نسيت كلمة المرور" لاستعادتها.');
+        setError(t('auth.wrongPasswordError'));
       } else if (code === 'auth/too-many-requests') {
-        setError('تم حظر المحاولات مؤقتاً لكثرة المحاولات غير الناجحة. يرجى الانتظار قليلاً أو استعادة كلمة المرور.');
+        setError(t('auth.tooManyRequestsError'));
       } else if (code === 'auth/invalid-email') {
-        setError('صيغة البريد الإلكتروني غير صالحة.');
+        setError(t('auth.invalidEmailError'));
       } else {
-        setError(err.message || 'فشل تسجيل الدخول. يرجى التأكد من البيانات والمحاولة مجدداً.');
+        setError(err.message || t('auth.loginFailedError'));
       }
     } finally {
       setIsLoading(false);
@@ -139,17 +140,17 @@ export function Login() {
     setAuthError(null);
 
     if (gender !== 'male' && gender !== 'female') {
-      setError('يرجى تحديد الجنس (طالب / طالبة) لتخصيص ألوان وأسلوب المنصة.');
+      setError(t('auth.genderRequiredError'));
       return;
     }
 
     if (password !== confirmPassword) {
-      setError('كلمتا المرور غير متطابقتين.');
+      setError(t('auth.passwordMismatchError'));
       return;
     }
 
     if (password.length < 6) {
-      setError('يجب أن تتكون كلمة المرور من 6 خانات أو أحرف على الأقل.');
+      setError(t('auth.passwordMinLengthError'));
       return;
     }
 
@@ -166,7 +167,7 @@ export function Login() {
       }
       const ok = await refreshUser();
       if (ok) {
-        setSuccessMessage('تم إنشاء الحساب بنجاح! جاري توجيهك...');
+        setSuccessMessage(t('auth.registerSuccess'));
       } else {
         syncAuthErrorAfterRefresh(ok);
       }
@@ -175,13 +176,13 @@ export function Login() {
       const code = err.code || '';
       
       if (code === 'auth/email-already-in-use') {
-        setError('هذا البريد الإلكتروني مسجل بالفعل. يرجى التبديل لتسجيل الدخول أو استعادة كلمة المرور.');
+        setError(t('auth.emailInUseError'));
       } else if (code === 'auth/weak-password') {
-        setError('كلمة المرور ضعيفة. يرجى اختيار كلمة مرور أقوى.');
+        setError(t('auth.weakPasswordError'));
       } else if (code === 'auth/invalid-email') {
-        setError('صيغة البريد الإلكتروني غير صالحة.');
+        setError(t('auth.invalidEmailError'));
       } else {
-        setError(err.message || 'حدث خطأ أثناء إنشاء الحساب. يرجى المحاولة مرة أخرى.');
+        setError(err.message || t('auth.registerFailedError'));
       }
     } finally {
       setIsLoading(false);
@@ -272,7 +273,7 @@ export function Login() {
   const handlePasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetEmail.trim()) {
-      setResetError('يرجى كتابة البريد الإلكتروني أولاً.');
+      setResetError(t('auth.resetEmailRequired'));
       return;
     }
 
@@ -282,13 +283,13 @@ export function Login() {
 
     try {
       await sendPasswordResetEmail(auth, resetEmail.trim());
-      setResetSuccess(`تم إرسال رابط إعادة تعيين كلمة المرور إلى ${resetEmail.trim()} بنجاح. تفقد صندوق الوارد والبريد غير الهام.`);
+      setResetSuccess(t('auth.resetSuccess', { email: resetEmail.trim() }));
     } catch (err: any) {
       console.warn('Password reset error:', err.code || err.message);
       if (err.code === 'auth/user-not-found') {
-        setResetError('لم يتم العثور على حساب مسجل بهذا البريد.');
+        setResetError(t('auth.resetUserNotFound'));
       } else {
-        setResetError('تعذر إرسال الرابط. تأكد من صحة البريد الإلكتروني.');
+        setResetError(t('auth.resetFailed'));
       }
     } finally {
       setIsResetting(false);
@@ -296,17 +297,35 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Compact Public Navbar */}
+      <header className="w-full px-4 sm:px-6 h-16 flex items-center justify-between max-w-5xl mx-auto">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-slate-900 transition-colors"
+        >
+          <ArrowRight className="w-4 h-4 ltr:rotate-180" />
+          <span>{t('nav.home')}</span>
+        </Link>
+        <div className="flex items-center gap-3">
+          <LanguageSwitcher />
+          <Link to="/" className="text-lg font-black font-cairo text-primary-700 whitespace-nowrap">
+            {t('common.brandName')}
+          </Link>
+        </div>
+      </header>
+
+      <div className="flex-1 flex items-center justify-center p-4">
       <Card className="w-full max-w-md shadow-xl border-slate-200 bg-white">
         <CardHeader className="text-center pb-2">
           <div className="w-16 h-16 bg-primary-50 text-primary-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-sm">
             {mode === 'signin' ? <LogIn className="w-8 h-8" /> : <UserPlus className="w-8 h-8" />}
           </div>
           <CardTitle className="text-2xl font-black font-cairo text-slate-900">
-            {mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
+            {mode === 'signin' ? t('auth.login') : t('auth.registerNew')}
           </CardTitle>
           <CardDescription className="text-sm mt-1 text-slate-600">
-            {mode === 'signin' ? 'مرحباً بك مجدداً في منصة مِعيار للرياضيات' : 'سجل حسابك للوصول إلى المنهج وبنك الأسئلة والامتحانات'}
+            {mode === 'signin' ? t('auth.loginSubtitle') : t('auth.registerSubtitle')}
           </CardDescription>
 
           {/* Mode Switch Tabs */}
@@ -324,7 +343,7 @@ export function Login() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              تسجيل الدخول
+              {t('auth.login')}
             </button>
             <button
               type="button"
@@ -339,7 +358,7 @@ export function Login() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              إنشاء حساب جديد
+              {t('auth.registerNew')}
             </button>
           </div>
         </CardHeader>
@@ -363,7 +382,7 @@ export function Login() {
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-primary-700 hover:bg-primary-50 bg-white px-3 py-1.5 rounded-lg border border-red-200 shadow-xs disabled:opacity-60"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>إعادة المحاولة</span>
+                    <span>{t('common.retry')}</span>
                   </button>
                   <button
                     type="button"
@@ -372,7 +391,7 @@ export function Login() {
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 bg-white px-3 py-1.5 rounded-lg border border-slate-200 shadow-xs disabled:opacity-60"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span>تسجيل الخروج</span>
+                    <span>{t('common.logout')}</span>
                   </button>
                 </div>
               )}
@@ -380,7 +399,7 @@ export function Login() {
               {/* Switch to registration prompt for invalid-credential */}
               {isCredentialError && mode === 'signin' && (
                 <div className="pt-2.5 border-t border-red-200/60 flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-red-600 font-medium">ليس لديك حساب مسجل بعد؟</span>
+                  <span className="text-[11px] text-red-600 font-medium">{t('auth.noAccountYet')}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -390,7 +409,7 @@ export function Login() {
                     }}
                     className="text-xs font-bold text-primary-700 hover:underline bg-white px-2.5 py-1 rounded border border-red-200 shadow-xs"
                   >
-                    إنشاء حساب جديد
+                    {t('auth.registerNew')}
                   </button>
                 </div>
               )}
@@ -409,9 +428,9 @@ export function Login() {
             {mode === 'register' && (
               <>
                 <Input 
-                  label="الاسم الكامل" 
+                  label={t('auth.fullName')}
                   type="text"
-                  placeholder="مثال: علي محمد حسن" 
+                  placeholder={t('auth.fullNamePlaceholder')}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="h-12 text-base sm:text-sm"
@@ -420,7 +439,7 @@ export function Login() {
 
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                    تحديد الجنس لتخصيص المنصة *
+                    {t('auth.selectGenderLabel')}
                   </label>
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
@@ -435,7 +454,7 @@ export function Login() {
                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      طالب (ذكر)
+                      {t('auth.maleOption')}
                     </button>
                     <button
                       type="button"
@@ -449,7 +468,7 @@ export function Login() {
                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      طالبة (أنثى)
+                      {t('auth.femaleOption')}
                     </button>
                   </div>
                 </div>
@@ -457,7 +476,7 @@ export function Login() {
             )}
 
             <Input 
-              label="البريد الإلكتروني" 
+              label={t('auth.email')}
               type="email"
               placeholder="example@gmail.com" 
               dir="ltr"
@@ -468,7 +487,7 @@ export function Login() {
             />
 
             <Input 
-              label="كلمة المرور" 
+              label={t('auth.password')}
               type="password" 
               placeholder="••••••••" 
               dir="ltr"
@@ -480,7 +499,7 @@ export function Login() {
 
             {mode === 'register' && (
               <Input 
-                label="تأكيد كلمة المرور" 
+                label={t('auth.confirmPassword')}
                 type="password" 
                 placeholder="••••••••" 
                 dir="ltr"
@@ -500,7 +519,7 @@ export function Login() {
                     onChange={(e) => setRememberMe(e.target.checked)}
                     className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
                   />
-                  تذكرني
+                  {t('auth.rememberMe')}
                 </label>
                 <button
                   type="button"
@@ -510,23 +529,23 @@ export function Login() {
                   }}
                   className="text-primary-600 hover:underline font-bold"
                 >
-                  نسيت كلمة المرور؟
+                  {t('auth.forgotPassword')}
                 </button>
               </div>
             )}
 
             <Button className="w-full mt-2 gap-2 text-sm h-11 font-bold shadow-sm" disabled={isLoading}>
               {isLoading ? (
-                'جاري المعالجة...'
+                t('auth.signingIn')
               ) : mode === 'signin' ? (
                 <>
-                  <span>دخول المنصة</span>
-                  <LogIn className="w-4 h-4 ml-1" />
+                  <span>{t('auth.loginAction')}</span>
+                  <LogIn className="w-4 h-4 ms-1" />
                 </>
               ) : (
                 <>
-                  <span>إنشاء الحساب ودخول المنصة</span>
-                  <UserPlus className="w-4 h-4 ml-1" />
+                  <span>{t('auth.registerAndEnter')}</span>
+                  <UserPlus className="w-4 h-4 ms-1" />
                 </>
               )}
             </Button>
@@ -537,7 +556,7 @@ export function Login() {
             <div className="absolute inset-0 flex items-center">
               <div className="w-full border-t border-slate-200" />
             </div>
-            <span className="relative bg-white px-3 text-xs text-slate-400 font-medium">أو المتابعة السريعة عبر</span>
+            <span className="relative bg-white px-3 text-xs text-slate-400 font-medium">{t('auth.googleDivider')}</span>
           </div>
 
           {/* Google One-Click Button */}
@@ -566,34 +585,35 @@ export function Login() {
                 d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
               />
             </svg>
-            <span>{mode === 'signin' ? 'الدخول المباشر بحساب Google' : 'التسجيل السريع بحساب Google'}</span>
+            <span>{mode === 'signin' ? t('auth.googleSignInBtn') : t('auth.googleRegisterBtn')}</span>
           </Button>
 
           {/* Student Code Activation Link */}
           <div className="mt-6 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-center space-y-1.5">
             <div className="text-xs font-bold text-slate-800">
-              طالب جديد ولديك كود اشتراك خاص بك؟
+              {t('auth.newStudentPromoTitle')}
             </div>
             <p className="text-[11px] text-slate-500">
-              سجّل بياناتك الكاملة (الاسم، المحافظة، المدرسة) وفعّل اشتراكك مباشرة عبر الكود
+              {t('auth.newStudentPromoDesc')}
             </p>
             <Link
               to="/activate"
               className="inline-flex items-center justify-center gap-1.5 text-xs font-black text-primary-700 hover:underline pt-0.5"
             >
-              <span>الانتقال إلى تفعيل الكود والتسجيل الكامل</span>
+              <span>{t('auth.goToActivate')}</span>
             </Link>
           </div>
 
           <div className="mt-4 text-center text-[11px] text-slate-500">
-            باستخدامك للمنصة فإنك تلتزم بأحكام{' '}
+            {t('auth.privacyAgreementPrefix')}{' '}
             <Link to="/privacy" className="text-primary-700 hover:underline font-bold">
-              سياسة الخصوصية وحماية البيانات
+              {t('auth.privacyPolicyLink')}
             </Link>
             .
           </div>
         </CardContent>
       </Card>
+      </div>
 
       {/* Password Reset Modal */}
       {showResetModal && (
@@ -603,9 +623,9 @@ export function Login() {
               <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center mx-auto mb-2">
                 <KeyRound className="w-6 h-6" />
               </div>
-              <CardTitle className="text-center text-lg font-bold font-cairo">استعادة كلمة المرور</CardTitle>
+              <CardTitle className="text-center text-lg font-bold font-cairo">{t('auth.resetTitle')}</CardTitle>
               <CardDescription className="text-center text-xs">
-                أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطاً لإعادة تعيين كلمة المرور
+                {t('auth.resetDesc')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 pt-2">
@@ -623,7 +643,7 @@ export function Login() {
 
               <form onSubmit={handlePasswordReset} className="space-y-3">
                 <Input
-                  label="البريد الإلكتروني"
+                  label={t('auth.email')}
                   type="email"
                   placeholder="name@example.com"
                   dir="ltr"
@@ -643,14 +663,14 @@ export function Login() {
                     }}
                     className="flex-1 text-xs"
                   >
-                    إلغاء
+                    {t('common.cancel')}
                   </Button>
                   <Button
                     type="submit"
                     disabled={isResetting}
                     className="flex-1 text-xs bg-primary-600 hover:bg-primary-700 text-white font-bold"
                   >
-                    {isResetting ? 'جاري الإرسال...' : 'إرسال الرابط'}
+                    {isResetting ? t('auth.resetSending') : t('auth.resetSendBtn')}
                   </Button>
                 </div>
               </form>

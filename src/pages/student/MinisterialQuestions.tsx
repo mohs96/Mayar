@@ -16,16 +16,22 @@ import {
 import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
-
-const ROUND_LABELS: Record<string, string> = {
-  first: 'الدور الأول',
-  second: 'الدور الثاني',
-  third: 'الدور الثالث',
-  preliminary: 'التمهيدي',
-  supplementary: 'الدور التكميلي',
-};
+import { MinisterialBadgeBar } from '../../components/math/MinisterialBadgeBar';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function MinisterialQuestions() {
+  const { t, language } = useTranslation();
+
+  const formatRound = (roundKey?: string) => {
+    switch (roundKey) {
+      case 'first': return t('ministerial.roundFirst');
+      case 'second': return t('ministerial.roundSecond');
+      case 'third': return t('ministerial.roundThird');
+      case 'preliminary': return t('ministerial.roundPreliminary');
+      case 'supplementary': return t('ministerial.roundSupplementary');
+      default: return roundKey || '';
+    }
+  };
   const [questions, setQuestions] = useState<Question[]>([]);
   const [papers, setPapers] = useState<MinisterialExamPaper[]>([]);
   const [ministerialMetadata, setMinisterialMetadata] = useState<Record<string, MinisterialQuestion>>({});
@@ -92,63 +98,71 @@ export function MinisterialQuestions() {
   const yearsOptions = analytics?.yearsCovered || [];
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto pb-20">
+    <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto pb-20 min-w-0 overflow-x-hidden">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold font-cairo text-slate-900 flex items-center gap-3">
-            <Star className="w-8 h-8 text-warning-500 fill-warning-500" />
-            أرشيف الأسئلة والامتحانات الوزارية العراقية
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-black font-cairo text-slate-900 dark:text-slate-100 flex items-center gap-3 leading-snug">
+            <span className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Star className="w-5 h-5 fill-current" />
+            </span>
+            <span>{t('ministerial.title')}</span>
           </h1>
-          <p className="text-slate-600 mt-2">
-            أسئلة وأجوبة نموذجية رسمية موثقة مع توزيع الدرجات وإحصائيات التكرار الفعلية
+          <p className="text-slate-500 dark:text-slate-400 text-sm mt-2 leading-relaxed">
+            {t('ministerial.subtitle')}
           </p>
         </div>
-        <Link to="/student/questions" className="w-full sm:w-auto">
-          <Button variant="outline" className="w-full sm:w-auto min-h-[44px] gap-2">
-            بنك الأسئلة الكامل <ArrowRight className="w-4 h-4" />
+        <Link to="/student/questions" className="w-full sm:w-auto shrink-0">
+          <Button variant="outline" className="w-full sm:w-auto min-h-[44px] gap-2 font-bold">
+            {t('ministerial.fullBankBtn')} <ArrowRight className="w-4 h-4 ltr:rotate-180" />
           </Button>
         </Link>
       </div>
 
       {/* 100% Real Computed Analytics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="bg-primary-50 border-primary-100">
-          <CardContent className="p-6 flex items-center gap-4">
-            <div className="w-12 h-12 bg-primary-100 text-primary-600 rounded-xl flex items-center justify-center">
-              <BookOpen className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-600">الأسئلة والأوراق الوزارية</p>
-              <p className="text-2xl font-bold text-slate-900">
-                {questions.length} سؤال • {papers.length} ورقة
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-success-50 border-success-100">
-          <CardContent className="p-6 flex items-center gap-4">
-            <div className="w-12 h-12 bg-success-100 text-success-600 rounded-xl flex items-center justify-center">
-              <TrendingUp className="w-6 h-6" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+        <Card className="border-border-hairline bg-surface-card">
+          <CardContent className="p-5 sm:p-6 flex items-center gap-4">
+            <div className="w-12 h-12 bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-400 rounded-xl flex items-center justify-center shrink-0">
+              <BookOpen className="w-5 h-5" strokeWidth={1.85} />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-medium text-slate-600">أكثر موضوع تكراراً</p>
-              <p className="text-lg font-bold text-slate-900 truncate">
-                {analytics?.topTopicName || 'لا توجد بيانات بعد'}
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {t('ministerial.statsLabel')}
+              </p>
+              <p className="text-xl sm:text-2xl font-black font-cairo text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
+                {t('ministerial.summaryCount', { questions: questions.length, papers: papers.length })}
               </p>
             </div>
           </CardContent>
         </Card>
 
-        <Card className="bg-warning-50 border-warning-100">
-          <CardContent className="p-6 flex items-center gap-4">
-            <div className="w-12 h-12 bg-warning-100 text-warning-600 rounded-xl flex items-center justify-center">
-              <Star className="w-6 h-6" />
+        <Card className="border-border-hairline bg-surface-card">
+          <CardContent className="p-5 sm:p-6 flex items-center gap-4">
+            <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 rounded-xl flex items-center justify-center shrink-0">
+              <TrendingUp className="w-5 h-5" strokeWidth={1.85} />
             </div>
-            <div>
-              <p className="text-sm font-medium text-slate-600">سنوات التغطية المتوفرة</p>
-              <p className="text-xl font-bold text-slate-900">
-                {analytics?.yearRangeLabel || '—'}
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {t('ministerial.topTopicLabel')}
+              </p>
+              <p className="text-base sm:text-lg font-black font-cairo text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                {analytics?.topTopicName || t('ministerial.noDataYet')}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border-hairline bg-surface-card">
+          <CardContent className="p-5 sm:p-6 flex items-center gap-4">
+            <div className="w-12 h-12 bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 rounded-xl flex items-center justify-center shrink-0">
+              <Star className="w-5 h-5" strokeWidth={1.85} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {t('ministerial.coverageYears')}
+              </p>
+              <p className="text-xl font-black font-cairo text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
+                {analytics?.yearRangeLabel || t('ministerial.notSpecified')}
               </p>
             </div>
           </CardContent>
@@ -157,14 +171,18 @@ export function MinisterialQuestions() {
 
       {/* Real Topic Recurrence Chips */}
       {analytics && analytics.topTopics.length > 0 && (
-        <Card className="border-slate-200">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">توزيع المواضيع الأكثر وروداً في الامتحانات الوزارية (إحصائية فعلية)</CardTitle>
+        <Card className="border-border-hairline">
+          <CardHeader className="pb-2.5">
+            <CardTitle className="text-sm sm:text-base">{t('ministerial.topicDistribution')}</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
-            {analytics.topTopics.slice(0, 6).map(t => (
-              <span key={t.topic} className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
-                {t.topic} ({t.count} مرة — {t.percentage}%)
+            {analytics.topTopics.slice(0, 6).map(tp => (
+              <span key={tp.topic} className="px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-xs font-bold text-amber-900 dark:text-amber-200 tabular-nums">
+                {t('ministerial.topicRecurrenceChip', {
+                  topic: tp.topic,
+                  count: tp.count,
+                  percentage: tp.percentage,
+                })}
               </span>
             ))}
           </CardContent>
@@ -172,62 +190,66 @@ export function MinisterialQuestions() {
       )}
 
       {/* Filters */}
-      <Card className="border-slate-200">
-        <CardContent className="p-3.5 sm:p-6 grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+      <Card className="border-border-hairline">
+        <CardContent className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
           <select
-            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-slate-200 bg-white text-base sm:text-sm text-slate-700"
+            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-border-hairline bg-surface-subtle/60 focus:bg-surface-card focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15 text-base sm:text-sm text-slate-800 dark:text-slate-100 transition-colors"
             value={gradeId}
             onChange={e => setGradeId(e.target.value)}
           >
-            <option value="">جميع المراحل المنتهية</option>
-            <option value="grade-6-primary">السادس الابتدائي</option>
-            <option value="grade-3-intermediate">الثالث المتوسط</option>
-            <option value="grade-6-preparatory">السادس الإعدادي</option>
+            <option value="">{t('ministerial.allGrades')}</option>
+            <option value="grade-6-primary">{t('ministerial.grade6Primary')}</option>
+            <option value="grade-3-intermediate">{t('ministerial.grade3Intermediate')}</option>
+            <option value="grade-6-preparatory">{t('ministerial.grade6Preparatory')}</option>
           </select>
 
           <select
-            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-slate-200 bg-white text-base sm:text-sm text-slate-700"
+            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-border-hairline bg-surface-subtle/60 focus:bg-surface-card focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15 text-base sm:text-sm text-slate-800 dark:text-slate-100 transition-colors"
             value={year}
             onChange={e => setYear(e.target.value)}
           >
-            <option value="">جميع السنوات المتوفرة</option>
+            <option value="">{t('ministerial.allYears')}</option>
             {yearsOptions.map(y => (
               <option key={y} value={String(y)}>{y}</option>
             ))}
           </select>
 
           <select
-            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-slate-200 bg-white text-base sm:text-sm text-slate-700"
+            className="w-full min-h-[44px] h-11 px-4 rounded-xl border border-border-hairline bg-surface-subtle/60 focus:bg-surface-card focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15 text-base sm:text-sm text-slate-800 dark:text-slate-100 transition-colors"
             value={round}
             onChange={e => setRound(e.target.value)}
           >
-            <option value="">جميع الأدوار</option>
-            <option value="first">الدور الأول</option>
-            <option value="second">الدور الثاني</option>
-            <option value="third">الدور الثالث</option>
-            <option value="preliminary">التمهيدي</option>
-            <option value="supplementary">الدور التكميلي</option>
+            <option value="">{t('ministerial.allRounds')}</option>
+            <option value="first">{t('ministerial.roundFirst')}</option>
+            <option value="second">{t('ministerial.roundSecond')}</option>
+            <option value="third">{t('ministerial.roundThird')}</option>
+            <option value="preliminary">{t('ministerial.roundPreliminary')}</option>
+            <option value="supplementary">{t('ministerial.roundSupplementary')}</option>
           </select>
         </CardContent>
       </Card>
 
       {/* Tabs */}
-      <div className="w-full max-w-full min-w-0 flex gap-3 border-b border-slate-200 overflow-x-auto no-scrollbar">
+      <div className="w-full max-w-full min-w-0 flex gap-2 p-1 rounded-2xl bg-surface-subtle/80 border border-border-hairline overflow-x-auto no-scrollbar">
         <button
           onClick={() => setActiveTab('questions')}
-          className={`pb-3 px-2 min-h-[42px] text-xs sm:text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'questions' ? 'border-primary-600 text-primary-700' : 'border-transparent text-slate-500'
+          className={`flex-1 sm:flex-none px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'questions'
+              ? 'bg-surface-card text-primary-700 dark:text-primary-300 shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-border-hairline/70'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
           }`}
         >
-          الأسئلة الوزارية المفردة ({questions.length})
+          {t('ministerial.tabQuestions', { count: questions.length })}
         </button>
         <button
           onClick={() => setActiveTab('papers')}
-          className={`pb-3 px-2 min-h-[42px] text-xs sm:text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'papers' ? 'border-primary-600 text-primary-700' : 'border-transparent text-slate-500'
+          className={`flex-1 sm:flex-none px-4 py-2.5 min-h-[42px] rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'papers'
+              ? 'bg-surface-card text-primary-700 dark:text-primary-300 shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-border-hairline/70'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
           }`}
         >
-          دفاتر الأسئلة والأجوبة الرسمية ({papers.length})
+          {t('ministerial.tabPapers', { count: papers.length })}
         </button>
       </div>
 
@@ -239,8 +261,8 @@ export function MinisterialQuestions() {
         papers.length === 0 ? (
           <div className="text-center py-16 bg-slate-50 rounded-xl border border-slate-100">
             <FileText className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-            <h3 className="text-lg font-bold text-slate-700">لا توجد أوراق امتحانية مطابقة للفلاتر</h3>
-            <p className="text-sm text-slate-500 mt-1">سيتم عرض الدفاتر الرسمية فور نشرها في الأرشيف.</p>
+            <h3 className="text-lg font-bold text-slate-700">{t('ministerial.noMatchingPapers')}</h3>
+            <p className="text-sm text-slate-500 mt-1">{t('ministerial.noPapersPublishedHint')}</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -249,20 +271,26 @@ export function MinisterialQuestions() {
                 <CardContent className="p-6 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> ورقة رسمية {paper.year}
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {t('ministerial.officialPaperBadge', { year: paper.year })}
                     </span>
                     <span className="text-xs font-bold text-slate-500">
-                      {ROUND_LABELS[paper.round] || paper.round}
+                      {formatRound(paper.round)}
                     </span>
                   </div>
-                  <h3 className="font-bold text-lg text-slate-900">{paper.title}</h3>
-                  <p className="text-xs text-slate-500">{paper.gradeName} • {paper.branchName} • {paper.subjectName}</p>
+                  <h3 className="font-bold text-lg text-slate-900">
+                    {getLocalizedField(paper.title, paper.titleEn, language)}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {getLocalizedField(paper.gradeName, paper.gradeNameEn, language)} •{' '}
+                    {getLocalizedField(paper.branchName, paper.branchNameEn, language)} •{' '}
+                    {getLocalizedField(paper.subjectName, paper.subjectNameEn, language)}
+                  </p>
 
                   {paper.markDistribution?.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-2">
                       {paper.markDistribution.map((md, idx) => (
                         <span key={idx} className="text-xs px-2.5 py-1 bg-slate-100 rounded-lg text-slate-700">
-                          {md.chapterTitle}: <strong>{md.marks} درجة</strong>
+                          {md.chapterTitle}: <strong>{t('ministerial.marksBadge', { count: md.marks })}</strong>
                         </span>
                       ))}
                     </div>
@@ -271,12 +299,12 @@ export function MinisterialQuestions() {
                   <div className="flex flex-wrap gap-3 pt-3 border-t border-slate-100">
                     {paper.officialQuestionsUrl && (
                       <a href={paper.officialQuestionsUrl} target="_blank" rel="noreferrer" className="text-xs font-bold text-primary-600 flex items-center gap-1 hover:underline">
-                        <ExternalLink className="w-3.5 h-3.5" /> تحميل الأسئلة الرسمية
+                        <ExternalLink className="w-3.5 h-3.5" /> {t('ministerial.downloadOfficialQuestions')}
                       </a>
                     )}
                     {paper.officialAnswersUrl && (
                       <a href={paper.officialAnswersUrl} target="_blank" rel="noreferrer" className="text-xs font-bold text-emerald-700 flex items-center gap-1 hover:underline">
-                        <ExternalLink className="w-3.5 h-3.5" /> الأجوبة النموذجية
+                        <ExternalLink className="w-3.5 h-3.5" /> {t('ministerial.downloadAnswers')}
                       </a>
                     )}
                   </div>
@@ -287,8 +315,8 @@ export function MinisterialQuestions() {
         )
       ) : questions.length === 0 ? (
         <div className="text-center py-20 bg-slate-50 rounded-xl border border-slate-100">
-          <h3 className="text-lg font-bold text-slate-700">لا توجد أسئلة وزارية مطابقة</h3>
-          <p className="text-slate-500 mt-2">جرّب تغيير السنة أو الدور لعرض المزيد من الأسئلة.</p>
+          <h3 className="text-lg font-bold text-slate-700">{t('ministerial.noMatchingQuestions')}</h3>
+          <p className="text-slate-500 mt-2">{t('ministerial.noMatchingDesc')}</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
@@ -297,32 +325,30 @@ export function MinisterialQuestions() {
             const yr = meta?.year || q.sourceYear;
             const rd = meta?.round || q.sourceRound;
             return (
-              <Link key={q.id} to={`/student/question/${q.id}`} className="block group">
-                <Card className="transition-all duration-200 hover:border-warning-400 hover:shadow-md border-slate-200">
-                  <CardContent className="p-6">
-                    <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-bold px-3 py-1 rounded-full bg-warning-100 text-warning-800 flex items-center gap-1">
-                          <Star className="w-3 h-3 fill-warning-600 text-warning-600" />
-                          وزاري {yr || ''} {rd ? `- ${ROUND_LABELS[rd] || rd}` : ''}
-                        </span>
-                        <span className="text-xs font-medium px-3 py-1 rounded-full bg-slate-100 text-slate-600">
-                          {q.topic || 'عام'}
-                        </span>
-                        {q.defaultMarks && (
-                          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-primary-50 text-primary-700">
-                            {q.defaultMarks} درجة
-                          </span>
-                        )}
-                      </div>
+              <Link key={q.id} to={`/student/question/${q.id}`} className="block group min-w-0">
+                <Card className="border-border-hairline transition-all duration-200 hover:-translate-y-0.5 hover:border-primary-300 dark:hover:border-primary-500/40 hover:shadow-[0_10px_24px_-8px_rgba(15,23,42,0.08)] dark:hover:shadow-[0_10px_24px_-8px_rgba(0,0,0,0.45)] overflow-hidden">
+                  <CardContent className="p-5 sm:p-6 min-w-0">
+                    <MinisterialBadgeBar
+                      isMinisterial={true}
+                      sourceYear={yr}
+                      sourceRound={rd}
+                      topic={getLocalizedField(q.topic, q.topicEn, language)}
+                      tags={q.tags}
+                      defaultMarks={q.defaultMarks}
+                      difficulty={q.difficulty}
+                      className="mb-3.5"
+                    />
+
+                    <div className="text-slate-800 dark:text-slate-100 line-clamp-3 font-medium min-w-0 overflow-x-auto leading-relaxed">
+                      <MathMarkdown
+                        content={getLocalizedField(q.questionText, q.questionTextEn, language)}
+                        className="prose-sm dark:prose-invert"
+                      />
                     </div>
 
-                    <div className="text-slate-800 line-clamp-3 rtl font-medium">
-                      <MathMarkdown content={q.questionText} className="prose-sm" />
-                    </div>
-
-                    <div className="flex items-center justify-end mt-4 text-primary-600 font-bold text-sm gap-2">
-                      حل المسألة ومراجعة الجواب النموذجي <ArrowRight className="w-4 h-4" />
+                    <div className="flex items-center justify-end mt-4 pt-3 border-t border-border-hairline/70 text-primary-600 dark:text-primary-400 font-bold text-xs sm:text-sm gap-2">
+                      <span>{t('ministerial.solveAndReview')}</span>
+                      <ArrowRight className="w-4 h-4 transition-transform duration-150 rtl:group-hover:-translate-x-0.5 ltr:group-hover:translate-x-0.5 ltr:rotate-180" />
                     </div>
                   </CardContent>
                 </Card>

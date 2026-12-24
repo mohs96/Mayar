@@ -4,6 +4,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Ca
 import { Loader2, Trophy, Rocket, Target, Star, Medal, Flame } from 'lucide-react';
 import { achievementService, ACHIEVEMENTS, StudentAchievement } from '../../services/achievementService';
 import { formatSafeDate, parseSafeDate } from '../../lib/dateUtils';
+import { useTranslation } from '../../i18n';
 
 const iconMap: Record<string, any> = {
   Rocket: Rocket,
@@ -16,6 +17,9 @@ const iconMap: Record<string, any> = {
 
 export function StudentAchievements() {
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
+  const dateLocale = isEn ? 'en-US' : 'ar-IQ';
   const [earned, setEarned] = useState<StudentAchievement[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -42,7 +46,7 @@ export function StudentAchievements() {
     <div className="space-y-6">
       <div className="flex items-center gap-3 mb-6">
         <Trophy className="w-8 h-8 text-yellow-500" />
-        <h1 className="text-3xl font-bold font-cairo text-slate-900">الإنجازات</h1>
+        <h1 className="text-3xl font-bold font-cairo text-slate-900">{isEn ? 'Achievements' : 'الإنجازات'}</h1>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -62,7 +66,7 @@ export function StudentAchievements() {
                   <p className="text-sm text-slate-500 mt-1">{ach.description}</p>
                   {isEarned && parseSafeDate(earnedRecord?.earnedAt) && (
                     <p className="text-xs text-yellow-700 mt-3 font-medium bg-yellow-100/50 inline-block px-2 py-1 rounded-md">
-                      تم الإنجاز في {formatSafeDate(earnedRecord?.earnedAt, 'ar-IQ', '')}
+                      {isEn ? 'Earned on' : 'تم الإنجاز في'} {formatSafeDate(earnedRecord?.earnedAt, dateLocale, '')}
                     </p>
                   )}
                 </div>

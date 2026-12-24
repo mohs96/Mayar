@@ -15,6 +15,11 @@ import {
   getStudentLearningMemory,
   EducationalContextInput,
 } from '../lib/curriculumRag';
+import {
+  AiLanguage,
+  appendLanguageInstruction,
+  resolveRequestLanguage,
+} from '../services/aiEngine/prompts';
 
 export const aiTutorRouter = express.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -251,17 +256,24 @@ function isQuotaError(err: any): boolean {
 async function generateWithFallback(
   ai: GoogleGenAI,
   request: { contents: any; config?: any },
-  ms: number = AI_TIMEOUT_MS
+  ms: number = AI_TIMEOUT_MS,
+  language?: AiLanguage
 ): Promise<{ response: any; modelUsed: string }> {
   const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr: any;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     try {
+      const baseConfig = language
+        ? {
+            ...(request.config || {}),
+            systemInstruction: appendLanguageInstruction(request.config?.systemInstruction, language),
+          }
+        : request.config;
       const effectiveConfig =
-        model === FALLBACK_GEMINI_MODEL && request.config?.thinkingConfig
-          ? { ...request.config, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : request.config;
+        model === FALLBACK_GEMINI_MODEL && baseConfig?.thinkingConfig
+          ? { ...baseConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : baseConfig;
       const response = await runWithTimeoutAndRetry(
         () =>
           ai.models.generateContent({
@@ -797,17 +809,23 @@ ${sourcesText}`;
           }
         : tutorAskSchema;
 
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: activeAskSchema,
-        thinkingConfig: {
-          thinkingLevel: teachingMode === 'advanced' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    const reqLanguage = resolveRequestLanguage(req);
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: activeAskSchema,
+          thinkingConfig: {
+            thinkingLevel: teachingMode === 'advanced' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+          },
         },
       },
-    });
+      AI_TIMEOUT_MS,
+      reqLanguage
+    );
 
     const parsed = JSON.parse(response.text?.trim() || '{}');
     const tokensUsed = Number((response as any)?.usageMetadata?.totalTokenCount || 0);
@@ -847,7 +865,9 @@ ${sourcesText}`;
       parsed.citations = [];
       if (!parsed.insufficientSourceNotice || !String(parsed.insufficientSourceNotice).trim()) {
         parsed.insufficientSourceNotice =
-          'لا تتوفر مصادر منهجية أو صفحات كتاب مرفوعة في قاعدة البيانات لهذه المادة أو هذا الموضوع حالياً؛ الشرح المقدم استرشادي عام ولا يستند إلى صفحة كتاب محددة.';
+          reqLanguage === 'en'
+            ? 'No uploaded curriculum sources or textbook pages matched this topic in the database; this explanation is general guidance and is not tied to a specific textbook page.'
+            : 'لا تتوفر مصادر منهجية أو صفحات كتاب مرفوعة في قاعدة البيانات لهذه المادة أو هذا الموضوع حالياً؛ الشرح المقدم استرشادي عام ولا يستند إلى صفحة كتاب محددة.';
       }
       if (typeof parsed.answer === 'string') parsed.answer = stripUngroundedPages(parsed.answer);
       if (Array.isArray(parsed.steps)) {
@@ -1096,14 +1116,19 @@ ${studentSteps || 'مرفقة بالصورة'}
       parts.unshift({ inlineData: { mimeType, data: cleanBase64(imageBase64) } });
     }
 
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: { parts },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: checkStepSchema,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: checkStepSchema,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
       },
-    });
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
 
     const parsed = JSON.parse(response.text?.trim() || '{}');
     const isLegibleResult = !imageBase64 || (parsed.isLegible !== false && (parsed.legibilityConfidence === undefined || Number(parsed.legibilityConfidence) >= 0.45));
@@ -1245,14 +1270,19 @@ ${sourcesSnippet ? `استند إلى هذه المصادر المنهجية:\n$
 
 تنبيه: هذا سؤال تدريبي مولّد للتعلم، لا تنسبه لأي سنة وزارية.`;
 
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: practiceGenSchema,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: practiceGenSchema,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
       },
-    });
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
 
     const generated = JSON.parse(response.text?.trim() || '{}');
     await logUsage({
@@ -1375,7 +1405,8 @@ aiTutorRouter.post('/practice/submit', async (req: AuthenticatedRequest, res) =>
                 },
               },
             },
-            15000
+            15000,
+            resolveRequestLanguage(req)
           );
           diagnosis = JSON.parse(diagRes.text?.trim() || '{}');
         } catch {
@@ -1747,15 +1778,20 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3000) : 'لم يُستخرج ن
       required: ['summary', 'explanation', 'pageReference'],
     };
 
-    const { response, modelUsed } = await generateWithFallback(ai, {
-      contents: userPrompt || 'اشرح هذه الصفحة',
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: textbookResponseSchema,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+    const { response, modelUsed } = await generateWithFallback(
+      ai,
+      {
+        contents: userPrompt || 'اشرح هذه الصفحة',
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: textbookResponseSchema,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
       },
-    });
+      AI_TIMEOUT_MS,
+      resolveRequestLanguage(req)
+    );
 
     const result = JSON.parse(response.text?.trim() || '{}');
     await logUsage({

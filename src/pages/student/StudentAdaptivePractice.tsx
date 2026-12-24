@@ -11,6 +11,7 @@ import { mistakeService } from '../../services/mistakeService';
 import { aiLearningService } from '../../services/aiLearningService';
 import { Chapter, CommonMistakeGuidanceItem, Difficulty, Question } from '../../types';
 import { useAuthStore } from '../../store/authStore';
+import { useTranslation, getLocalizedField } from '../../i18n';
 import {
   ArrowRight,
   Award,
@@ -40,6 +41,8 @@ type PracticeQuestion = Question & {
 export function StudentAdaptivePractice() {
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
 
   const [profile, setProfile] = useState<StudentAcademicProfile | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -453,29 +456,35 @@ export function StudentAdaptivePractice() {
     );
   }
 
-  const difficultyArabic: Record<string, string> = {
-    easy: 'سهل (بناء الأساس)',
-    medium: 'متوسط (منهجي وزاري)',
-    hard: 'متقدم (تحدي وفخاخ)',
-    very_hard: 'تحدي وزاري متقدم',
+  const difficultyLabels: Record<string, string> = {
+    easy: isEn ? 'Easy (Foundations)' : 'سهل (بناء الأساس)',
+    medium: isEn ? 'Medium (Curriculum)' : 'متوسط (منهجي وزاري)',
+    hard: isEn ? 'Advanced (Traps)' : 'متقدم (تحدي وفخاخ)',
+    very_hard: isEn ? 'Ministerial Challenge' : 'تحدي وزاري متقدم',
   };
 
   const tierMeta =
     profile?.academicTier === 'advanced'
       ? {
-          title: 'المستوى الأكاديمي: متقدم',
-          desc: 'أداؤك مستقر، يقترح لك النظام مسائل وزارية وأفكاراً عالية المستوى.',
+          title: isEn ? 'Academic Tier: Advanced' : 'المستوى الأكاديمي: متقدم',
+          desc: isEn
+            ? 'Your performance is strong — we serve high-level ministerial problems.'
+            : 'أداؤك مستقر، يقترح لك النظام مسائل وزارية وأفكاراً عالية المستوى.',
           cls: 'bg-emerald-500/20 border-emerald-400/30 text-emerald-200',
         }
       : profile?.academicTier === 'foundation'
       ? {
-          title: 'المستوى الأكاديمي: تأسيسي موجّه',
-          desc: 'نبدأ بتعزيز القواعد الأساسية في موضوعاتك التي تحتاج تركيزاً قبل الانتقال للأسئلة المتقدمة.',
+          title: isEn ? 'Academic Tier: Guided Foundations' : 'المستوى الأكاديمي: تأسيسي موجّه',
+          desc: isEn
+            ? 'We reinforce core rules in your focus topics before moving to harder problems.'
+            : 'نبدأ بتعزيز القواعد الأساسية في موضوعاتك التي تحتاج تركيزاً قبل الانتقال للأسئلة المتقدمة.',
           cls: 'bg-amber-500/20 border-amber-400/30 text-amber-200',
         }
       : {
-          title: 'المستوى الأكاديمي: متنامٍ (منهجي)',
-          desc: 'يتوازن مسارك بين التثبيت المنهجي والأسئلة الوزارية المتدرجة.',
+          title: isEn ? 'Academic Tier: Growing' : 'المستوى الأكاديمي: متنامٍ (منهجي)',
+          desc: isEn
+            ? 'Balanced track between curriculum reinforcement and progressive ministerial questions.'
+            : 'يتوازن مسارك بين التثبيت المنهجي والأسئلة الوزارية المتدرجة.',
           cls: 'bg-sky-500/20 border-sky-400/30 text-sky-200',
         };
 
@@ -487,11 +496,12 @@ export function StudentAdaptivePractice() {
           onClick={() => navigate(-1)}
           className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-primary-600 transition-colors min-h-[40px]"
         >
-          <ArrowRight className="w-4 h-4" />
-          العودة
+          <ArrowRight className="w-4 h-4 ltr:rotate-180" />
+          {isEn ? 'Back' : 'العودة'}
         </button>
         <div className="text-xs font-bold text-slate-500">
-          تمت الإجابة: {sessionState.totalAnswered} سؤال | الدقة:{' '}
+          {isEn ? 'Answered:' : 'تمت الإجابة:'} {sessionState.totalAnswered}{' '}
+          {isEn ? 'questions' : 'سؤال'} | {isEn ? 'Accuracy:' : 'الدقة:'}{' '}
           {sessionState.totalAnswered > 0
             ? Math.round((sessionState.correctCount / sessionState.totalAnswered) * 100)
             : 0}
@@ -500,13 +510,13 @@ export function StudentAdaptivePractice() {
       </div>
 
       {/* Personalized Academic Profile & Adaptive Status */}
-      <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 p-4 sm:p-6 rounded-2xl text-white space-y-4 shadow-md">
+      <div className="rtl:bg-gradient-to-l ltr:bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-4 sm:p-6 rounded-2xl text-white space-y-4 shadow-md">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-primary-400 shrink-0" />
               <h2 className="font-bold text-base sm:text-lg font-cairo">
-                مسار التدريب التكيفي المخصص لمستواك
+                {isEn ? 'Adaptive Practice Track Tailored to You' : 'مسار التدريب التكيفي المخصص لمستواك'}
               </h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">{tierMeta.desc}</p>
@@ -514,13 +524,13 @@ export function StudentAdaptivePractice() {
 
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto sm:shrink-0">
             <div className="flex-1 sm:flex-none text-center px-3.5 py-2 bg-white/10 rounded-xl border border-white/10">
-              <div className="text-[10px] text-slate-300">الصعوبة الحالية</div>
+              <div className="text-[10px] text-slate-300">{isEn ? 'Current Difficulty' : 'الصعوبة الحالية'}</div>
               <div className="text-xs sm:text-sm font-bold text-primary-300 mt-0.5">
-                {difficultyArabic[sessionState.currentDifficulty] || 'متوسط'}
+                {difficultyLabels[sessionState.currentDifficulty] || difficultyLabels.medium}
               </div>
             </div>
             <div className="flex-1 sm:flex-none text-center px-3.5 py-2 bg-white/10 rounded-xl border border-white/10">
-              <div className="text-[10px] text-slate-300">سلسلة النجاح</div>
+              <div className="text-[10px] text-slate-300">{isEn ? 'Streak' : 'سلسلة النجاح'}</div>
               <div className="text-xs sm:text-sm font-bold text-amber-300 flex items-center justify-center gap-1 mt-0.5">
                 <Zap className="w-4 h-4 fill-amber-400 text-amber-400" />{' '}
                 {sessionState.currentStreak}
@@ -537,7 +547,8 @@ export function StudentAdaptivePractice() {
             </span>
             {profile && profile.weakTopics.length > 0 && (
               <span className="text-slate-300">
-                أولوية التقوية: <strong className="text-white">{profile.weakTopics.slice(0, 2).join('، ')}</strong>
+                {isEn ? 'Focus priority:' : 'أولوية التقوية:'}{' '}
+                <strong className="text-white">{profile.weakTopics.slice(0, 2).join(isEn ? ', ' : '، ')}</strong>
               </span>
             )}
           </div>
@@ -554,7 +565,7 @@ export function StudentAdaptivePractice() {
             ) : (
               <Bot className="w-3.5 h-3.5" />
             )}
-            توليد سؤال مخصص لمستواي
+            {isEn ? 'Generate tailored question' : 'توليد سؤال مخصص لمستواي'}
           </Button>
         </div>
       </div>
@@ -570,10 +581,10 @@ export function StudentAdaptivePractice() {
               }
               className="min-h-[44px] h-11 px-3 rounded-lg border border-slate-200 bg-white font-medium text-base sm:text-xs"
             >
-              <option value="all">جميع فصول السادس الإعدادي</option>
+              <option value="all">{isEn ? 'All chapters' : 'جميع فصول السادس الإعدادي'}</option>
               {chapters.map((ch) => (
                 <option key={ch.id} value={ch.id}>
-                  {ch.title}
+                  {getLocalizedField(ch.title, ch.titleEn, language)}
                 </option>
               ))}
             </select>
@@ -585,7 +596,7 @@ export function StudentAdaptivePractice() {
               }
               className="min-h-[44px] h-11 px-3 rounded-lg border border-slate-200 bg-white font-medium text-base sm:text-xs"
             >
-              <option value="all">كل الموضوعات المتاحة</option>
+              <option value="all">{isEn ? 'All available topics' : 'كل الموضوعات المتاحة'}</option>
               {availableTopics.map((topic) => (
                 <option key={topic} value={topic}>
                   {topic}
@@ -604,7 +615,7 @@ export function StudentAdaptivePractice() {
               className="w-4 h-4 rounded text-primary-600"
             />
             <Target className="w-3.5 h-3.5 text-primary-600" />
-            إعطاء الأولوية لنقاط الضعف
+            {isEn ? 'Prioritize weak topics' : 'إعطاء الأولوية لنقاط الضعف'}
           </label>
         </CardContent>
       </Card>
@@ -616,16 +627,16 @@ export function StudentAdaptivePractice() {
             <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold px-2.5 py-1 rounded-md bg-slate-100 text-slate-700">
-                  {currentQuestion.topic || 'رياضيات'}
+                  {getLocalizedField(currentQuestion.topic, currentQuestion.topicEn, language) || (isEn ? 'Mathematics' : 'رياضيات')}
                 </span>
                 {currentQuestion.isMinisterial && (
                   <span className="text-xs font-bold px-2.5 py-1 rounded-md bg-amber-100 text-amber-800">
-                    سؤال وزاري {currentQuestion.sourceYear || ''}
+                    {isEn ? 'Ministerial' : 'سؤال وزاري'} {currentQuestion.sourceYear || ''}
                   </span>
                 )}
                 {currentQuestion.isAiGenerated && (
                   <span className="text-xs font-bold px-2.5 py-1 rounded-md bg-indigo-100 text-indigo-800">
-                    تدريب ذكي مخصص لمستواك
+                    {isEn ? 'AI Tailored' : 'تدريب ذكي مخصص لمستواك'}
                   </span>
                 )}
               </div>
@@ -640,17 +651,17 @@ export function StudentAdaptivePractice() {
                     : 'bg-blue-100 text-blue-800'
                 )}
               >
-                صعوبة السؤال:{' '}
+                {isEn ? 'Difficulty:' : 'صعوبة السؤال:'}{' '}
                 {currentQuestion.difficulty === 'easy'
-                  ? 'سهل'
+                  ? isEn ? 'Easy' : 'سهل'
                   : currentQuestion.difficulty === 'hard' ||
                     currentQuestion.difficulty === 'very_hard'
-                  ? 'متقدم'
-                  : 'متوسط'}
+                  ? isEn ? 'Advanced' : 'متقدم'
+                  : isEn ? 'Medium' : 'متوسط'}
               </span>
             </div>
 
-            <MathMarkdown content={currentQuestion.questionText} className="prose-lg text-slate-900" />
+            <MathMarkdown content={getLocalizedField(currentQuestion.questionText, currentQuestion.questionTextEn, language)} className="prose-lg text-slate-900" />
 
             {/* Multiple Choice Options with KaTeX */}
             {currentQuestion.questionType === 'multiple_choice' &&
@@ -709,13 +720,13 @@ export function StudentAdaptivePractice() {
               currentQuestion.questionType === 'definition') && (
               <div className="space-y-2 pt-2">
                 <label className="text-xs font-bold text-slate-600 block">
-                  أدخل الناتج النهائي:
+                  {isEn ? 'Enter your final answer:' : 'أدخل الناتج النهائي:'}
                 </label>
                 <Input
                   value={selectedAnswer}
                   onChange={(e) => setSelectedAnswer(e.target.value)}
                   disabled={isSubmitted}
-                  placeholder="اكتب إجابتك هنا..."
+                  placeholder={isEn ? 'Write your answer here...' : 'اكتب إجابتك هنا...'}
                   className="text-sm"
                 />
               </div>
@@ -725,14 +736,14 @@ export function StudentAdaptivePractice() {
             {currentQuestion.questionType === 'essay' && (
               <div className="space-y-2 pt-2">
                 <label className="text-xs font-bold text-slate-600 block">
-                  مسودة خطوات حلك قبل مقارنة الإجابة النموذجية:
+                  {isEn ? 'Draft your solution steps before comparing with the model answer:' : 'مسودة خطوات حلك قبل مقارنة الإجابة النموذجية:'}
                 </label>
                 <textarea
                   rows={4}
                   value={selectedAnswer}
                   onChange={(e) => setSelectedAnswer(e.target.value)}
                   disabled={isSubmitted}
-                  placeholder="اكتب خلاصة خطوات حلك أو النتيجة النهائية ثم اعرض الحل النموذجي للمطابقة..."
+                  placeholder={isEn ? 'Outline your steps or final answer then reveal the model solution...' : 'اكتب خلاصة خطوات حلك أو النتيجة النهائية ثم اعرض الحل النموذجي للمطابقة...'}
                   className="w-full p-3 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500"
                 />
               </div>
@@ -741,7 +752,7 @@ export function StudentAdaptivePractice() {
             {/* Hint Box if requested */}
             {hintText && !isSubmitted && (
               <div className="p-4 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900">
-                <strong className="font-bold">تلميح ذكي:</strong>{' '}
+                <strong className="font-bold">{isEn ? 'Smart hint:' : 'تلميح ذكي:'}</strong>{' '}
                 <MathMarkdown inline content={hintText} />
               </div>
             )}
@@ -752,7 +763,7 @@ export function StudentAdaptivePractice() {
               isCorrect === null && (
                 <div className="p-3.5 sm:p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                   <span className="font-bold text-indigo-950">
-                    بعد مقارنة حلك بالحل النموذجي أدناه، هل طابقت خطواتك الحل الصحيح؟
+                    {isEn ? 'After comparing with the model solution below, did your steps match?' : 'بعد مقارنة حلك بالحل النموذجي أدناه، هل طابقت خطواتك الحل الصحيح؟'}
                   </span>
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <Button
@@ -761,7 +772,7 @@ export function StudentAdaptivePractice() {
                       onClick={() => handleEssaySelfAssess(true)}
                       className="flex-1 sm:flex-none min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs"
                     >
-                      نعم، حلي مطابق
+                      {isEn ? 'Yes, my solution matched' : 'نعم، حلي مطابق'}
                     </Button>
                     <Button
                       type="button"
@@ -770,7 +781,7 @@ export function StudentAdaptivePractice() {
                       onClick={() => handleEssaySelfAssess(false)}
                       className="flex-1 sm:flex-none min-h-[44px] border-rose-300 text-rose-800 hover:bg-rose-50 text-xs"
                     >
-                      وقعت في خطأ وأحتاج مراجعة
+                      {isEn ? 'I made a mistake — review' : 'وقعت في خطأ وأحتاج مراجعة'}
                     </Button>
                   </div>
                 </div>
@@ -780,14 +791,16 @@ export function StudentAdaptivePractice() {
             {isSubmitted && isCorrect === false && (
               <div className="p-4 bg-rose-50 rounded-xl border border-rose-200 space-y-2 text-xs text-rose-900">
                 <div className="font-bold flex items-center gap-1.5 text-rose-800">
-                  <Bot className="w-4 h-4" /> تم تعديل مسار التدريب آلياً لمستواك:
+                  <Bot className="w-4 h-4" /> {isEn ? 'Practice track adjusted to your level:' : 'تم تعديل مسار التدريب آلياً لمستواك:'}
                 </div>
                 <p>
                   {diagnosisText ||
-                    'تم ضبط الصعوبة لتثبيت الفكرة الأساسية قبل الانتقال إلى مسائل أعلى.'}
+                    (isEn
+                      ? 'Difficulty adjusted to reinforce the core concept before advancing.'
+                      : 'تم ضبط الصعوبة لتثبيت الفكرة الأساسية قبل الانتقال إلى مسائل أعلى.')}
                 </p>
                 {!currentQuestion.isAiGenerated && (
-                  <p className="text-slate-600">تم تدوين السؤال تلقائياً في دفتر أخطائك.</p>
+                  <p className="text-slate-600">{isEn ? 'This question was saved to your mistake log.' : 'تم تدوين السؤال تلقائياً في دفتر أخطائك.'}</p>
                 )}
               </div>
             )}
@@ -796,20 +809,20 @@ export function StudentAdaptivePractice() {
             {isSubmitted && (
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-3">
                 <div>
-                  <div className="font-bold text-slate-900 mb-1">الإجابة النهائية والحل النموذجي:</div>
+                  <div className="font-bold text-slate-900 mb-1">{isEn ? 'Final answer & model solution:' : 'الإجابة النهائية والحل النموذجي:'}</div>
                   <MathMarkdown
-                    content={currentQuestion.solution || String(currentQuestion.correctAnswer || '')}
+                    content={getLocalizedField(currentQuestion.solution, currentQuestion.solutionEn, language) || String(currentQuestion.correctAnswer || '')}
                     className="prose-xs"
                   />
                 </div>
 
-                {/* Tiered Common Mistake Guidance (Simple -> Intermediate -> Complex) */}
+                {/* Tiered Common Mistake Guidance */}
                 {Array.isArray(currentQuestion.commonMistakeGuidance) &&
                   currentQuestion.commonMistakeGuidance.length > 0 && (
                     <div className="border-t border-slate-200 pt-3 space-y-2">
                       <div className="font-bold text-rose-900 flex items-center gap-1.5">
                         <ShieldAlert className="w-4 h-4 text-rose-600" />
-                        تنبيهات الأخطاء الشائعة المتوقعة (بسيط ← متوسط ← معقد):
+                        {isEn ? 'Common mistake traps (simple → intermediate → complex):' : 'تنبيهات الأخطاء الشائعة المتوقعة (بسيط ← متوسط ← معقد):'}
                       </div>
                       <div className="space-y-2">
                         {currentQuestion.commonMistakeGuidance.map(
@@ -831,18 +844,18 @@ export function StudentAdaptivePractice() {
                                   )}
                                 >
                                   {g.severity === 'complex'
-                                    ? 'معقد'
+                                    ? isEn ? 'Complex' : 'معقد'
                                     : g.severity === 'intermediate'
-                                    ? 'متوسط'
-                                    : 'بسيط'}
+                                    ? isEn ? 'Intermediate' : 'متوسط'
+                                    : isEn ? 'Simple' : 'بسيط'}
                                 </span>
                               </div>
                               <div className="text-rose-800">
-                                <strong>الخطأ الشائع: </strong>
+                                <strong>{isEn ? 'Common error: ' : 'الخطأ الشائع: '}</strong>
                                 <MathMarkdown inline content={g.wrongPattern} />
                               </div>
                               <div className="text-emerald-900">
-                                <strong>التوجيه الصحيح: </strong>
+                                <strong>{isEn ? 'How to fix: ' : 'التوجيه الصحيح: '}</strong>
                                 <MathMarkdown inline content={g.correctionGuide} />
                               </div>
                             </div>
@@ -872,8 +885,8 @@ export function StudentAdaptivePractice() {
                       <Eye className="w-4 h-4" />
                     ) : null}
                     {currentQuestion.questionType === 'essay'
-                      ? 'مراجعة الحل النموذجي'
-                      : 'تأكيد الإجابة'}
+                      ? isEn ? 'Reveal model solution' : 'مراجعة الحل النموذجي'
+                      : isEn ? 'Check answer' : 'تأكيد الإجابة'}
                   </Button>
                   <Button
                     variant="outline"
@@ -882,7 +895,7 @@ export function StudentAdaptivePractice() {
                     disabled={isHintLoading || !!hintText}
                     className="w-full sm:w-auto min-h-[44px] gap-1.5 text-xs text-amber-700 border-amber-200 hover:bg-amber-50"
                   >
-                    <Lightbulb className="w-3.5 h-3.5" /> أريد تلميحاً
+                    <Lightbulb className="w-3.5 h-3.5" /> {isEn ? 'Need a hint' : 'أريد تلميحاً'}
                   </Button>
                 </div>
               ) : (
@@ -890,7 +903,7 @@ export function StudentAdaptivePractice() {
                   onClick={handleNextQuestion}
                   className="w-full sm:w-auto min-h-[44px] px-8 bg-indigo-600 hover:bg-indigo-700 text-white gap-2"
                 >
-                  السؤال التالي في المسار التكيفي <ArrowRight className="w-4 h-4" />
+                  {isEn ? 'Next adaptive question' : 'السؤال التالي في المسار التكيفي'} <ArrowRight className="w-4 h-4 ltr:rotate-180" />
                 </Button>
               )}
             </div>
@@ -901,19 +914,17 @@ export function StudentAdaptivePractice() {
           <CardContent className="py-12 px-4 sm:py-16 text-center space-y-4">
             <Award className="w-12 h-12 text-primary-600 mx-auto" />
             <h3 className="text-xl font-bold text-slate-900">
-              أنهيت جولة التدريب التكيفي الحالية!
+              {isEn ? 'You completed this adaptive practice round!' : 'أنهيت جولة التدريب التكيفي الحالية!'}
             </h3>
             <p className="text-slate-500 text-sm max-w-md mx-auto">
-              أجبت على {sessionState.totalAnswered} سؤالاً بدقة{' '}
-              {sessionState.totalAnswered > 0
-                ? Math.round((sessionState.correctCount / sessionState.totalAnswered) * 100)
-                : 0}
-              %.
+              {isEn
+                ? `You answered ${sessionState.totalAnswered} questions with ${sessionState.totalAnswered > 0 ? Math.round((sessionState.correctCount / sessionState.totalAnswered) * 100) : 0}% accuracy.`
+                : `أجبت على ${sessionState.totalAnswered} سؤالاً بدقة ${sessionState.totalAnswered > 0 ? Math.round((sessionState.correctCount / sessionState.totalAnswered) * 100) : 0}%.`}
             </p>
             <div className="flex flex-col sm:flex-row flex-wrap justify-center gap-2.5 pt-2">
               <Button onClick={handleRestartSession} className="w-full sm:w-auto min-h-[44px] gap-1.5">
                 <RotateCcw className="w-4 h-4" />
-                جولة جديدة
+                {isEn ? 'New round' : 'جولة جديدة'}
               </Button>
               <Button
                 variant="outline"
@@ -926,10 +937,10 @@ export function StudentAdaptivePractice() {
                 ) : (
                   <Sparkles className="w-4 h-4" />
                 )}
-                توليد سؤال جديد لمستواي
+                {isEn ? 'Generate tailored question' : 'توليد سؤال جديد لمستواي'}
               </Button>
               <Button variant="outline" onClick={() => navigate('/student/mistakes')} className="w-full sm:w-auto min-h-[44px]">
-                مراجعة دفتر الأخطاء
+                {isEn ? 'Review mistake log' : 'مراجعة دفتر الأخطاء'}
               </Button>
             </div>
           </CardContent>

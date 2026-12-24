@@ -1,4 +1,5 @@
 import { getAuthHeaders, parseJsonResponse } from '../lib/api';
+import { useLanguageStore } from '../store/languageStore';
 
 export type TeachingMode =
   | 'socratic'
@@ -157,11 +158,31 @@ export interface TutorContextResponse {
 }
 
 async function apiRequest<T = any>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = await getAuthHeaders((options.headers as Record<string, string>) || {});
-  const res = await fetch(url, { ...options, headers });
+  const language = useLanguageStore.getState().language;
+  const headers = await getAuthHeaders({
+    ...((options.headers as Record<string, string>) || {}),
+    'X-Miyar-Language': language,
+  });
+  let body = options.body;
+  if (typeof body === 'string') {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !parsed.language) {
+        body = JSON.stringify({ ...parsed, language });
+      }
+    } catch {
+      // leave non-JSON body untouched
+    }
+  }
+  const res = await fetch(url, { ...options, body, headers });
   if (!res.ok) {
     const err = await parseJsonResponse(res).catch(() => ({}));
-    throw new Error(err.error || `تعذر إتمام الطلب (رمز الحالة: ${res.status})`);
+    throw new Error(
+      err.error ||
+        (language === 'en'
+          ? `Request failed (status: ${res.status})`
+          : `تعذر إتمام الطلب (رمز الحالة: ${res.status})`)
+    );
   }
   return parseJsonResponse<T>(res);
 }

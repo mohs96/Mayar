@@ -7,16 +7,18 @@ import { Chapter, Unit, StudentProgress } from '../../types';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { getStudentPersona } from '../../lib/genderPersona';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function Curriculum() {
   const { user } = useAuthStore();
+  const { t, language } = useTranslation();
   const [chapters, setChapters] = useState<(Chapter & { unitsList?: Unit[] })[]>([]);
   const [progress, setProgress] = useState<StudentProgress[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const persona = useMemo(
-    () => getStudentPersona(user?.gender, user?.fullName),
-    [user?.gender, user?.fullName]
+    () => getStudentPersona(user?.gender, user?.fullName, language),
+    [user?.gender, user?.fullName, language]
   );
 
   useEffect(() => {
@@ -60,8 +62,10 @@ export function Curriculum() {
     return (
       <div className="text-center py-20">
         <BookOpen className="w-16 h-16 text-slate-300 mx-auto mb-4" />
-        <h2 className="text-2xl font-bold font-cairo text-slate-700">لا توجد فصول دراسية بعد</h2>
-        <p className="text-slate-500 mt-2">يرجى إضافة المنهج من لوحة تحكم الإدارة.</p>
+        <h2 className="text-2xl font-bold font-cairo text-slate-700">
+          {t('curriculum.noChaptersYet')}
+        </h2>
+        <p className="text-slate-500 mt-2">{t('curriculum.noChaptersDesc')}</p>
       </div>
     );
   }
@@ -85,6 +89,8 @@ export function Curriculum() {
             chapterProgressList.length > 0
               ? Math.round((completedLessons / Math.max(chapterProgressList.length, 1)) * 100)
               : 0;
+          const chapterTitle = getLocalizedField(chapter.title, chapter.titleEn, language);
+          const chapterDesc = getLocalizedField(chapter.description, chapter.descriptionEn, language);
 
           return (
             <Card
@@ -100,16 +106,16 @@ export function Curriculum() {
                           <BookOpen className="w-5 h-5" />
                         </div>
                         <h2 className="text-lg sm:text-2xl font-bold font-cairo text-slate-900">
-                          {chapter.title}
+                          {chapterTitle}
                         </h2>
                       </div>
-                      <p className="text-sm text-slate-600 mr-0 sm:mr-13">{chapter.description}</p>
+                      <p className="text-sm text-slate-600 ms-0 sm:ms-13">{chapterDesc}</p>
                     </div>
 
-                    <div className="flex items-center gap-6 w-full md:w-auto mr-0 sm:mr-13 md:mr-0">
+                    <div className="flex items-center gap-6 w-full md:w-auto ms-0 sm:ms-13 md:ms-0">
                       <div className="flex flex-col gap-2 flex-1 md:flex-initial min-w-[150px]">
                         <div className="flex justify-between text-xs sm:text-sm font-medium">
-                          <span className="text-slate-700">نسبة الإنجاز (تقديرية)</span>
+                          <span className="text-slate-700">{t('curriculum.progressLabel')}</span>
                           <span
                             className={
                               progressPercent > 0
@@ -134,13 +140,14 @@ export function Curriculum() {
                 {chapter.unitsList && chapter.unitsList.length > 0 && (
                   <div className="bg-slate-50/50 p-4 sm:p-6 md:px-8">
                     <h4 className="font-semibold text-sm text-slate-800 mb-3 font-cairo">
-                      الوحدات
+                      {t('curriculum.units')}
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {chapter.unitsList.map((unit) => {
                         const unitCompletedLessons = progress.filter(
                           (p) => p.unitId === unit.id && p.status === 'completed'
                         ).length;
+                        const unitTitle = getLocalizedField(unit.title, unit.titleEn, language);
                         return (
                           <Link
                             to={`/student/unit/${unit.id}`}
@@ -150,12 +157,12 @@ export function Curriculum() {
                             <div className="flex items-center gap-3 min-w-0">
                               <PlayCircle className="w-5 h-5 text-slate-400 group-hover:text-primary-500 shrink-0 transition-colors" />
                               <span className="text-sm font-medium text-slate-700 group-hover:text-primary-700 transition-colors truncate">
-                                {unit.title}
+                                {unitTitle}
                               </span>
                             </div>
                             {unitCompletedLessons > 0 && (
                               <span className="text-xs font-medium px-2 py-1 bg-success-50 text-success-600 rounded-md shrink-0 tabular-nums">
-                                درس مكتمل: {unitCompletedLessons}
+                                {t('curriculum.completed')}: {unitCompletedLessons}
                               </span>
                             )}
                           </Link>

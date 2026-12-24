@@ -110,7 +110,9 @@ export interface Chapter {
   termId?: string;
   editionId?: string;
   title: string;
+  titleEn?: string;
   description: string;
+  descriptionEn?: string;
   order: number;
   status: ContentStatus;
   coverImage?: string;
@@ -126,7 +128,9 @@ export interface Unit {
   gradeId?: string;
   branchId?: string;
   title: string;
+  titleEn?: string;
   description: string;
+  descriptionEn?: string;
   order: number;
   status: ContentStatus;
   createdAt: string;
@@ -169,6 +173,52 @@ export interface LessonInteractiveQuestion {
   explanation: string;
 }
 
+export interface ExecutiveSummaryCard {
+  badge: string;
+  title: string;
+  keyPoint: string;
+  formulaLatex?: string;
+}
+
+export interface ComparisonTableData {
+  title?: string;
+  headers: string[];
+  rows: string[][];
+}
+
+export type ProgressiveExampleLevel = 'starter' | 'textbook' | 'ministerial_level';
+
+export interface WorkedExampleStep {
+  stepNumber: number;
+  stageLabel: string;
+  mathLatex: string;
+  whyIraqi: string;
+  watchOut?: string;
+}
+
+export interface ProgressiveWorkedExample {
+  id?: string;
+  level: ProgressiveExampleLevel;
+  title: string;
+  problem: string;
+  steps: WorkedExampleStep[];
+  result: string;
+  label?: string;
+}
+
+export interface MinisterialTrapItem {
+  trapTitle: string;
+  wrongApproachLatex: string;
+  rightApproachLatex: string;
+  goldenRule: string;
+}
+
+export interface ExamBlueprint {
+  typicalMarks: string;
+  keyIndicatorsInQuestion: string[];
+  decisionTreeSteps: string[];
+}
+
 export interface LessonStructuredContent {
   beforeYouStart?: {
     whatYouWillLearn: string[];
@@ -179,7 +229,12 @@ export interface LessonStructuredContent {
   detailedExplanation?: string;
   formulas?: LessonFormula[];
   workedExample?: LessonWorkedExample;
+  workedExamples?: ProgressiveWorkedExample[];
   commonMistakes?: LessonCommonMistake[];
+  ministerialTraps?: MinisterialTrapItem[];
+  executiveSummaryCards?: ExecutiveSummaryCard[];
+  comparisonTable?: ComparisonTableData;
+  examBlueprint?: ExamBlueprint;
   tryYourself?: LessonInteractiveQuestion;
   miniQuiz?: LessonInteractiveQuestion[];
   explanationLevels?: {
@@ -195,14 +250,19 @@ export interface Lesson {
   unitId: string;
   chapterId: string; // Added to make querying easier
   title: string;
+  titleEn?: string;
   slug: string;
   description: string;
+  descriptionEn?: string;
   learningObjectives: string[];
+  learningObjectivesEn?: string[];
   content: string; // Markdown Content
+  contentEn?: string;
   structuredContent?: LessonStructuredContent;
   formulas?: string[];
   examples?: string[];
   notes?: string;
+  notesEn?: string;
   videoUrl?: string;
   attachments?: { name: string; url: string }[];
   duration: number; // in minutes
@@ -405,16 +465,66 @@ export interface ExtractedConceptItem {
   sourcePageNumber?: number;
 }
 
+export type SolutionTemplateType =
+  | 'sequential_steps'     // Integrals, complex numbers, algebraic simplifications
+  | 'multi_stage_linked'   // Conic sections & linked multi-concept problems
+  | 'word_problem_rates'   // Related rates & applied word problems
+  | 'concept_summary';     // Rules, tables, flowcharts
+
+export interface StructuredSolutionStep {
+  id?: string;
+  mathLatex: string;             // Pure LaTeX/math line (rendered LTR)
+  annotation?: string;           // Short Arabic badge beside step e.g. "توفير مشتقة داخل القوس"
+  highlightNote?: string;        // Optional expandable student tip / common trap note
+  equationLabel?: string;        // Optional e.g. "(1)", "(2)", "(*)"
+  accent?: 'default' | 'transform' | 'rule' | 'result';
+}
+
+export interface StructuredSolutionStage {
+  title: string;                 // e.g. "القطع المكافئ", "القطع الزائد", "العلاقة الأساسية"
+  badge?: string;                // e.g. "المرحلة 1"
+  steps: StructuredSolutionStep[];
+  connectorToNext?: string;      // e.g. "بؤرة المكافئ = إحدى بؤرتي الزائد ⬅ c = 4"
+}
+
+export interface StructuredSolutionGiven {
+  symbol: string;                // e.g. "x", "dy/dt", "A"
+  label: string;                 // e.g. "طول الصفيحة", "معدل تغير العرض"
+  value: string;                 // e.g. "?", "8 cm", "96 cm² (ثابت)"
+  isTarget?: boolean;            // Highlights the unknown being solved for
+}
+
+export interface StructuredSolutionMethod {
+  label: string;                 // e.g. "الطريقة الأولى", "الطريقة الثانية"
+  steps: StructuredSolutionStep[];
+}
+
+export interface StructuredMathSolution {
+  template: SolutionTemplateType;
+  strategySummary?: string;      // 1-line roadmap before calculations
+  strategyFlow?: string[];       // Optional micro-flowchart chips
+  givens?: StructuredSolutionGiven[]; // Used by word_problem_rates
+  stages?: StructuredSolutionStage[]; // Used by multi_stage_linked & word_problem_rates
+  methods?: StructuredSolutionMethod[]; // Used by sequential_steps (supports tabs for 2+ methods)
+  finalAnswerLatex?: string;
+  finalAnswerText?: string;      // e.g. "معدل النقصان في العرض 2 cm/s"
+  diagramSvg?: string;           // Optional sanitized inline SVG for geometry/conics
+  footerCredit?: string;         // Subtle footer attribution instead of intrusive watermarks
+}
+
 export interface Question {
   id: string;
   questionText: string;
+  questionTextEn?: string;
   questionType: QuestionType;
   chapterId?: string;
   unitId?: string;
   lessonId?: string;
   topic?: string;
+  topicEn?: string;
   difficulty: Difficulty;
   options?: string[]; // For MCQ
+  optionsEn?: string[];
   matchingPairs?: QuestionMatchingPair[]; // For matching questions
   orderingItems?: string[]; // Correct order for ordering questions
   orderingShuffled?: string[]; // Shuffled items served to students during exam attempts
@@ -424,8 +534,12 @@ export interface Question {
   defaultMarks?: number;
   correctAnswer: string | string[]; // Can be an array for multiple correct options or ordering
   solution: string; // The full solution (Markdown + Math)
+  solutionEn?: string;
+  structuredSolution?: StructuredMathSolution; // Optional rich adaptive pedagogical solution
   explanation?: string;
+  explanationEn?: string;
   hints?: string[];
+  hintsEn?: string[];
   commonMistakeGuidance?: CommonMistakeGuidanceItem[];
   derivedFromQuestionIds?: string[];
   tags: string[];
@@ -485,14 +599,18 @@ export interface MinisterialQuestion {
 export interface MinisterialExamPaper {
   id: string;
   title: string;
+  titleEn?: string;
   countryId?: string;
   stageId: string;
   gradeId: string; // e.g., grade-6-primary, grade-3-intermediate, grade-6-preparatory
   gradeName: string;
+  gradeNameEn?: string;
   branchId?: string;
   branchName?: string;
+  branchNameEn?: string;
   subjectId: string;
   subjectName: string;
+  subjectNameEn?: string;
   year: number;
   round: MinisterialRound;
   officialQuestionsUrl?: string;
@@ -558,8 +676,11 @@ export interface ExamVariant {
 export interface Exam {
   id: string;
   title: string;
+  titleEn?: string;
   description: string;
+  descriptionEn?: string;
   instructions: string;
+  instructionsEn?: string;
   type: ExamType;
   deliveryMode?: ExamDeliveryMode;
   creationMode?: 'manual' | 'auto';
@@ -890,6 +1011,7 @@ export interface TextbookChapterSource {
 export interface Textbook {
   id: string;
   title: string;
+  titleEn?: string;
   grade: string;
   academicYear?: string;
   edition?: string;
@@ -901,6 +1023,7 @@ export interface Textbook {
   language?: string;
   subject?: string;
   description?: string;
+  descriptionEn?: string;
   fileUrl?: string;
   fileName?: string;
   pdfUrl?: string;

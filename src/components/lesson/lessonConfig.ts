@@ -1,4 +1,5 @@
 import { Lesson, TextbookPage } from '../../types';
+import { translate, type AppLanguage } from '../../i18n';
 
 export type ExplanationLevel = 'quick' | 'simplified' | 'detailed' | 'advanced';
 
@@ -32,6 +33,7 @@ export type ReadingTone = 'default' | 'warm';
 export interface LessonTabDefinition {
   id: LessonTabId;
   label: string;
+  labelKey: string;
   activeClassName: string;
   sections: ReadonlyArray<LessonSectionId>;
 }
@@ -60,42 +62,49 @@ export const LESSON_TABS: ReadonlyArray<LessonTabDefinition> = [
   {
     id: 'all',
     label: 'كل المحتوى',
+    labelKey: 'lessonView.tabs.all',
     activeClassName: 'bg-slate-900 text-white shadow-xs',
     sections: ALL_SECTIONS,
   },
   {
     id: 'explanation',
     label: 'الشرح',
+    labelKey: 'lessonView.tabs.explanation',
     activeClassName: 'bg-primary-600 text-white shadow-xs',
     sections: ['beforeYouStart', 'coreConcept', 'explanation'],
   },
   {
     id: 'summary',
     label: 'الملخص والقوانين',
+    labelKey: 'lessonView.tabs.summary',
     activeClassName: 'bg-amber-600 text-white shadow-xs',
     sections: ['summary', 'formulas', 'commonMistakes'],
   },
   {
     id: 'examples',
     label: 'الأمثلة والكتاب',
+    labelKey: 'lessonView.tabs.examples',
     activeClassName: 'bg-indigo-600 text-white shadow-xs',
     sections: ['textbook', 'workedExample', 'extraExamples'],
   },
   {
     id: 'flashcards',
     label: 'البطاقات التعليمية',
+    labelKey: 'lessonView.tabs.flashcards',
     activeClassName: 'bg-warning-600 text-white shadow-xs',
     sections: ['flashcards'],
   },
   {
     id: 'ministerial',
     label: 'الأسئلة والوزاريات',
+    labelKey: 'lessonView.tabs.ministerial',
     activeClassName: 'bg-success-700 text-white shadow-xs',
     sections: ['ministerial'],
   },
   {
     id: 'quiz',
     label: 'اختبر فهمك',
+    labelKey: 'lessonView.tabs.quiz',
     activeClassName: 'bg-slate-800 text-white shadow-xs',
     sections: ['tryYourself', 'miniQuiz'],
   },
@@ -118,32 +127,47 @@ export function isSectionVisible(activeTab: LessonTabId, section: LessonSectionI
 export const EXPLANATION_LEVEL_OPTIONS: ReadonlyArray<{
   key: ExplanationLevel;
   title: string;
+  titleKey: string;
   sub: string;
+  subKey: string;
   heading: string;
+  headingKey: string;
 }> = [
   {
     key: 'quick',
     title: '1. سريع جداً',
+    titleKey: 'lessonView.levels.quickTitle',
     sub: 'في دقيقتين',
+    subKey: 'lessonView.levels.quickSub',
     heading: 'الشرح السريع المركز',
+    headingKey: 'lessonView.levels.quickHeading',
   },
   {
     key: 'simplified',
     title: '2. مبسط',
+    titleKey: 'lessonView.levels.simplifiedTitle',
     sub: 'تشبيهات واقعية',
+    subKey: 'lessonView.levels.simplifiedSub',
     heading: 'الشرح المبسط مع الأمثلة الواقعية',
+    headingKey: 'lessonView.levels.simplifiedHeading',
   },
   {
     key: 'detailed',
     title: '3. تفصيلي',
+    titleKey: 'lessonView.levels.detailedTitle',
     sub: 'منظم خطوة بخطوة',
+    subKey: 'lessonView.levels.detailedSub',
     heading: 'الشرح الأكاديمي المنهجي التفصيلي',
+    headingKey: 'lessonView.levels.detailedHeading',
   },
   {
     key: 'advanced',
     title: '4. متقدم',
+    titleKey: 'lessonView.levels.advancedTitle',
     sub: 'فخاخ وزارية وحالات خاصة',
+    subKey: 'lessonView.levels.advancedSub',
     heading: 'الشرح المتقدم والحالات الخاصة',
+    headingKey: 'lessonView.levels.advancedHeading',
   },
 ];
 
@@ -190,7 +214,8 @@ export interface ResolvedExplanationContent {
  */
 export function resolveExplanationContent(
   lesson: Lesson,
-  activeLevel: ExplanationLevel
+  activeLevel: ExplanationLevel,
+  lang: AppLanguage = 'ar'
 ): ResolvedExplanationContent {
   const structured = lesson.structuredContent;
   const levels = structured?.explanationLevels;
@@ -215,19 +240,23 @@ export function resolveExplanationContent(
   const requestedLevelText = availableLevels[activeLevel]
     ? levels?.[activeLevel]?.trim() || ''
     : '';
+  const localizedFallbackContent =
+    lang === 'en' && lesson.contentEn?.trim()
+      ? lesson.contentEn.trim()
+      : lesson.content?.trim() || '';
   const canonicalDetailed =
-    structured?.detailedExplanation?.trim() || lesson.content?.trim() || '';
+    structured?.detailedExplanation?.trim() || localizedFallbackContent;
 
   const primaryText = requestedLevelText || canonicalDetailed;
   const isLevelFallback = Boolean(!requestedLevelText && canonicalDetailed);
   const resolvedLevel: ExplanationLevel | null = requestedLevelText ? activeLevel : null;
   const primaryHeading = requestedLevelText
-    ? levelMeta.heading
+    ? translate(lang, levelMeta.headingKey)
     : canonicalDetailed
-      ? 'الشرح المنهجي الأساسي'
+      ? translate(lang, 'lessonView.levels.canonicalHeading')
       : hasLevelVariants
-        ? levelMeta.heading
-        : 'الشرح المنهجي الأساسي';
+        ? translate(lang, levelMeta.headingKey)
+        : translate(lang, 'lessonView.levels.canonicalHeading');
 
   // Only surface canonicalDetailed as a secondary collapsible block when the user is viewing
   // a *different* non-empty level text that does not already match canonicalDetailed verbatim.
@@ -269,7 +298,7 @@ export interface LessonSummaryData {
 /**
  * Gathers real existing summary fields from the lesson without fabricating data.
  */
-export function resolveLessonSummary(lesson: Lesson): LessonSummaryData {
+export function resolveLessonSummary(lesson: Lesson, lang: AppLanguage = 'ar'): LessonSummaryData {
   const structured = lesson.structuredContent;
   const quickRecap = structured?.explanationLevels?.quick?.trim() || null;
   const rawCore = structured?.coreConcept?.trim() || null;
@@ -277,7 +306,9 @@ export function resolveLessonSummary(lesson: Lesson): LessonSummaryData {
     rawCore && normalizeForComparison(rawCore) !== normalizeForComparison(quickRecap)
       ? rawCore
       : null;
-  const teacherNotes = lesson.notes?.trim() || null;
+  const teacherNotes =
+    (lang === 'en' && lesson.notesEn?.trim() ? lesson.notesEn.trim() : lesson.notes?.trim()) ||
+    null;
 
   const hasFormulas =
     (structured?.formulas && structured.formulas.length > 0) ||
@@ -313,7 +344,8 @@ function toPositiveInt(value: unknown): number | null {
 export function resolveTextbookPageTarget(
   page: TextbookPage,
   fallbackTextbookId?: string,
-  lessonId?: string
+  lessonId?: string,
+  lang: AppLanguage = 'ar'
 ): TextbookPageTarget {
   const bookId = (page.textbookId || fallbackTextbookId || '').trim();
   const pdfPage = toPositiveInt(page.pdfPageNumber) ?? toPositiveInt(page.pageNumber);
@@ -325,10 +357,12 @@ export function resolveTextbookPageTarget(
       href: null,
       pdfPage,
       printedPage,
-      displayLabel: printedPage ? `صفحة ${printedPage}` : 'صفحة غير محددة',
+      displayLabel: printedPage
+        ? translate(lang, 'lessonView.textbookPageLabel', { page: printedPage })
+        : translate(lang, 'lessonView.textbookPageUnknown'),
       unavailableReason: !bookId
-        ? 'مرجع الكتاب غير مرتبط بهذه الصفحة حالياً.'
-        : 'رقم الصفحة غير محدد في بيانات الدرس.',
+        ? translate(lang, 'lessonView.textbookMissingBook')
+        : translate(lang, 'lessonView.textbookMissingPage'),
     };
   }
 
@@ -344,8 +378,8 @@ export function resolveTextbookPageTarget(
     printedPage,
     displayLabel:
       printedPage && pdfPage && printedPage !== pdfPage
-        ? `صـ ${printedPage} (PDF: ${pdfPage})`
-        : `صفحة ${printedPage || pdfPage}`,
+        ? translate(lang, 'lessonView.textbookPageWithPdf', { printed: printedPage, pdf: pdfPage })
+        : translate(lang, 'lessonView.textbookPageLabel', { page: printedPage || pdfPage }),
     unavailableReason: null,
   };
 }

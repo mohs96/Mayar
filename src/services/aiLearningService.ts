@@ -8,6 +8,12 @@ import {
   TextbookPageAiLinking 
 } from '../types';
 import { getAuthHeaders } from '../lib/api';
+import { useLanguageStore } from '../store/languageStore';
+
+async function getAiAuthHeaders(): Promise<Record<string, string>> {
+  const language = useLanguageStore.getState().language;
+  return getAuthHeaders({ 'X-Miyar-Language': language });
+}
 
 export interface DiagnoseResult {
   mistakeCategory: MistakeCategory;
@@ -41,7 +47,7 @@ export const aiLearningService = {
     try {
       const response = await fetch('/api/ai/learning/diagnose-mistake', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
       });
 
@@ -71,7 +77,7 @@ export const aiLearningService = {
     try {
       const response = await fetch('/api/ai/learning/progressive-hint', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
       });
 
@@ -103,7 +109,7 @@ export const aiLearningService = {
   }): Promise<AiGeneratedQuestion> {
     const response = await fetch('/api/ai/learning/generate-question', {
       method: 'POST',
-      headers: await getAuthHeaders(),
+      headers: await getAiAuthHeaders(),
       body: JSON.stringify(params),
     });
 
@@ -123,7 +129,7 @@ export const aiLearningService = {
   }): Promise<LessonStructuredContent> {
     const response = await fetch('/api/ai/learning/content-studio/generate', {
       method: 'POST',
-      headers: await getAuthHeaders(),
+      headers: await getAiAuthHeaders(),
       body: JSON.stringify(params),
     });
 
@@ -149,7 +155,7 @@ export const aiLearningService = {
 
     const response = await fetch('/api/ai/learning/classify-ministerial', {
       method: 'POST',
-      headers: await getAuthHeaders(),
+      headers: await getAiAuthHeaders(),
       body: JSON.stringify(params),
     });
 
@@ -176,7 +182,7 @@ export const aiLearningService = {
 
     const response = await fetch('/api/ai/learning/flashcard/classify-image', {
       method: 'POST',
-      headers: await getAuthHeaders(),
+      headers: await getAiAuthHeaders(),
       body: JSON.stringify(params),
     });
 
@@ -205,7 +211,7 @@ export const aiLearningService = {
 
     const response = await fetch('/api/ai/learning/textbook/link-page', {
       method: 'POST',
-      headers: await getAuthHeaders(),
+      headers: await getAiAuthHeaders(),
       body: JSON.stringify(params),
     });
 
@@ -240,7 +246,7 @@ export const aiLearningService = {
     try {
       const response = await fetch('/api/ai/learning/textbook/ocr-page', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -308,11 +314,11 @@ export const aiLearningService = {
     }>;
   }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 95000);
+    const timer = setTimeout(() => controller.abort(), 62000);
     try {
       const response = await fetch('/api/ai/learning/ministerial/extract-pdf', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -332,7 +338,7 @@ export const aiLearningService = {
     }
   },
 
-  // 6. Auto-Build Complete Math Lesson + Practice Questions from Textbook PDF or Indexed Pages
+  // 6. Auto-Build Complete Math Lesson + Practice Questions + Flashcards from Textbook PDF or Indexed Pages
   async generateLessonPackageFromPdf(params: {
     lessonTitle?: string;
     chapterTitle?: string;
@@ -346,7 +352,14 @@ export const aiLearningService = {
       pagesSample?: Array<{ pageNumber: number; text: string; imageBase64?: string; mimeType?: string }>;
     };
     textbookPages?: Array<{ pageNumber: number; printedPageNumber?: number; title?: string; extractedText: string }>;
+    matchedMinisterials?: Array<{
+      year?: number;
+      round?: string;
+      questionText: string;
+      solution?: string;
+    }>;
     generatePracticeQuestionsCount?: number;
+    generateFlashcards?: boolean;
   }): Promise<{
     suggestedLessonTitle: string;
     lessonDescription: string;
@@ -354,14 +367,24 @@ export const aiLearningService = {
     printedPageEnd?: number;
     textbookExcerpt: string;
     structuredContent: LessonStructuredContent;
-    practiceQuestions: AiGeneratedQuestion[];
+    practiceQuestions: Array<AiGeneratedQuestion & { isMinisterial?: boolean; practiceLabel?: string }>;
+    generatedFlashcards?: Array<{
+      title: string;
+      category: string;
+      priority: 'high' | 'medium' | 'low';
+      shortExplanation: string;
+      whyIsItWrong: string;
+      howToAvoid: string;
+      whatToRemember: string;
+      formulaOrLatex: string;
+    }>;
   }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 95000);
+    const timer = setTimeout(() => controller.abort(), 62000);
     try {
       const response = await fetch('/api/ai/learning/content-studio/generate-from-pdf', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -374,6 +397,44 @@ export const aiLearningService = {
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         throw new Error('انتهت مهلة بناء الدرس التلقائي من PDF. جرب اختيار 4 إلى 8 صفحات للدرس الواحد.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  // 6b. Autonomous Pipeline Blueprint (Chapter / Lesson Map from Textbook Index or Indexed Pages)
+  async generatePipelineBlueprint(params: {
+    pdfFile?: {
+      fileName: string;
+      totalPages?: number;
+      pdfBase64?: string;
+      pagesSample?: Array<{ pageNumber: number; text: string; imageBase64?: string; mimeType?: string }>;
+    };
+    textbookPages?: Array<{ pageNumber: number; printedPageNumber?: number; title?: string; extractedText: string }>;
+    availableChapters?: Array<{ id: string; title: string }>;
+    availableLessons?: Array<{ id: string; title: string; chapterId?: string }>;
+    subjectName?: string;
+    gradeLabel?: string;
+  }): Promise<PipelineBlueprintResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const response = await fetch('/api/ai/learning/pipeline/blueprint', {
+        method: 'POST',
+        headers: await getAiAuthHeaders(),
+        body: JSON.stringify(params),
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'تعذر تحليل خارطة الفصول والدروس من الكتاب.');
+      }
+      return data;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('انتهت مهلة تحليل خارطة الكتاب. جرّب اختيار عدد أقل من الصفحات.');
       }
       throw err;
     } finally {
@@ -396,7 +457,7 @@ export const aiLearningService = {
     try {
       const response = await fetch('/api/ai/learning/analyze-graph-equation', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -426,7 +487,7 @@ export const aiLearningService = {
     try {
       const response = await fetch('/api/ai/learning/generate-chart-diagram', {
         method: 'POST',
-        headers: await getAuthHeaders(),
+        headers: await getAiAuthHeaders(),
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -556,6 +617,27 @@ export interface ChartDiagramResult {
       label?: string;
     }>;
   };
+}
+
+export interface PipelineBlueprintLesson {
+  lessonTitle: string;
+  suggestedLessonId?: string;
+  pageStart: number;
+  pageEnd: number;
+  keyTopics: string[];
+  estimatedMinutes: number;
+  difficulty: 'easy' | 'medium' | 'hard';
+}
+
+export interface PipelineBlueprintChapter {
+  chapterTitle: string;
+  suggestedChapterId?: string;
+  lessons: PipelineBlueprintLesson[];
+}
+
+export interface PipelineBlueprintResult {
+  textbookSummary: string;
+  chapters: PipelineBlueprintChapter[];
 }
 
 

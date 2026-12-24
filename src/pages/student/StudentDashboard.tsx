@@ -46,6 +46,8 @@ import { Button, cn } from '../../components/ui/Button';
 import { toSafeMillis } from '../../lib/dateUtils';
 import { getStudentPersona } from '../../lib/genderPersona';
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
+import { motion } from 'motion/react';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 type SectionKey =
   | 'stats'
@@ -59,29 +61,10 @@ type SectionKey =
   | 'textbook'
   | 'flashcards';
 
-const SECTION_LABELS: Record<SectionKey, string> = {
-  stats: 'إحصاءات الأسئلة',
-  attempts: 'سجل الاختبارات',
-  masteries: 'مستوى الإتقان',
-  streak: 'أيام الالتزام',
-  dailyPlan: 'خطة اليوم',
-  mistakes: 'الأخطاء للمراجعة',
-  ministerial: 'سؤال اليوم الوزاري',
-  lesson: 'آخر درس',
-  textbook: 'الكتاب المنهجي',
-  flashcards: 'البطاقات الذكية',
-};
-
-function formatStreakDays(days: number): string {
-  if (days <= 0) return 'لا توجد أيام متتالية بعد';
-  if (days === 1) return 'يوم واحد متتالٍ';
-  if (days === 2) return 'يومان متتاليان';
-  if (days <= 10) return `${days} أيام متتالية`;
-  return `${days} يوماً متتالياً`;
-}
 
 export function StudentDashboard() {
   const { user } = useAuthStore();
+  const { t, language } = useTranslation();
   const [stats, setStats] = useState<StudentStats | null>(null);
   const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const [masteries, setMasteries] = useState<TopicMastery[] | null>(null);
@@ -94,6 +77,7 @@ export function StudentDashboard() {
   );
   const [lastLesson, setLastLesson] = useState<Lesson | null>(null);
   const [lastLessonChapterTitle, setLastLessonChapterTitle] = useState<string>('');
+  const [lastLessonChapterTitleEn, setLastLessonChapterTitleEn] = useState<string>('');
   const [dailyMinisterialQ, setDailyMinisterialQ] = useState<Question | null>(null);
   const [unresolvedMistakesCount, setUnresolvedMistakesCount] = useState<number | null>(null);
   const [dueFlashcardsCount, setDueFlashcardsCount] = useState<number | null>(null);
@@ -105,9 +89,30 @@ export function StudentDashboard() {
   const [reloadToken, setReloadToken] = useState(0);
 
   const persona = useMemo(
-    () => getStudentPersona(user?.gender, user?.fullName),
-    [user?.gender, user?.fullName]
+    () => getStudentPersona(user?.gender, user?.fullName, language),
+    [user?.gender, user?.fullName, language]
   );
+
+  const formatStreakDays = (days: number): string => {
+    if (days <= 0) return t('studentDashboard.streakEmpty');
+    if (days === 1) return t('studentDashboard.streakOne');
+    if (days === 2) return t('studentDashboard.streakTwo');
+    if (days <= 10) return t('studentDashboard.streakDays', { count: days });
+    return t('studentDashboard.streakDaysLong', { count: days });
+  };
+
+  const sectionLabelMap: Record<SectionKey, string> = {
+    stats: t('studentDashboard.solvedQuestions'),
+    attempts: t('studentDashboard.completedExams'),
+    masteries: t('studentDashboard.overallMastery'),
+    streak: t('studentDashboard.streakEmpty'),
+    dailyPlan: t('studentDashboard.todayPlan'),
+    mistakes: t('nav.mistakes'),
+    ministerial: t('studentDashboard.dailyMinisterial'),
+    lesson: t('curriculum.lessons'),
+    textbook: t('studentDashboard.officialTextbook'),
+    flashcards: t('nav.flashcards'),
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -264,6 +269,7 @@ export function StudentDashboard() {
           const studentProgressList = studentProgressRes.value;
           let resolvedLesson: Lesson | null = null;
           let resolvedChapterTitle = '';
+          let resolvedChapterTitleEn = '';
 
           if (studentProgressList.length > 0) {
             const sortedProg = [...studentProgressList].sort(
@@ -276,6 +282,7 @@ export function StudentDashboard() {
                 (c) => c.id === (resolvedLesson?.chapterId || latest.chapterId)
               );
               resolvedChapterTitle = matchedCh?.title || '';
+              resolvedChapterTitleEn = matchedCh?.titleEn || '';
             }
           }
 
@@ -285,6 +292,7 @@ export function StudentDashboard() {
               if (chLessons.length > 0) {
                 resolvedLesson = chLessons[0];
                 resolvedChapterTitle = ch.title;
+                resolvedChapterTitleEn = ch.titleEn || '';
                 break;
               }
             }
@@ -293,12 +301,14 @@ export function StudentDashboard() {
           if (!cancelled) {
             setLastLesson(resolvedLesson);
             setLastLessonChapterTitle(resolvedChapterTitle);
+            setLastLessonChapterTitleEn(resolvedChapterTitleEn);
           }
         } catch (err) {
           console.error('Failed to resolve last lesson:', err);
           if (!cancelled) {
             setLastLesson(null);
             setLastLessonChapterTitle('');
+            setLastLessonChapterTitleEn('');
             nextErrors.lesson = true;
           }
         }
@@ -311,6 +321,7 @@ export function StudentDashboard() {
         }
         setLastLesson(null);
         setLastLessonChapterTitle('');
+        setLastLessonChapterTitleEn('');
         nextErrors.lesson = true;
       }
 
@@ -334,7 +345,7 @@ export function StudentDashboard() {
     return (
       <div className="flex flex-col items-center justify-center py-24 gap-3">
         <Loader2 className="w-8 h-8 animate-spin text-primary-600" />
-        <p className="text-sm text-slate-600 font-cairo">جاري تجهيز مساحتك الدراسية...</p>
+        <p className="text-sm text-slate-600 font-cairo">{t('studentDashboard.preparing')}</p>
       </div>
     );
   }
@@ -359,15 +370,15 @@ export function StudentDashboard() {
             <AlertTriangle className="w-10 h-10 text-danger-600 mx-auto" />
             <div className="space-y-1.5">
               <h1 className="text-xl font-black font-cairo text-slate-900">
-                تعذّر تحميل بيانات لوحة الطالب
+                {t('studentDashboard.loadErrorTitle')}
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
-                حدث خطأ أثناء جلب بياناتك الدراسية. لم تُعتَبر بياناتك صفراً ولم تُفقد أي معلومات محفوظة.
+                {t('studentDashboard.loadErrorDesc')}
               </p>
             </div>
             <Button onClick={handleRetry} className="min-h-[44px] gap-2">
               <RotateCcw className="w-4 h-4" />
-              إعادة المحاولة
+              {t('common.retry')}
             </Button>
           </CardContent>
         </Card>
@@ -394,17 +405,17 @@ export function StudentDashboard() {
       ? Clock
       : Minus;
   const trendLabel = failedSections.masteries
-    ? 'غير متاح مؤقتاً'
+    ? t('studentDashboard.trendUnavailable')
     : trend === 'improving'
-    ? 'في تحسّن'
+    ? t('studentDashboard.trendImproving')
     : trend === 'declining'
-    ? 'يحتاج مراجعة'
+    ? t('studentDashboard.trendDeclining')
     : trend === 'stable'
-    ? 'أداء مستقر'
-    : 'قيد التقييم';
+    ? t('studentDashboard.trendStable')
+    : t('studentDashboard.trendEvaluating');
   const trendNote =
     !failedSections.masteries && trend === 'insufficient_data'
-      ? 'قيد التقييم — نحتاج إلى مزيد من إجاباتك لقياس تقدمك.'
+      ? t('studentDashboard.trendEvaluating')
       : null;
   const trendClass = failedSections.masteries
     ? 'text-slate-500'
@@ -416,534 +427,712 @@ export function StudentDashboard() {
     ? 'text-slate-700'
     : 'text-slate-500';
 
+  const textbookReadPercent = Math.min(Math.max(textbookProgress?.progressPercent || 0, 0), 100);
+  const heroProgressValue =
+    !masteryUnavailable && overallMasteryPercentage !== null
+      ? Math.min(Math.max(overallMasteryPercentage, 0), 100)
+      : textbookReadPercent;
+  const heroProgressLabel =
+    !masteryUnavailable && overallMasteryPercentage !== null
+      ? t('studentDashboard.currentMasteryRate')
+      : t('studentDashboard.textbookProgressRate');
+
+  const ringRadius = 34;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - heroProgressValue / 100);
+
+  const visibleMasteries = (masteries || []).slice(0, 5);
+
+  const getMasteryTone = (accuracy: number) => {
+    if (accuracy >= 75) {
+      return {
+        bar: 'bg-emerald-500',
+        text: 'text-emerald-700 dark:text-emerald-300',
+        bg: 'bg-emerald-50 dark:bg-emerald-500/15',
+        label: t('studentDashboard.mastered'),
+      };
+    }
+    if (accuracy >= 45) {
+      return {
+        bar: 'bg-amber-500',
+        text: 'text-amber-700 dark:text-amber-300',
+        bg: 'bg-amber-50 dark:bg-amber-500/15',
+        label: t('studentDashboard.consolidating'),
+      };
+    }
+    return {
+      bar: 'bg-rose-500',
+      text: 'text-rose-700 dark:text-rose-300',
+      bg: 'bg-rose-50 dark:bg-rose-500/15',
+      label: t('studentDashboard.needsReview'),
+    };
+  };
+
+  const quickAccessItems = [
+    {
+      to: '/student/ministerial',
+      label: t('nav.ministerial'),
+      subtitle: t('studentDashboard.allMinisterial'),
+      icon: Star,
+      iconClass: 'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400',
+      hoverBorder: 'hover:border-amber-300 dark:hover:border-amber-500/40',
+    },
+    {
+      to: '/student/questions',
+      label: t('questions.bankTitle'),
+      subtitle: t('nav.adaptivePractice'),
+      icon: Database,
+      iconClass: 'bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-400',
+      hoverBorder: 'hover:border-primary-300 dark:hover:border-primary-500/40',
+    },
+    {
+      to: '/student/mistakes',
+      label: t('nav.mistakes'),
+      subtitle:
+        failedSections.mistakes || unresolvedMistakesCount === null
+          ? t('studentDashboard.mistakesLoadError')
+          : unresolvedMistakesCount > 0
+          ? t('studentDashboard.mistakesPending', { count: unresolvedMistakesCount })
+          : t('studentDashboard.mistakesClean'),
+      icon: AlertTriangle,
+      iconClass: 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400',
+      hoverBorder: 'hover:border-rose-300 dark:hover:border-rose-500/40',
+    },
+    {
+      to: '/student/flashcards',
+      label: t('nav.flashcards'),
+      subtitle:
+        failedSections.flashcards || dueFlashcardsCount === null
+          ? t('studentDashboard.flashcardsLoadError')
+          : dueFlashcardsCount > 0
+          ? t('studentDashboard.flashcardsPending', {
+              due: dueFlashcardsCount,
+              total: totalFlashcardsCount ?? dueFlashcardsCount,
+            })
+          : t('studentDashboard.flashcardsDone', { total: totalFlashcardsCount ?? 0 }),
+      icon: Zap,
+      iconClass: 'bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400',
+      hoverBorder: 'hover:border-violet-300 dark:hover:border-violet-500/40',
+    },
+    {
+      to: activeTextbook
+        ? `/student/textbooks/${activeTextbook.id}?page=${textbookProgress?.lastReadPage || 1}`
+        : '/student/textbooks',
+      label: t('studentDashboard.officialTextbook'),
+      subtitle: activeTextbook ? `${textbookReadPercent}%` : t('studentDashboard.library'),
+      icon: BookOpen,
+      iconClass: 'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400',
+      hoverBorder: 'hover:border-sky-300 dark:hover:border-sky-500/40',
+    },
+  ];
+
+  const cardMotion = (delay: number) => ({
+    initial: { opacity: 0, y: 10 },
+    animate: { opacity: 1, y: 0 },
+    transition: { duration: 0.28, ease: 'easeOut' as const, delay },
+  });
+
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
+    <div className="space-y-4 sm:space-y-6 max-w-6xl mx-auto">
       {/* Partial Load Failure Alert (never silently fakes zeros) */}
       {hasPartialErrors && (
         <div
           role="alert"
-          className="rounded-2xl border border-amber-300 bg-warning-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="rounded-2xl border border-amber-300 dark:border-amber-500/40 bg-warning-50 dark:bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-5 h-5 text-warning-700 shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm text-amber-950 leading-relaxed">
-              <strong className="font-bold">تعذّر تحميل بعض الأقسام:</strong>{' '}
-              {failedKeys.map((k) => SECTION_LABELS[k]).join('، ')}. تم إخفاء الأرقام غير المتاحة بدلاً من عرض أصفار غير دقيقة.
+            <AlertTriangle className="w-5 h-5 text-warning-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm text-amber-950 dark:text-amber-100 leading-relaxed">
+              <strong className="font-bold">{t('studentDashboard.partialErrorPrefix')}</strong>{' '}
+              {failedKeys.map((k) => sectionLabelMap[k]).join(language === 'en' ? ', ' : '، ')}.{' '}
+              {t('studentDashboard.partialErrorNote')}
             </div>
           </div>
           <Button
             variant="outline"
             size="sm"
             onClick={handleRetry}
-            className="min-h-[40px] border-amber-300 bg-white text-amber-950 hover:bg-amber-100/60 shrink-0 gap-1.5"
+            className="min-h-[40px] border-amber-300 bg-white dark:bg-slate-900 text-amber-950 dark:text-amber-100 hover:bg-amber-100/60 shrink-0 gap-1.5"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            إعادة المحاولة
+            {t('common.retry')}
           </Button>
         </div>
       )}
 
-      {/* Header: Welcome & Commitment Streak */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+      {/* 1. Top Command Greeting Bar */}
+      <motion.header
+        {...cardMotion(0)}
+        className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-1"
+      >
         <div className="min-w-0">
-          <h1 className="text-2xl sm:text-3xl font-black font-cairo text-slate-900 leading-snug">
+          <h1 className="text-2xl sm:text-3xl font-black font-cairo text-slate-900 dark:text-slate-100 leading-snug tracking-tight">
             {persona.welcomeHeadline}
           </h1>
-          <p className="text-slate-600 text-sm mt-1 leading-relaxed">
+          <p className="text-slate-500 dark:text-slate-400 text-sm mt-1 leading-relaxed">
             {persona.welcomeSubline}
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 bg-warning-50 border border-amber-200 px-3.5 py-2.5 rounded-2xl shrink-0 self-start sm:self-auto">
-          <Flame className="w-5 h-5 text-warning-600 shrink-0" />
-          <div className="text-xs leading-tight">
-            {failedSections.streak || !streak ? (
-              <span className="font-bold text-amber-950">تعذّر تحميل عداد الالتزام</span>
-            ) : (
-              <>
-                <span className="font-bold text-amber-950 tabular-nums">
-                  {formatStreakDays(streak.currentStreak)}
-                </span>
-                <span className="text-amber-800 block mt-0.5">{persona.streakMotivation}</span>
-              </>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Streak Badge Pill */}
+          <div className="inline-flex items-center gap-2 bg-warning-50 dark:bg-amber-500/15 border border-amber-200/90 dark:border-amber-500/30 px-3.5 py-2 rounded-full">
+            <Flame className="w-4 h-4 text-warning-600 dark:text-amber-400 shrink-0" />
+            <span className="text-xs font-bold text-amber-950 dark:text-amber-100 tabular-nums whitespace-nowrap">
+              {failedSections.streak || !streak
+                ? t('studentDashboard.streakLoadError')
+                : formatStreakDays(streak.currentStreak)}
+            </span>
           </div>
+
+          {/* Instant AI Tutor Shortcut */}
+          <Link to="/student/ai-tutor">
+            <Button
+              size="sm"
+              className="min-h-[40px] px-4 rounded-full bg-slate-900 hover:bg-slate-800 dark:bg-primary-600 dark:hover:bg-primary-700 text-white font-bold gap-2 shadow-[0_4px_14px_-4px_rgba(15,23,42,0.35)]"
+            >
+              <Bot className="w-4 h-4" strokeWidth={2} />
+              <span>{t('aiTutor.title')}</span>
+            </Button>
+          </Link>
         </div>
-      </div>
+      </motion.header>
 
-      {/* Primary Row: Resume Last Lesson (2/3) + Student Progress Summary (1/3) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-        {/* Resume Last Lesson Hero */}
-        <Card
-          className={cn(
-            'lg:col-span-2 border-transparent bg-gradient-to-br text-white shadow-sm overflow-hidden',
-            persona.heroCardGradient
-          )}
-        >
-          <CardContent className="p-5 sm:p-7 flex flex-col justify-between h-full gap-5">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs text-white/80 font-semibold">
-                <span className="inline-flex items-center gap-1.5">
-                  <PlayCircle className="w-4 h-4" />
-                  {persona.resumePrompt}
-                </span>
-                {lastLessonChapterTitle && (
-                  <span className="truncate">{lastLessonChapterTitle}</span>
-                )}
-              </div>
+      {/* 2. Hero Bento Row (12-col grid) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+        {/* Primary Focus Card (8 cols): Resume study */}
+        <motion.div {...cardMotion(0.05)} className="lg:col-span-7 xl:col-span-8 flex">
+          <Card className="w-full relative overflow-hidden border-border-hairline bg-surface-card">
+            <div
+              aria-hidden="true"
+              className="absolute inset-y-0 start-0 w-1.5 bg-primary-600"
+            />
+            <CardContent className="p-6 sm:p-8 flex flex-col justify-between h-full gap-6">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
+                <div className="space-y-2.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-primary-700 dark:text-primary-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <PlayCircle className="w-4 h-4" strokeWidth={2} />
+                      {t('studentDashboard.resumeStudy')}
+                    </span>
+                    {lastLessonChapterTitle && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold truncate">
+                          {getLocalizedField(lastLessonChapterTitle, lastLessonChapterTitleEn, language)}
+                        </span>
+                      </>
+                    )}
+                  </div>
 
-              <h2 className="text-xl sm:text-2xl font-black font-cairo text-white leading-snug">
-                {lastLesson ? lastLesson.title : persona.resumeFallbackTitle}
-              </h2>
-              <p className="text-xs sm:text-sm text-white/80 leading-relaxed max-w-xl">
-                {lastLesson
-                  ? 'أكمل الشرح والأمثلة والبطاقات المرتبطة بهذا الدرس مباشرةً من حيث توقفت.'
-                  : persona.resumeFallbackSub}
-              </p>
-            </div>
+                  <h2 className="text-xl sm:text-2xl font-black font-cairo text-slate-900 dark:text-slate-100 leading-snug">
+                    {lastLesson
+                      ? getLocalizedField(lastLesson.title, lastLesson.titleEn, language)
+                      : persona.resumeFallbackTitle}
+                  </h2>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <Link
-                to={lastLesson ? `/student/lesson/${lastLesson.id}` : '/student/curriculum'}
-                className="w-full sm:w-auto"
-              >
-                <Button className="w-full sm:w-auto min-h-[44px] bg-white text-slate-900 hover:bg-slate-100 font-bold gap-2">
-                  <BookOpen className="w-4 h-4" />
-                  {lastLesson ? 'استكمال الدرس الآن' : 'استكشاف المنهج'}
-                </Button>
-              </Link>
-              <Link to="/student/curriculum" className="w-full sm:w-auto">
-                <Button
-                  variant="outline"
-                  className="w-full sm:w-auto min-h-[44px] bg-white/10 text-white border-white/25 hover:bg-white/20 hover:border-white/40 font-semibold gap-1.5"
-                >
-                  تصفح المنهج
-                  <ArrowLeft className="w-4 h-4" />
-                </Button>
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Student Progress Summary Card */}
-        <Card className="bg-surface-card">
-          <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-600">{persona.masteryTitle}</span>
-                <Award className="w-5 h-5 text-primary-600 shrink-0" />
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2">
-                <div className="text-3xl sm:text-4xl font-black font-cairo text-slate-900 tabular-nums">
-                  {masteryUnavailable || overallMasteryPercentage === null
-                    ? '—'
-                    : `${overallMasteryPercentage}%`}
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                    {lastLesson
+                      ? t('studentDashboard.resumeLessonDesc')
+                      : persona.resumeFallbackSub}
+                  </p>
                 </div>
-                <span className={cn('inline-flex items-center gap-1 text-xs font-bold', trendClass)}>
+
+                {/* Crisp Progress Ring */}
+                <div className="flex sm:flex-col items-center gap-3 sm:gap-1.5 shrink-0 bg-surface-subtle/70 border border-border-hairline rounded-2xl px-4 py-3">
+                  <div className="relative w-20 h-20 flex items-center justify-center">
+                    <svg className="w-20 h-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r={ringRadius}
+                        strokeWidth="6"
+                        fill="none"
+                        className="stroke-slate-200 dark:stroke-slate-700"
+                      />
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r={ringRadius}
+                        strokeWidth="6"
+                        fill="none"
+                        strokeLinecap="round"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringOffset}
+                        className="stroke-primary-600 dark:stroke-primary-400 transition-all duration-500 ease-out"
+                      />
+                    </svg>
+                    <span className="absolute text-base font-black font-cairo text-slate-900 dark:text-slate-100 tabular-nums">
+                      {masteryUnavailable && !activeTextbook ? '—' : `${heroProgressValue}%`}
+                    </span>
+                  </div>
+                  <div className="text-start sm:text-center">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      {heroProgressLabel}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 sm:hidden">
+                      {persona.streakMotivation}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Clean Progress Bar + Single High-Contrast Primary CTA */}
+              <div className="space-y-4 pt-1">
+                <div
+                  className="w-full h-2 rounded-full bg-surface-subtle overflow-hidden"
+                  role="progressbar"
+                  aria-valuenow={heroProgressValue}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={heroProgressLabel}
+                >
+                  <div
+                    className="h-full rounded-full bg-primary-600 transition-all duration-500 ease-out"
+                    style={{ width: `${heroProgressValue}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <Link
+                    to={lastLesson ? `/student/lesson/${lastLesson.id}` : '/student/curriculum'}
+                    className="w-full sm:w-auto"
+                  >
+                    <Button className="w-full sm:w-auto min-h-[44px] px-6 font-bold gap-2">
+                      <BookOpen className="w-4 h-4" />
+                      <span>
+                        {lastLesson
+                          ? t('studentDashboard.continueLesson')
+                          : t('studentDashboard.exploreCurriculum')}
+                      </span>
+                    </Button>
+                  </Link>
+
+                  <Link
+                    to="/student/curriculum"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-primary-700 dark:hover:text-primary-400 transition-colors"
+                  >
+                    <span>{t('studentDashboard.browseChapters')}</span>
+                    <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+                  </Link>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+
+        {/* Readiness / Streak & Quick Stats Card (4 cols) */}
+        <motion.div {...cardMotion(0.09)} className="lg:col-span-5 xl:col-span-4 flex">
+          <Card className="w-full bg-surface-card">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Award className="w-4 h-4 text-primary-600 dark:text-primary-400" strokeWidth={2} />
+                  <h2 className="text-sm font-bold font-cairo text-slate-900 dark:text-slate-100">
+                    {persona.masteryTitle}
+                  </h2>
+                </div>
+                <span className={cn('inline-flex items-center gap-1 text-[11px] font-bold', trendClass)}>
                   <TrendIcon className="w-3.5 h-3.5" />
                   {trendLabel}
                 </span>
               </div>
 
-              {!masteryUnavailable && overallMasteryPercentage !== null ? (
-                <div
-                  className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden"
-                  role="progressbar"
-                  aria-valuenow={Math.min(overallMasteryPercentage, 100)}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label="نسبة الإتقان العامة"
-                >
-                  <div
-                    className="bg-primary-600 h-full rounded-full transition-all duration-300"
-                    style={{ width: `${Math.min(overallMasteryPercentage, 100)}%` }}
-                  />
-                </div>
-              ) : (
-                <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden" aria-hidden="true" />
-              )}
-
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {failedSections.masteries
-                  ? 'تعذّر تحميل بيانات الإتقان حالياً. أعد المحاولة للاطلاع على نسبتك الفعلية.'
-                  : trendNote
-                  ? trendNote
-                  : masteries && masteries.length > 0 && overallMasteryPercentage !== null
-                  ? persona.masterySummary(masteries.length, overallMasteryPercentage)
-                  : persona.masteryEmptyNote}
-              </p>
-            </div>
-
-            <Link
-              to="/student/progress"
-              className="inline-flex items-center justify-between text-xs font-bold text-primary-700 hover:text-primary-800 pt-2 border-t border-slate-100 min-h-[36px]"
-            >
-              <span>تقدّمي وتحليلاتي الكاملة</span>
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Quick Access Row: Questions · Exams · AI Tutor · Curriculum */}
-      <section aria-label="الوصول السريع">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <Link
-            to="/student/questions"
-            className="min-h-[68px] p-3.5 sm:p-4 rounded-2xl border border-border-hairline bg-surface-card hover:border-primary-300 hover:bg-primary-50/30 transition-colors duration-150 flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-primary-50 text-primary-700 flex items-center justify-center shrink-0">
-              <Database className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 font-cairo truncate">
-                بنك الأسئلة
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">منهجية ووزارية</div>
-            </div>
-          </Link>
-
-          <Link
-            to="/student/exams"
-            className="min-h-[68px] p-3.5 sm:p-4 rounded-2xl border border-border-hairline bg-surface-card hover:border-primary-300 hover:bg-primary-50/30 transition-colors duration-150 flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-success-700 flex items-center justify-center shrink-0">
-              <CheckSquare className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 font-cairo truncate">
-                الامتحانات
-              </div>
-              <div className="text-[11px] text-slate-500 truncate tabular-nums">
-                {failedSections.attempts || attempts === null
-                  ? 'غير متاح حالياً'
-                  : `${attempts.length} منجز`}
-              </div>
-            </div>
-          </Link>
-
-          <Link
-            to="/student/ai-tutor"
-            className="min-h-[68px] p-3.5 sm:p-4 rounded-2xl border border-border-hairline bg-surface-card hover:border-primary-300 hover:bg-primary-50/30 transition-colors duration-150 flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <Bot className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 font-cairo truncate">
-                المعلم الذكي
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">شرح وإرشاد فوري</div>
-            </div>
-          </Link>
-
-          <Link
-            to="/student/ministerial"
-            className="min-h-[68px] p-3.5 sm:p-4 rounded-2xl border border-border-hairline bg-surface-card hover:border-amber-300 hover:bg-warning-50/40 transition-colors duration-150 flex items-center gap-3"
-          >
-            <div className="w-10 h-10 rounded-xl bg-warning-50 text-warning-700 flex items-center justify-center shrink-0">
-              <Star className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 font-cairo truncate">
-                الوزاريات
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">أسئلة السنوات السابقة</div>
-            </div>
-          </Link>
-        </div>
-      </section>
-
-      {/* Action Focus Row: Mistakes · Due Flashcards · Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
-        {/* Mistakes Needing Review */}
-        <Card>
-          <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-600">أخطاء تحتاج مراجعة</span>
-                {failedSections.mistakes || unresolvedMistakesCount === null ? (
-                  <AlertTriangle className="w-5 h-5 text-warning-600 shrink-0" />
-                ) : unresolvedMistakesCount > 0 ? (
-                  <AlertTriangle className="w-5 h-5 text-danger-600 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="w-5 h-5 text-success-600 shrink-0" />
-                )}
-              </div>
-
-              <div className="text-2xl sm:text-3xl font-black font-cairo text-slate-900 tabular-nums">
-                {failedSections.mistakes || unresolvedMistakesCount === null
-                  ? 'تعذّر التحميل'
-                  : unresolvedMistakesCount > 0
-                  ? `${unresolvedMistakesCount} أخطاء`
-                  : 'لا توجد أخطاء'}
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {failedSections.mistakes || unresolvedMistakesCount === null
-                  ? 'لم نتمكن من قراءة دفتر الأخطاء حالياً. لا يعني ذلك خلو سجلك من الأخطاء.'
-                  : unresolvedMistakesCount > 0
-                  ? persona.weaknessHasItems(unresolvedMistakesCount)
-                  : persona.weaknessEmpty}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <Link to="/student/mistakes" className="block">
-                <Button variant="outline" size="sm" className="w-full min-h-[40px] text-xs font-bold">
-                  دفتر أخطائي
-                </Button>
-              </Link>
-              <Link to="/student/adaptive-practice" className="block">
-                <Button size="sm" className="w-full min-h-[40px] text-xs font-bold">
-                  تدريب تكيفي
-                </Button>
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Due Flashcards */}
-        <Card>
-          <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-600">البطاقات المستحقة</span>
-                <Zap className="w-5 h-5 text-warning-600 shrink-0" />
-              </div>
-
-              <div className="text-2xl sm:text-3xl font-black font-cairo text-slate-900 tabular-nums">
-                {failedSections.flashcards ||
-                totalFlashcardsCount === null ||
-                dueFlashcardsCount === null
-                  ? 'تعذّر التحميل'
-                  : totalFlashcardsCount === 0
-                  ? 'لا توجد بعد'
-                  : dueFlashcardsCount > 0
-                  ? `${dueFlashcardsCount} بطاقة`
-                  : 'مُراجعة بالكامل'}
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {failedSections.flashcards ||
-                totalFlashcardsCount === null ||
-                dueFlashcardsCount === null
-                  ? 'تعذّر جلب حالة البطاقات الذكية حالياً. جرّب إعادة المحاولة لاحقاً.'
-                  : totalFlashcardsCount === 0
-                  ? 'ستظهر هنا بطاقات القوانين والمراجعة السريعة فور نشرها.'
-                  : dueFlashcardsCount > 0
-                  ? `من أصل ${totalFlashcardsCount} بطاقة منشورة للمراجعة السريعة قبل الامتحان.`
-                  : `أتممت مراجعة جميع البطاقات (${totalFlashcardsCount}) بنجاح.`}
-              </p>
-            </div>
-
-            <Link to="/student/flashcards" className="block pt-1">
-              <Button variant="outline" size="sm" className="w-full min-h-[40px] text-xs font-bold gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-warning-600" />
-                {dueFlashcardsCount !== null && dueFlashcardsCount > 0
-                  ? 'مراجعة البطاقات الآن'
-                  : 'فتح البطاقات الذكية'}
-              </Button>
-            </Link>
-          </CardContent>
-        </Card>
-
-        {/* Real Activity Snapshot */}
-        <Card>
-          <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-600">ملخص نشاطك</span>
-                <TrendingUp className="w-5 h-5 text-primary-600 shrink-0" />
-              </div>
-
-              <div className="divide-y divide-slate-100">
-                <div className="flex items-center justify-between py-2 first:pt-0">
-                  <span className="text-xs text-slate-600">الأسئلة المحلولة</span>
-                  <span className="text-base font-black text-slate-900 tabular-nums">
-                    {failedSections.stats ? '—' : stats?.questionsAnswered ?? 0}
+              {/* Minimalist 2x2 Metric Tiles */}
+              <div className="grid grid-cols-2 gap-3 flex-1">
+                <div className="rounded-xl bg-primary-50/60 dark:bg-primary-500/10 p-3.5 flex flex-col justify-between gap-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {t('studentDashboard.overallMastery')}
+                  </span>
+                  <span className="text-2xl font-black font-cairo text-primary-700 dark:text-primary-300 tabular-nums">
+                    {masteryUnavailable || overallMasteryPercentage === null
+                      ? '—'
+                      : `${overallMasteryPercentage}%`}
                   </span>
                 </div>
-                <div className="flex items-center justify-between py-2">
-                  <span className="text-xs text-slate-600">نسبة النجاح العامة</span>
-                  <span className="text-base font-black text-success-700 tabular-nums">
+
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 p-3.5 flex flex-col justify-between gap-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {t('studentDashboard.successRate')}
+                  </span>
+                  <span className="text-2xl font-black font-cairo text-emerald-700 dark:text-emerald-300 tabular-nums">
                     {failedSections.stats ? '—' : `${stats?.successRate ?? 0}%`}
                   </span>
                 </div>
-                <div className="flex items-center justify-between py-2 last:pb-0">
-                  <span className="text-xs text-slate-600">الاختبارات المنجزة</span>
-                  <span className="text-base font-black text-primary-700 tabular-nums">
+
+                <div className="rounded-xl bg-surface-subtle p-3.5 flex flex-col justify-between gap-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {t('studentDashboard.solvedQuestions')}
+                  </span>
+                  <span className="text-2xl font-black font-cairo text-slate-900 dark:text-slate-100 tabular-nums">
+                    {failedSections.stats ? '—' : stats?.questionsAnswered ?? 0}
+                  </span>
+                </div>
+
+                <div className="rounded-xl bg-surface-subtle p-3.5 flex flex-col justify-between gap-1">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {t('studentDashboard.completedExams')}
+                  </span>
+                  <span className="text-2xl font-black font-cairo text-slate-900 dark:text-slate-100 tabular-nums">
                     {failedSections.attempts || attempts === null ? '—' : attempts.length}
                   </span>
                 </div>
               </div>
-            </div>
 
-            <Link
-              to="/student/achievements"
-              className="inline-flex items-center justify-between text-xs font-bold text-slate-700 hover:text-primary-700 pt-2 border-t border-slate-100 min-h-[36px]"
-            >
-              <span>الإنجازات والنقاط</span>
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Today's Plan + Ministerial Question of the Day */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-        {/* Today's Plan */}
-        <Card className="overflow-hidden">
-          <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-5">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2 text-sm font-bold font-cairo text-slate-900">
-                  <Compass className="w-4 h-4 text-primary-600 shrink-0" />
-                  <span>خطة اليوم</span>
-                </div>
+              <div className="flex items-center justify-between pt-2 border-t border-border-hairline/80 text-xs">
                 <Link
-                  to="/student/study-plan"
-                  className="text-xs font-bold text-primary-700 hover:text-primary-800 inline-flex items-center gap-1"
+                  to="/student/progress"
+                  className="font-bold text-primary-700 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
                 >
-                  الخطة الكاملة
-                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{t('studentDashboard.fullAnalytics')}</span>
+                  <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+                </Link>
+                <Link
+                  to="/student/achievements"
+                  className="font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  {t('nav.achievements')}
                 </Link>
               </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+      </div>
 
-              {failedSections.dailyPlan ? (
-                <div className="rounded-xl border border-amber-200 bg-warning-50/70 p-4 text-xs text-amber-950 space-y-2">
-                  <p className="font-bold">تعذّر تحميل خطة اليوم حالياً.</p>
-                  <p className="leading-relaxed">
-                    لم نتمكن من جلب توصيتك المخصصة؛ يمكنك إعادة المحاولة أو فتح صفحة الخطة الدراسية مباشرة.
-                  </p>
+      {/* 3. Middle Bento Row: Chapter Mastery + Today's Study Plan */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+        {/* Chapter / Topic Mastery Card */}
+        <motion.div {...cardMotion(0.13)} className="lg:col-span-6 flex">
+          <Card className="w-full">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-border-hairline/80">
+                  <div className="flex items-center gap-2 text-sm font-bold font-cairo text-slate-900 dark:text-slate-100">
+                    <TrendingUp className="w-4 h-4 text-primary-600 dark:text-primary-400 shrink-0" />
+                    <span>{t('studentDashboard.chapterMastery')}</span>
+                  </div>
+                  <Link
+                    to="/student/progress"
+                    className="text-xs font-bold text-primary-700 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    {t('common.details')}
+                    <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+                  </Link>
                 </div>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-primary-700">
+
+                {failedSections.masteries ? (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-warning-50/70 dark:bg-amber-500/10 p-4 text-xs text-amber-950 dark:text-amber-100">
+                    {t('studentDashboard.partialErrorNote')}
+                  </div>
+                ) : visibleMasteries.length === 0 ? (
+                  <div className="rounded-xl bg-surface-subtle/80 p-5 text-center space-y-2">
+                    <p className="text-sm font-bold font-cairo text-slate-800 dark:text-slate-200">
+                      {t('studentDashboard.noMasteryYet')}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-sm mx-auto">
+                      {trendNote || persona.masteryEmptyNote}
+                    </p>
+                    <Link to="/student/questions" className="inline-block pt-1">
+                      <Button variant="outline" size="sm" className="text-xs font-bold">
+                        {t('studentDashboard.startFirstQuestion')}
+                      </Button>
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {visibleMasteries.map((m) => {
+                      const pct = Math.min(Math.max(Math.round(m.accuracy), 0), 100);
+                      const tone = getMasteryTone(pct);
+                      return (
+                        <div key={m.topic} className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                              {m.topic}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold', tone.bg, tone.text)}>
+                                {tone.label}
+                              </span>
+                              <span className="font-black text-slate-900 dark:text-slate-100 tabular-nums w-9 text-end">
+                                {pct}%
+                              </span>
+                            </div>
+                          </div>
+                          <div
+                            className="w-full h-2 rounded-full bg-surface-subtle overflow-hidden"
+                            role="progressbar"
+                            aria-valuenow={pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={m.topic}
+                          >
+                            <div
+                              className={cn('h-full rounded-full transition-all duration-500', tone.bar)}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-border-hairline/70">
+                {!failedSections.masteries && masteries && masteries.length > 0 && overallMasteryPercentage !== null
+                  ? persona.masterySummary(masteries.length, overallMasteryPercentage)
+                  : trendNote || persona.masteryEmptyNote}
+              </p>
+            </CardContent>
+          </Card>
+        </motion.div>
+
+        {/* Today's Study Plan & Action Checklist Card */}
+        <motion.div {...cardMotion(0.16)} className="lg:col-span-6 flex">
+          <Card className="w-full">
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-border-hairline/80">
+                  <div className="flex items-center gap-2 text-sm font-bold font-cairo text-slate-900 dark:text-slate-100">
+                    <Compass className="w-4 h-4 text-primary-600 dark:text-primary-400 shrink-0" />
+                    <span>{t('studentDashboard.todayPlan')}</span>
+                  </div>
+                  <Link
+                    to="/student/study-plan"
+                    className="text-xs font-bold text-primary-700 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    {t('studentDashboard.fullPlan')}
+                    <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+                  </Link>
+                </div>
+
+                {failedSections.dailyPlan ? (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-warning-50/70 dark:bg-amber-500/10 p-4 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
+                    <p className="font-bold">{t('studentDashboard.planLoadError')}</p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold text-primary-700 dark:text-primary-400">
                       {persona.aiCoachQuestion}
                     </p>
-                    <h3 className="text-base font-bold font-cairo text-slate-900 leading-snug">
+                    <h3 className="text-sm sm:text-base font-bold font-cairo text-slate-900 dark:text-slate-100 leading-snug">
                       {dailyPlan?.message || persona.aiCoachFallback}
                     </h3>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {persona.aiCoachDesc}
-                    </p>
                   </div>
+                )}
 
-                  {(dailyPlan?.lesson || dailyPlan?.questionCount) && (
-                    <div className="rounded-xl bg-slate-50 border border-slate-200/80 divide-y divide-slate-200/70 text-xs">
-                      {dailyPlan?.lesson && (
-                        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                          <span className="text-slate-600 truncate">
-                            مراجعة درس:{' '}
-                            <strong className="text-slate-900">{dailyPlan.lesson.title}</strong>
-                          </span>
-                          <Link
-                            to={`/student/lesson/${dailyPlan.lesson.id}`}
-                            className="font-bold text-primary-700 shrink-0 hover:underline"
-                          >
-                            فتح
-                          </Link>
-                        </div>
-                      )}
-                      {dailyPlan?.questionCount && (
-                        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                          <span className="text-slate-600">
-                            هدف التدريب:{' '}
-                            <strong className="text-slate-900 tabular-nums">
-                              {dailyPlan.questionCount} أسئلة
-                            </strong>
-                          </span>
-                          <Link
-                            to="/student/adaptive-practice"
-                            className="font-bold text-primary-700 shrink-0 hover:underline"
-                          >
-                            بدء
-                          </Link>
-                        </div>
-                      )}
-                    </div>
+                {/* Compact Actionable Checklist Cards */}
+                <div className="space-y-2">
+                  {dailyPlan?.lesson && (
+                    <Link
+                      to={`/student/lesson/${dailyPlan.lesson.id}`}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border-hairline bg-surface-subtle/50 hover:bg-surface-card hover:shadow-sm transition-all duration-150"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <BookOpen className="w-4 h-4 text-primary-600 dark:text-primary-400 shrink-0" />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                          {t('studentDashboard.reviewLesson', {
+                            title: getLocalizedField(
+                              dailyPlan.lesson.title,
+                              dailyPlan.lesson.titleEn,
+                              language
+                            ),
+                          })}
+                        </span>
+                      </div>
+                      <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0 ltr:rotate-180" />
+                    </Link>
                   )}
-                </>
+
+                  {dailyPlan?.questionCount && (
+                    <Link
+                      to="/student/adaptive-practice"
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border-hairline bg-surface-subtle/50 hover:bg-surface-card hover:shadow-sm transition-all duration-150"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                          {t('studentDashboard.practiceGoal', { count: dailyPlan.questionCount })}
+                        </span>
+                      </div>
+                      <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0 ltr:rotate-180" />
+                    </Link>
+                  )}
+
+                  <Link
+                    to="/student/mistakes"
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border-hairline bg-surface-subtle/50 hover:bg-surface-card hover:shadow-sm transition-all duration-150"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {failedSections.mistakes || unresolvedMistakesCount === null ? (
+                        <AlertTriangle className="w-4 h-4 text-warning-600 shrink-0" />
+                      ) : unresolvedMistakesCount > 0 ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      )}
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate tabular-nums">
+                        {failedSections.mistakes || unresolvedMistakesCount === null
+                          ? t('studentDashboard.mistakesLoadError')
+                          : unresolvedMistakesCount > 0
+                          ? t('studentDashboard.mistakesPending', { count: unresolvedMistakesCount })
+                          : t('studentDashboard.mistakesClean')}
+                      </span>
+                    </div>
+                    <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0 ltr:rotate-180" />
+                  </Link>
+
+                  <Link
+                    to="/student/flashcards"
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border-hairline bg-surface-subtle/50 hover:bg-surface-card hover:shadow-sm transition-all duration-150"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Zap className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate tabular-nums">
+                        {failedSections.flashcards ||
+                        totalFlashcardsCount === null ||
+                        dueFlashcardsCount === null
+                          ? t('studentDashboard.flashcardsLoadError')
+                          : totalFlashcardsCount === 0
+                          ? t('studentDashboard.flashcardsEmpty')
+                          : dueFlashcardsCount > 0
+                          ? t('studentDashboard.flashcardsPending', {
+                              due: dueFlashcardsCount,
+                              total: totalFlashcardsCount,
+                            })
+                          : t('studentDashboard.flashcardsDone', { total: totalFlashcardsCount })}
+                      </span>
+                    </div>
+                    <ArrowLeft className="w-3.5 h-3.5 text-slate-400 shrink-0 ltr:rotate-180" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <Link to="/student/adaptive-practice" className="block">
+                  <Button className="w-full min-h-[42px] text-xs font-bold gap-1.5">
+                    <Sparkles className="w-4 h-4" />
+                    {persona.isFemale
+                      ? t('studentDashboard.startAdaptiveFemale')
+                      : t('studentDashboard.startAdaptiveMale')}
+                  </Button>
+                </Link>
+                <Link to="/student/ai-tutor" className="block">
+                  <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold gap-1.5">
+                    <Bot className="w-4 h-4" />
+                    {t('studentDashboard.askAiTutor')}
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+      </div>
+
+      {/* 4. Quick Access Grid */}
+      <motion.section {...cardMotion(0.19)} aria-label={t('studentDashboard.quickAccessLabel')}>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          {quickAccessItems.map((item) => (
+            <Link
+              key={item.to + item.label}
+              to={item.to}
+              className={cn(
+                'group rounded-2xl border border-border-hairline bg-surface-card p-4 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-8px_rgba(15,23,42,0.08)] dark:hover:shadow-[0_10px_24px_-8px_rgba(0,0,0,0.45)] flex flex-col gap-3',
+                item.hoverBorder
               )}
-            </div>
+            >
+              <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105', item.iconClass)}>
+                <item.icon className="w-5 h-5" strokeWidth={1.85} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold font-cairo text-slate-900 dark:text-slate-100 truncate">
+                  {item.label}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                  {item.subtitle}
+                </div>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </motion.section>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-              <Link to="/student/adaptive-practice" className="block">
-                <Button className="w-full min-h-[42px] text-xs font-bold gap-1.5">
-                  <Sparkles className="w-4 h-4" />
-                  {persona.isFemale ? 'ابدئي التدريب التكيفي' : 'ابدأ التدريب التكيفي'}
-                </Button>
-              </Link>
-              <Link to="/student/ai-tutor" className="block">
-                <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold gap-1.5">
-                  <Bot className="w-4 h-4" />
-                  استشارة المعلم الذكي
-                </Button>
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
-
+      {/* 5. Daily Ministerial Question + Official Textbook Highlight */}
+      <motion.div
+        {...cardMotion(0.22)}
+        className={cn(
+          'grid grid-cols-1 gap-4 sm:gap-6',
+          activeTextbook ? 'lg:grid-cols-2' : ''
+        )}
+      >
         {/* Daily Ministerial Question */}
         {failedSections.ministerial ? (
-          <Card className="border-amber-200 bg-warning-50/40">
+          <Card className="border-amber-200 dark:border-amber-500/30 bg-warning-50/40 dark:bg-amber-500/10">
             <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm font-bold font-cairo text-amber-950">
-                  <AlertTriangle className="w-4 h-4 text-warning-700 shrink-0" />
-                  <span>سؤال اليوم الوزاري</span>
+                <div className="flex items-center gap-2 text-sm font-bold font-cairo text-amber-950 dark:text-amber-100">
+                  <AlertTriangle className="w-4 h-4 text-warning-700 dark:text-amber-400 shrink-0" />
+                  <span>{t('studentDashboard.dailyMinisterial')}</span>
                 </div>
-                <p className="text-sm text-amber-900 leading-relaxed">
-                  تعذّر تحميل سؤال اليوم الوزاري حالياً. يمكنك إعادة المحاولة أو تصفح الأسئلة الوزارية مباشرة.
+                <p className="text-sm text-amber-900 dark:text-amber-200/90 leading-relaxed">
+                  {t('studentDashboard.partialErrorNote')}
                 </p>
               </div>
               <Link to="/student/ministerial">
                 <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold gap-1.5">
-                  فتح الأسئلة الوزارية
-                  <ArrowLeft className="w-4 h-4" />
+                  {t('studentDashboard.allMinisterial')}
+                  <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                 </Button>
               </Link>
             </CardContent>
           </Card>
         ) : dailyMinisterialQ ? (
-          <Card className="bg-warning-50/40 border-amber-200/90">
+          <Card className="bg-warning-50/40 dark:bg-amber-500/10 border-amber-200/90 dark:border-amber-500/30">
             <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 pb-3">
-                  <div className="flex items-center gap-2 text-sm font-bold font-cairo text-amber-950">
-                    <Star className="w-4 h-4 text-warning-600 shrink-0" />
-                    <span>سؤال اليوم الوزاري</span>
+                <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 dark:border-amber-500/20 pb-3">
+                  <div className="flex items-center gap-2 text-sm font-bold font-cairo text-amber-950 dark:text-amber-100">
+                    <Star className="w-4 h-4 text-warning-600 dark:text-amber-400 shrink-0" />
+                    <span>{t('studentDashboard.dailyMinisterial')}</span>
                   </div>
-                  <span className="text-xs font-medium text-amber-900 truncate tabular-nums">
+                  <span className="text-xs font-medium text-amber-900 dark:text-amber-200 truncate tabular-nums">
                     {[
-                      dailyMinisterialQ.sourceYear ? `وزاري ${dailyMinisterialQ.sourceYear}` : '',
-                      dailyMinisterialQ.topic || '',
+                      dailyMinisterialQ.sourceYear
+                        ? t('mathUi.ministerialYear', { year: dailyMinisterialQ.sourceYear })
+                        : '',
+                      getLocalizedField(dailyMinisterialQ.topic, dailyMinisterialQ.topicEn, language),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
                   </span>
                 </div>
 
-                <div className="text-slate-900 text-sm sm:text-base leading-relaxed line-clamp-4">
-                  <MathMarkdown content={dailyMinisterialQ.questionText} className="prose-sm" />
+                <div className="text-slate-900 dark:text-slate-100 text-sm sm:text-base leading-relaxed line-clamp-4">
+                  <MathMarkdown
+                    content={getLocalizedField(
+                      dailyMinisterialQ.questionText,
+                      dailyMinisterialQ.questionTextEn,
+                      language
+                    )}
+                    className="prose-sm"
+                  />
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-amber-200/60">
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-amber-200/60 dark:border-amber-500/20">
                 <Link
                   to="/student/ministerial"
-                  className="text-xs font-semibold text-amber-900 hover:underline"
+                  className="text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline"
                 >
-                  جميع الوزاريات
+                  {t('studentDashboard.allMinisterial')}
                 </Link>
                 <Link to={`/student/question/${dailyMinisterialQ.id}`}>
                   <Button
                     size="sm"
                     className="min-h-[40px] bg-warning-600 hover:bg-warning-700 text-white text-xs font-bold gap-1.5"
                   >
-                    حل السؤال الآن
-                    <ArrowLeft className="w-3.5 h-3.5" />
+                    {t('studentDashboard.solveNow')}
+                    <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
                   </Button>
                 </Link>
               </div>
@@ -953,83 +1142,91 @@ export function StudentDashboard() {
           <Card>
             <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-4">
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-sm font-bold font-cairo text-slate-900">
+                <div className="flex items-center gap-2 text-sm font-bold font-cairo text-slate-900 dark:text-slate-100">
                   <Star className="w-4 h-4 text-warning-600 shrink-0" />
-                  <span>الأسئلة الوزارية</span>
+                  <span>{t('studentDashboard.dailyMinisterial')}</span>
                 </div>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  تصفح الأسئلة الوزارية المصنّفة حسب الفصول والسنوات للتدريب على نمط الامتحان الرسمي.
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {t('ministerial.subtitle')}
                 </p>
               </div>
               <Link to="/student/ministerial">
                 <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold gap-1.5">
-                  فتح الأسئلة الوزارية
-                  <ArrowLeft className="w-4 h-4" />
+                  {t('studentDashboard.allMinisterial')}
+                  <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                 </Button>
               </Link>
             </CardContent>
           </Card>
         )}
-      </div>
 
-      {/* Official Textbook & Reading Progress */}
-      {activeTextbook && (
-        <Card>
-          <CardContent className="p-5 sm:p-6 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-5">
-            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-2xl bg-primary-50 text-primary-700 flex items-center justify-center shrink-0">
-                <BookOpen className="w-6 h-6" />
-              </div>
-              <div className="space-y-1 min-w-0">
-                <div className="text-xs font-medium text-slate-500">
-                  الكتاب المنهجي الرسمي · {activeTextbook.edition || 'طبعة معتمدة'}
+        {/* Official Textbook & Reading Progress */}
+        {activeTextbook && (
+          <Card>
+            <CardContent className="p-5 sm:p-6 flex flex-col justify-between h-full gap-5">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 flex items-center justify-center shrink-0">
+                  <BookOpen className="w-6 h-6" strokeWidth={1.85} />
                 </div>
-                <h3 className="text-base sm:text-lg font-bold text-slate-900 font-cairo truncate">
-                  {activeTextbook.title}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {textbookProgress && textbookProgress.lastReadPage > 0
-                    ? persona.textbookPageStatus(
-                        textbookProgress.lastReadPage,
-                        activeTextbook.totalPages
-                      )
-                    : persona.textbookIntro}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
-              <div className="hidden sm:block text-left pl-2 min-w-[96px]">
-                <div className="text-[11px] font-medium text-slate-500">نسبة القراءة</div>
-                <div className="text-lg font-black text-primary-700 tabular-nums">
-                  {textbookProgress?.progressPercent || 0}%
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {t('studentDashboard.officialTextbook')} ·{' '}
+                    {activeTextbook.edition || t('studentDashboard.certifiedEdition')}
+                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 font-cairo truncate">
+                    {getLocalizedField(activeTextbook.title, activeTextbook.titleEn, language)}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {textbookProgress && textbookProgress.lastReadPage > 0
+                      ? persona.textbookPageStatus(
+                          textbookProgress.lastReadPage,
+                          activeTextbook.totalPages
+                        )
+                      : persona.textbookIntro}
+                  </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
-                <Link
-                  to={`/student/textbooks/${activeTextbook.id}?page=${textbookProgress?.lastReadPage || 1}`}
-                  className="block"
-                >
-                  <Button className="w-full min-h-[42px] text-xs font-bold px-4 gap-1.5">
-                    <BookOpen className="w-4 h-4" />
-                    <span>
-                      {textbookProgress && textbookProgress.lastReadPage > 1
-                        ? 'متابعة القراءة'
-                        : 'فتح الكتاب'}
-                    </span>
-                  </Button>
-                </Link>
-                <Link to="/student/textbooks" className="block">
-                  <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold">
-                    المكتبة
-                  </Button>
-                </Link>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">
+                    {t('studentDashboard.readingProgress')}
+                  </span>
+                  <span className="font-black text-primary-700 dark:text-primary-300 tabular-nums">
+                    {textbookReadPercent}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-surface-subtle overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-primary-600 transition-all duration-500"
+                    style={{ width: `${textbookReadPercent}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <Link
+                    to={`/student/textbooks/${activeTextbook.id}?page=${textbookProgress?.lastReadPage || 1}`}
+                    className="block"
+                  >
+                    <Button className="w-full min-h-[42px] text-xs font-bold gap-1.5">
+                      <BookOpen className="w-4 h-4" />
+                      <span>
+                        {textbookProgress && textbookProgress.lastReadPage > 1
+                          ? t('studentDashboard.continueReading')
+                          : t('studentDashboard.openBook')}
+                      </span>
+                    </Button>
+                  </Link>
+                  <Link to="/student/textbooks" className="block">
+                    <Button variant="outline" className="w-full min-h-[42px] text-xs font-bold">
+                      {t('studentDashboard.library')}
+                    </Button>
+                  </Link>
+                </div>
               </div>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+            </CardContent>
+          </Card>
+        )}
+      </motion.div>
     </div>
   );
 }

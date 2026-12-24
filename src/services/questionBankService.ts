@@ -1,7 +1,7 @@
 import { collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc, query, where, QueryConstraint, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getAuthHeaders, parseJsonResponse } from '../lib/api';
-import { Question, MinisterialQuestion, StudentQuestionAttempt, StudentStats, CommonMistakeGuidanceItem } from '../types';
+import { Question, MinisterialQuestion, StudentQuestionAttempt, StudentStats, CommonMistakeGuidanceItem, StructuredMathSolution, QuestionRubricStep } from '../types';
 
 export interface CheckAnswerResult {
   id: string;
@@ -9,8 +9,10 @@ export interface CheckAnswerResult {
   correctAnswer: string | string[];
   acceptedAnswers?: string[];
   solution?: string;
+  structuredSolution?: StructuredMathSolution;
   explanation?: string;
   commonMistakeGuidance?: CommonMistakeGuidanceItem[];
+  rubricSteps?: QuestionRubricStep[];
 }
 
 export interface RevealSolutionResult {
@@ -18,8 +20,10 @@ export interface RevealSolutionResult {
   correctAnswer: string | string[];
   acceptedAnswers?: string[];
   solution?: string;
+  structuredSolution?: StructuredMathSolution;
   explanation?: string;
   commonMistakeGuidance?: CommonMistakeGuidanceItem[];
+  rubricSteps?: QuestionRubricStep[];
 }
 
 export const questionBankService = {

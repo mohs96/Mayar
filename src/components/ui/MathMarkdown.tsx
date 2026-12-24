@@ -4,6 +4,7 @@ import remarkMath from 'remark-math';
 import remarkGfm from 'remark-gfm';
 import rehypeKatex from 'rehype-katex';
 import { ensureLatexDelimited, normalizeMathMarkdown } from '../../lib/mathFormatting';
+import { useLanguageStore } from '../../store/languageStore';
 
 interface MathMarkdownProps {
   content: string;
@@ -47,6 +48,29 @@ const SAFE_MARKDOWN_COMPONENTS = {
       </a>
     );
   },
+  table: ({ children, ...props }: any) => (
+    <div className="my-4 w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+      <table className="w-full text-start text-sm border-collapse" {...props}>
+        {children}
+      </table>
+    </div>
+  ),
+  th: ({ children, ...props }: any) => (
+    <th
+      className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap"
+      {...props}
+    >
+      {children}
+    </th>
+  ),
+  td: ({ children, ...props }: any) => (
+    <td
+      className="border-b border-slate-100 dark:border-slate-800 px-3 py-2 text-slate-700 dark:text-slate-200 align-top"
+      {...props}
+    >
+      {children}
+    </td>
+  ),
 };
 
 export function MathMarkdown({
@@ -55,13 +79,17 @@ export function MathMarkdown({
   inline = false,
   mathOnlyDisplay = false,
 }: MathMarkdownProps) {
+  const dir = useLanguageStore((s) => s.dir);
   const prepared = mathOnlyDisplay
     ? ensureLatexDelimited(content, true)
     : normalizeMathMarkdown(content);
 
   if (inline) {
     return (
-      <span className={`rtl inline [&_p]:inline [&_p]:m-0 ${className}`}>
+      <span
+        dir={dir}
+        className={`${dir} inline miyar-math-inline [&_p]:inline [&_p]:m-0 ${className}`}
+      >
         <ReactMarkdown
           remarkPlugins={[remarkMath, remarkGfm]}
           rehypePlugins={[rehypeKatex]}
@@ -75,7 +103,10 @@ export function MathMarkdown({
   }
 
   return (
-    <div className={`prose prose-slate max-w-none rtl prose-headings:font-cairo ${className}`}>
+    <div
+      dir={dir}
+      className={`prose prose-slate dark:prose-invert max-w-none ${dir} prose-headings:font-cairo prose-p:leading-relaxed miyar-math-prose ${className}`}
+    >
       <ReactMarkdown
         remarkPlugins={[remarkMath, remarkGfm]}
         rehypePlugins={[rehypeKatex]}

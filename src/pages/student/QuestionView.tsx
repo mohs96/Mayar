@@ -29,7 +29,10 @@ import { Button, cn } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Card, CardContent } from '../../components/ui/Card';
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
+import { MinisterialBadgeBar } from '../../components/math/MinisterialBadgeBar';
+import { StructuredSolutionView } from '../../components/math/StructuredSolutionView';
 import { normalizeMathMarkdown } from '../../lib/mathFormatting';
+import { useTranslation, getLocalizedField } from '../../i18n';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -39,6 +42,7 @@ export function QuestionView() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { t, language } = useTranslation();
   
   const [question, setQuestion] = useState<Question | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -103,7 +107,7 @@ export function QuestionView() {
     if (solutionPages.length === 0) {
       setPaperFeedback({
         type: 'error',
-        text: 'يرجى رفع صورة واحدة على الأقل لخطوات حل السؤال قبل الإرسال.',
+        text: t('questions.paperMinOnePage'),
       });
       return;
     }
@@ -112,7 +116,7 @@ export function QuestionView() {
     try {
       const sub = await submissionService.submitSolution({
         studentId: uid,
-        studentName: (user as any)?.displayName || (user as any)?.name || 'طالب مِعيار',
+        studentName: (user as any)?.displayName || (user as any)?.name || t('questions.studentFallbackName'),
         questionId: id,
         pages: solutionPages,
         maxGrade: 20,
@@ -123,13 +127,13 @@ export function QuestionView() {
       setSubmission(sub);
       setPaperFeedback({
         type: 'success',
-        text: 'تم إرسال ورقة الحل بنجاح إلى مركز تصحيح الأستاذ.',
+        text: t('questions.paperSubmitSuccess'),
       });
     } catch (err) {
       console.error('Failed to submit paper solution:', err);
       setPaperFeedback({
         type: 'error',
-        text: 'حدث خطأ أثناء إرسال ورقة الحل. يرجى المحاولة مرة أخرى.',
+        text: t('questions.paperSubmitError'),
       });
     } finally {
       setIsSubmittingPaper(false);
@@ -142,7 +146,11 @@ export function QuestionView() {
       setShowSolution(false);
       return;
     }
-    if (question.solution === undefined && question.correctAnswer === undefined) {
+    if (
+      question.solution === undefined &&
+      question.structuredSolution === undefined &&
+      question.correctAnswer === undefined
+    ) {
       try {
         const revealed = await questionBankService.revealSolution(id);
         setQuestion((prev) =>
@@ -152,7 +160,11 @@ export function QuestionView() {
                 correctAnswer: revealed.correctAnswer,
                 acceptedAnswers: revealed.acceptedAnswers,
                 solution: revealed.solution,
+                structuredSolution: revealed.structuredSolution ?? prev.structuredSolution,
                 explanation: revealed.explanation,
+                commonMistakeGuidance:
+                  revealed.commonMistakeGuidance ?? prev.commonMistakeGuidance,
+                rubricSteps: revealed.rubricSteps ?? prev.rubricSteps,
               }
             : prev
         );
@@ -179,7 +191,11 @@ export function QuestionView() {
         correctAnswer: checkRes.correctAnswer,
         acceptedAnswers: checkRes.acceptedAnswers,
         solution: checkRes.solution,
+        structuredSolution: checkRes.structuredSolution ?? question.structuredSolution,
         explanation: checkRes.explanation,
+        commonMistakeGuidance:
+          checkRes.commonMistakeGuidance ?? question.commonMistakeGuidance,
+        rubricSteps: checkRes.rubricSteps ?? question.rubricSteps,
       };
       setQuestion(updatedQuestion);
       setIsCorrect(checkRes.isCorrect);
@@ -236,11 +252,14 @@ export function QuestionView() {
           isSocratic: true
         });
         setSocraticMessages([
-          { role: 'ai', text: `مرحباً بك! أنا هنا لأرشدك لحل هذا السؤال خطوة بخطوة دون أن أعطيك الحل مباشرة.\n\n**سؤالي لك لتفكر فيه أولاً:** ${res.exploratoryQuestion}` }
+          {
+            role: 'ai',
+            text: t('questions.socraticWelcome', { question: res.exploratoryQuestion }),
+          },
         ]);
       } catch (e) {
         setSocraticMessages([
-          { role: 'ai', text: 'مرحباً! دعنا نبدأ خطوة بخطوة: ما هي المعطيات الواضحة في السؤال؟' }
+          { role: 'ai', text: t('questions.socraticFallbackStart') },
         ]);
       } finally {
         setIsSocraticLoading(false);
@@ -268,12 +287,18 @@ export function QuestionView() {
       });
       setSocraticMessages([
         ...updatedMessages,
-        { role: 'ai', text: `${res.hintText}\n\n**والآن:** ${res.exploratoryQuestion}` }
+        {
+          role: 'ai',
+          text: t('questions.socraticNextTurn', {
+            hint: res.hintText,
+            question: res.exploratoryQuestion,
+          }),
+        },
       ]);
     } catch (err) {
       setSocraticMessages([
         ...updatedMessages,
-        { role: 'ai', text: 'أحسنت في هذه المحاولة، تذكر أن تركز على تطبيق القانون الأساسي. ما هي الخطوة الرياضية التالية؟' }
+        { role: 'ai', text: t('questions.socraticFallbackReply') },
       ]);
     } finally {
       setIsSocraticLoading(false);
@@ -291,66 +316,81 @@ export function QuestionView() {
     }
   };
 
-  const getCategoryArabicName = (cat?: string) => {
+  const getCategoryLabel = (cat?: string) => {
     switch (cat) {
-      case 'Sign': return 'خطأ إشارة سالب/موجب';
-      case 'Formula': return 'خطأ في صيغة القانون';
-      case 'Calculation': return 'خطأ حسابي';
-      case 'Algebra': return 'خطأ في التحليل الجبري';
-      case 'Method selection': return 'اختيار طريقة غير مناسبة';
-      case 'Misreading': return 'قراءة غير دقيقة للسؤال';
-      default: return 'خطأ مفاهيمي';
+      case 'Sign': return t('questions.catSign');
+      case 'Formula': return t('questions.catFormula');
+      case 'Calculation': return t('questions.catCalculation');
+      case 'Algebra': return t('questions.catAlgebra');
+      case 'Method selection': return t('questions.catMethodSelection');
+      case 'Misreading': return t('questions.catMisreading');
+      default: return t('questions.catConceptual');
     }
   };
 
   if (isLoading) return <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-primary-600" /></div>;
-  if (!question) return <div className="text-center py-20">السؤال غير موجود</div>;
+  if (!question) return <div className="text-center py-20">{t('questions.questionNotFound')}</div>;
+
+  const localizedTopic = getLocalizedField(question.topic, question.topicEn, language);
+  const localizedQuestionText = getLocalizedField(question.questionText, question.questionTextEn, language);
+  const hasLocalizedOptions =
+    language === 'en' &&
+    Array.isArray(question.optionsEn) &&
+    Array.isArray(question.options) &&
+    question.optionsEn.length === question.options.length;
+  const formatCorrectAnswer = (val: unknown): string => {
+    const str = String(val ?? '');
+    if (hasLocalizedOptions && question.options && question.optionsEn) {
+      const idx = question.options.indexOf(str);
+      if (idx >= 0) return question.optionsEn[idx];
+    }
+    return str;
+  };
 
   return (
-    <div className="space-y-6 sm:space-y-8 max-w-4xl mx-auto pb-20 min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button onClick={() => navigate(-1)} className="min-h-[40px] inline-flex items-center gap-2 text-sm text-slate-500 hover:text-primary-600 transition-colors">
-          <ArrowRight className="w-4 h-4" />
-          العودة
+    <div className="space-y-6 sm:space-y-7 max-w-4xl mx-auto pb-20 min-w-0 overflow-x-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          onClick={() => navigate(-1)}
+          className="min-h-[40px] inline-flex items-center gap-2 text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors cursor-pointer"
+        >
+          <ArrowRight className="w-4 h-4 shrink-0 ltr:rotate-180" />
+          {t('common.back')}
         </button>
         <div className="flex items-center gap-2">
-          <Button 
-            variant={isSocraticActive ? "primary" : "outline"} 
+          <Button
+            variant={isSocraticActive ? "primary" : "outline"}
             size="sm"
             onClick={() => isSocraticActive ? setIsSocraticActive(false) : handleStartSocratic()}
-            className="min-h-[40px] gap-2 text-xs"
+            className="min-h-[40px] gap-2 text-xs font-bold"
           >
             <Bot className="w-4 h-4 shrink-0" />
-            {isSocraticActive ? 'إغلاق النمط السقراطي' : 'علمني بدون أن تعطيني الحل (سقراطي)'}
+            <span>{isSocraticActive ? t('questions.socraticClose') : t('questions.socraticOpen')}</span>
           </Button>
         </div>
       </div>
 
-      <Card className="border-slate-200">
-        <CardContent className="p-4 sm:p-6 md:p-8">
-          <div className="flex items-center gap-3 mb-6 flex-wrap">
-             {question.isMinisterial && (
-                <span className="text-xs font-bold px-3 py-1 rounded-full bg-warning-100 text-warning-700">
-                  وزاري {question.sourceYear} {question.sourceRound ? `(${question.sourceRound})` : ''}
-                </span>
-             )}
-             <span className="text-xs font-medium px-3 py-1 rounded-full bg-slate-100 text-slate-600">
-               {question.topic || 'عام'}
-             </span>
-             {question.difficulty && (
-               <span className={cn(
-                 "text-xs font-medium px-3 py-1 rounded-full",
-                 question.difficulty === 'easy' ? 'bg-green-100 text-green-700' :
-                 question.difficulty === 'hard' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
-               )}>
-                 {question.difficulty === 'easy' ? 'مستوى سهل' : question.difficulty === 'hard' ? 'مستوى متقدم' : 'مستوى متوسط'}
-               </span>
-             )}
+      <Card className="relative overflow-hidden border-border-hairline">
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1 bg-primary-600/90"
+        />
+        <CardContent className="p-5 sm:p-7 md:p-8 min-w-0">
+          <div className="pb-5 mb-6 border-b border-border-hairline/80">
+            <MinisterialBadgeBar
+              isMinisterial={question.isMinisterial}
+              sourceYear={question.sourceYear}
+              sourceRound={question.sourceRound}
+              topic={localizedTopic}
+              tags={question.tags}
+              defaultMarks={question.defaultMarks}
+              difficulty={question.difficulty}
+            />
           </div>
 
-          <div className="prose prose-slate prose-lg max-w-none rtl prose-headings:font-cairo">
+          <div className="prose prose-slate dark:prose-invert prose-lg max-w-none prose-headings:font-cairo text-slate-900 dark:text-slate-100 leading-relaxed min-w-0 overflow-x-auto">
             <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
-              {normalizeMathMarkdown(question.questionText)}
+              {normalizeMathMarkdown(localizedQuestionText)}
             </ReactMarkdown>
           </div>
 
@@ -358,6 +398,7 @@ export function QuestionView() {
           {question.questionType === 'multiple_choice' && question.options && (
             <div className="mt-8 space-y-3">
               {question.options.map((opt, idx) => {
+                const displayOpt = hasLocalizedOptions ? question.optionsEn![idx] : opt;
                 const isSelected = selectedAnswer === opt;
                 let optionClass = "border-slate-200 hover:border-primary-300 hover:bg-slate-50";
                 
@@ -389,8 +430,8 @@ export function QuestionView() {
                       {isSubmitted && isSelected && opt !== question.correctAnswer && <XCircle className="w-4 h-4" />}
                       {!isSubmitted && isSelected && <div className="w-2.5 h-2.5 bg-primary-500 rounded-full" />}
                     </div>
-                    <div className="prose prose-sm max-w-none rtl">
-                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMathMarkdown(opt)}</ReactMarkdown>
+                    <div className="prose prose-sm max-w-none">
+                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMathMarkdown(displayOpt)}</ReactMarkdown>
                     </div>
                   </div>
                 );
@@ -402,11 +443,11 @@ export function QuestionView() {
           {(question.questionType === 'numerical' || question.questionType === 'fill_blank') && (
             <div className="mt-8">
               <Input 
-                label="إجابتك:"
+                label={t('questions.yourAnswerLabel')}
                 value={selectedAnswer}
                 onChange={(e) => setSelectedAnswer(e.target.value)}
                 disabled={isSubmitted}
-                placeholder="اكتب إجابتك هنا..."
+                placeholder={t('questions.writeYourAnswerPlaceholder')}
                 className={cn(
                   isSubmitted && isCorrect === true && "border-success-500 text-success-700 bg-success-50",
                   isSubmitted && isCorrect === false && "border-danger-500 text-danger-700 bg-danger-50"
@@ -428,13 +469,15 @@ export function QuestionView() {
             <div className="mt-8 space-y-6 border-t border-slate-100 pt-6">
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-sm">
                 <div>
-                  <h4 className="font-bold text-slate-800 font-cairo">تعليمات الحل الورقي الرسمي:</h4>
+                  <h4 className="font-bold text-slate-800 font-cairo">
+                    {t('questions.paperInstructionsTitle')}
+                  </h4>
                   <p className="text-slate-600 text-xs mt-0.5">
-                    اكتب خطوات الحل بالتفصيل وبالترتيب على ورقتك، مع كتابة القوانين والتعويض والناتج النهائي بدقة، ثم صوّر الحل وارفعه هنا.
+                    {t('questions.paperInstructionsDesc')}
                   </p>
                 </div>
                 <div className="px-3 py-1.5 bg-primary-50 text-primary-700 rounded-lg font-bold text-xs shrink-0">
-                  الدرجة المعتمدة: 20 درجة
+                  {t('questions.officialGradeLabel', { count: 20 })}
                 </div>
               </div>
 
@@ -458,7 +501,7 @@ export function QuestionView() {
                 >
                   <span>{paperFeedback.text}</span>
                   <button type="button" onClick={() => setPaperFeedback(null)} className="underline">
-                    إغلاق
+                    {t('common.close')}
                   </button>
                 </div>
               )}
@@ -468,7 +511,8 @@ export function QuestionView() {
                 <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-3 text-amber-800 text-sm">
                   <Clock className="w-5 h-5 shrink-0 text-amber-600" />
                   <div>
-                    <span className="font-bold">تم إرسال ورقة الحل بنجاح.</span> الورقة الآن بانتظار تصحيح الأستاذ في مركز التصحيح.
+                    <span className="font-bold">{t('questions.paperWaitingTitle')}</span>{' '}
+                    {t('questions.paperWaitingDesc')}
                   </div>
                 </div>
               )}
@@ -477,18 +521,20 @@ export function QuestionView() {
                 <div className="p-4 bg-orange-50 border border-orange-200 rounded-xl space-y-2 text-sm">
                   <div className="flex items-center gap-2 font-bold text-orange-800">
                     <AlertTriangle className="w-5 h-5 text-orange-600" />
-                    طلب الأستاذ إعادة رفع الحل
+                    {t('questions.paperResubmitTitle')}
                   </div>
                   <p className="text-slate-700 text-xs bg-white/70 p-2.5 rounded-lg border border-orange-100">
-                    سبب الإعادة: {submission.resubmissionReason || 'يرجى إعادة تصوير الحل بوضوح'}
+                    {t('questions.paperResubmitReason', {
+                      reason: submission.resubmissionReason || t('questions.paperResubmitDefaultReason'),
+                    })}
                   </p>
                   <Button 
                     onClick={handlePaperSubmit}
                     disabled={isSubmittingPaper || solutionPages.length === 0}
                     className="bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs mt-2"
                   >
-                    {isSubmittingPaper ? <Loader2 className="w-4 h-4 animate-spin ml-1" /> : <Send className="w-4 h-4 ml-1" />}
-                    إعادة إرسال الحل المعدل
+                    {isSubmittingPaper ? <Loader2 className="w-4 h-4 animate-spin me-1" /> : <Send className="w-4 h-4 me-1" />}
+                    {t('questions.paperResubmitBtn')}
                   </Button>
                 </div>
               )}
@@ -499,26 +545,38 @@ export function QuestionView() {
                     <div className="flex items-center gap-2 min-w-0">
                       <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
                       <div className="min-w-0">
-                        <h4 className="font-bold text-emerald-950 font-cairo">تم تصحيح الورقة من قبل الأستاذ</h4>
-                        <span className="text-xs text-emerald-700 font-medium">المصحح: {submission.gradedByName || 'الأستاذ المعتمد'}</span>
+                        <h4 className="font-bold text-emerald-950 font-cairo">
+                          {t('questions.paperGradedTitle')}
+                        </h4>
+                        <span className="text-xs text-emerald-700 font-medium">
+                          {t('questions.graderLabel', {
+                            name: submission.gradedByName || t('questions.certifiedTeacher'),
+                          })}
+                        </span>
                       </div>
                     </div>
                     <div className="text-center px-4 py-2 bg-emerald-600 text-white rounded-xl shadow-sm shrink-0">
                       <div className="text-xl font-black font-cairo leading-none tabular-nums">{submission.teacherGrade} / {submission.maxGrade || 20}</div>
-                      <span className="text-[10px] text-emerald-100 font-bold">الدرجة النهائية</span>
+                      <span className="text-[10px] text-emerald-100 font-bold">
+                        {t('questions.finalGradeLabel')}
+                      </span>
                     </div>
                   </div>
 
                   {submission.teacherFeedback && (
                     <div className="bg-white/80 p-3 rounded-xl border border-emerald-100 text-sm text-slate-800">
-                      <span className="font-bold text-emerald-900 block mb-1">ملاحظات الأستاذ:</span>
+                      <span className="font-bold text-emerald-900 block mb-1">
+                        {t('questions.teacherFeedbackLabel')}
+                      </span>
                       {submission.teacherFeedback}
                     </div>
                   )}
 
                   {submission.mistakeTags && submission.mistakeTags.length > 0 && (
                     <div className="flex items-center gap-2 flex-wrap text-xs">
-                      <span className="font-bold text-slate-600">تصنيف الملاحظات:</span>
+                      <span className="font-bold text-slate-600">
+                        {t('questions.notesCategoryLabel')}
+                      </span>
                       {submission.mistakeTags.map((tag, idx) => (
                         <span key={idx} className="px-2.5 py-1 bg-white border border-emerald-200 text-emerald-800 rounded-md font-bold">
                           {tag}
@@ -533,7 +591,9 @@ export function QuestionView() {
                       onClick={handleToggleSolution}
                       className="min-h-[40px] border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-xs w-full sm:w-auto"
                     >
-                      {showSolution ? 'إخفاء الحل النموذجي المعتمد' : 'عرض الحل النموذجي المعتمد'}
+                      {showSolution
+                        ? t('questions.hideCertifiedSolution')
+                        : t('questions.showCertifiedSolution')}
                     </Button>
 
                     {submission.teacherGrade !== undefined && submission.teacherGrade < (submission.maxGrade || 20) && (
@@ -543,7 +603,7 @@ export function QuestionView() {
                           className="min-h-[40px] w-full sm:w-auto border-rose-300 text-rose-800 hover:bg-rose-50 font-bold text-xs flex items-center justify-center gap-1"
                         >
                           <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                          عرض الخطأ في دفتر أخطائي
+                          {t('questions.viewMistakeNotebook')}
                         </Button>
                       </Link>
                     )}
@@ -564,7 +624,7 @@ export function QuestionView() {
                     ) : (
                       <Send className="w-4 h-4" />
                     )}
-                    إرسال ورقة الحل للتصحيح
+                    {t('questions.submitPaper')}
                   </Button>
                 </div>
               )}
@@ -573,14 +633,14 @@ export function QuestionView() {
 
           {/* Actions for Non-Paper Questions */}
           {question.questionType !== 'WORKED_SOLUTION' && question.questionType !== 'IMAGE_SUBMISSION' && question.questionType !== 'PROOF' && question.questionType !== 'DERIVATION' && question.questionType !== 'essay' && question.options && (
-            <div className="mt-8 flex flex-wrap items-center gap-2.5 sm:gap-3 border-t border-slate-100 pt-6">
+            <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-border-hairline pt-6">
               {!isSubmitted ? (
                 <Button 
                   onClick={handleSubmit} 
                   disabled={!selectedAnswer} 
                   className="w-full sm:w-auto min-h-[44px] px-8"
                 >
-                  تحقق من الإجابة
+                  {t('questions.checkAnswer')}
                 </Button>
               ) : (
                 <div className={cn(
@@ -588,7 +648,7 @@ export function QuestionView() {
                   isCorrect ? "text-success-600" : "text-danger-600"
                 )}>
                   {isCorrect ? <CheckCircle className="w-6 h-6 shrink-0" /> : <XCircle className="w-6 h-6 shrink-0" />}
-                  {isCorrect ? "إجابة صحيحة، أحسنت!" : "إجابة غير صحيحة."}
+                  {isCorrect ? t('questions.correct') : t('questions.incorrect')}
                 </div>
               )}
               
@@ -605,7 +665,7 @@ export function QuestionView() {
                     className={cn("min-h-[40px] flex-1 sm:flex-none gap-1 text-warning-700 border-warning-200 hover:bg-warning-50", hintTier === 1 && "bg-warning-50 border-warning-400")}
                   >
                     <Lightbulb className="w-4 h-4" />
-                    تلميح أول
+                    {t('questions.hint1')}
                   </Button>
                   <Button 
                     variant="outline" 
@@ -615,7 +675,7 @@ export function QuestionView() {
                     className={cn("min-h-[40px] flex-1 sm:flex-none gap-1 text-warning-700 border-warning-200 hover:bg-warning-50", hintTier === 2 && "bg-warning-50 border-warning-400")}
                   >
                     <Lightbulb className="w-4 h-4" />
-                    تلميح ثاني
+                    {t('questions.hint2')}
                   </Button>
                 </div>
               )}
@@ -624,9 +684,9 @@ export function QuestionView() {
                 variant="outline" 
                 size="sm" 
                 onClick={handleToggleSolution} 
-                className="min-h-[40px] w-full sm:w-auto gap-1 text-slate-700 sm:mr-auto"
+                className="min-h-[40px] w-full sm:w-auto gap-1 text-slate-700 sm:ms-auto"
               >
-                <FileText className="w-4 h-4" /> {showSolution ? 'إخفاء الحل' : 'اشرح الحل'}
+                <FileText className="w-4 h-4" /> {showSolution ? t('questions.hideSolution') : t('questions.explainSolutionBtn')}
               </Button>
             </div>
           )}
@@ -640,22 +700,22 @@ export function QuestionView() {
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-primary-100 mb-4">
               <div className="flex items-center gap-2 font-bold text-primary-900">
                 <Bot className="w-5 h-5 text-primary-600 shrink-0" />
-                المعلم السقراطي: التفكير الذاتي الموجه
+                {t('questions.socraticTitle')}
               </div>
               <span className="text-xs text-primary-600 bg-primary-100 px-2.5 py-0.5 rounded-full font-medium">
-                لن يعطيك الحل مباشرة بل يدرب عقلك
+                {t('questions.socraticBadge')}
               </span>
             </div>
 
             <div className="space-y-3 max-h-80 overflow-y-auto mb-4 p-1 sm:p-2">
               {socraticMessages.map((m, idx) => (
-                <div key={idx} className={cn("p-3 rounded-xl text-sm", m.role === 'ai' ? "bg-white border border-primary-100 text-slate-800" : "bg-primary-600 text-white mr-6 sm:mr-8")}>
+                <div key={idx} className={cn("p-3 rounded-xl text-sm", m.role === 'ai' ? "bg-white border border-primary-100 text-slate-800" : "bg-primary-600 text-white ms-6 sm:ms-8")}>
                   <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{m.text}</ReactMarkdown>
                 </div>
               ))}
               {isSocraticLoading && (
                 <div className="flex items-center gap-2 text-primary-600 text-xs p-2">
-                  <Loader2 className="w-4 h-4 animate-spin" /> المعلم الذكي يفكر في السؤال الموجه...
+                  <Loader2 className="w-4 h-4 animate-spin" /> {t('questions.socraticThinking')}
                 </div>
               )}
             </div>
@@ -664,12 +724,12 @@ export function QuestionView() {
               <Input 
                 value={socraticInput}
                 onChange={(e) => setSocraticInput(e.target.value)}
-                placeholder="اكتب إجابتك أو تفكيرك هنا للمعلم..."
+                placeholder={t('questions.socraticInputPlaceholder')}
                 disabled={isSocraticLoading}
                 className="flex-1 bg-white min-h-[44px] text-base sm:text-sm"
               />
               <Button type="submit" disabled={isSocraticLoading || !socraticInput.trim()} className="min-h-[44px] shrink-0">
-                <Send className="w-4 h-4" />
+                <Send className="w-4 h-4 rtl:-scale-x-100" />
               </Button>
             </form>
           </CardContent>
@@ -682,14 +742,15 @@ export function QuestionView() {
           <CardContent className="p-6">
             <div className="flex items-center gap-2 font-bold text-warning-900 mb-2">
               <Lightbulb className="w-5 h-5 text-warning-600" />
-              {hintTier === 1 ? 'تلميح مبدئي لمساعدتك على البدء' : 'تلميح متقدم يوضح الخطوة التالية'}
+              {hintTier === 1 ? t('questions.hintTier1Title') : t('questions.hintTier2Title')}
             </div>
             <div className="text-warning-900 text-sm leading-relaxed mb-3">
               <MathMarkdown content={tierHintContent.hintText} className="prose-sm" />
             </div>
             {tierHintContent.exploratoryQuestion && (
               <div className="bg-white/80 p-3 rounded-lg border border-warning-200 text-xs font-semibold text-warning-800">
-                سؤال للتفكير: <MathMarkdown inline content={tierHintContent.exploratoryQuestion} />
+                {t('questions.thinkingQuestionLabel')}{' '}
+                <MathMarkdown inline content={tierHintContent.exploratoryQuestion} />
               </div>
             )}
           </CardContent>
@@ -703,34 +764,34 @@ export function QuestionView() {
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2 text-danger-900 font-bold">
                 <AlertTriangle className="w-5 h-5 text-danger-600" />
-                تشخيص الخطأ التلقائي
+                {t('questions.mistakeDiagnosisTitle')}
               </div>
               {mistakeRecord && (
                 <span className={cn("text-xs font-bold px-3 py-1 rounded-full border", getCategoryBadgeColor(mistakeRecord.mistakeCategory))}>
-                  نوع الخطأ: {getCategoryArabicName(mistakeRecord.mistakeCategory)}
+                  {t('questions.mistakeTypeLabel', { category: getCategoryLabel(mistakeRecord.mistakeCategory) })}
                 </span>
               )}
             </div>
 
             {isDiagnosing ? (
               <div className="flex items-center gap-2 text-danger-700 text-sm py-3">
-                <Loader2 className="w-4 h-4 animate-spin" /> جاري تحليل الخطأ بواسطة المعلم الذكي...
+                <Loader2 className="w-4 h-4 animate-spin" /> {t('questions.analyzingMistake')}
               </div>
             ) : mistakeRecord ? (
               <div className="space-y-3">
                 <div className="p-3.5 bg-white rounded-xl border border-danger-100 text-slate-800 text-sm leading-relaxed">
-                  <span className="font-bold text-danger-800">التشخيص: </span>
+                  <span className="font-bold text-danger-800">{t('questions.diagnosisLabel')}</span>
                   <MathMarkdown inline content={mistakeRecord.diagnosis} />
                 </div>
                 <div className="p-3.5 bg-primary-50 rounded-xl border border-primary-100 text-slate-800 text-sm leading-relaxed">
-                  <span className="font-bold text-primary-800">نصيحة لتفادي الخطأ: </span>
+                  <span className="font-bold text-primary-800">{t('questions.remediationLabel')}</span>
                   <MathMarkdown inline content={mistakeRecord.remediation} />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
-                  <span className="text-xs text-slate-500">تم تسجيل هذا السؤال في دفتر أخطائك للمراجعة الدورية.</span>
+                  <span className="text-xs text-slate-500">{t('questions.addedToMistakes')}</span>
                   <Link to="/student/mistakes" className="w-full sm:w-auto">
                     <Button variant="outline" size="sm" className="min-h-[40px] w-full sm:w-auto text-xs gap-1 text-danger-700 border-danger-200">
-                      فتح دفتر أخطائي <ChevronRight className="w-3 h-3" />
+                      {t('questions.openMistakeNotebook')} <ChevronRight className="w-3 h-3 rtl:rotate-180" />
                     </Button>
                   </Link>
                 </div>
@@ -742,42 +803,25 @@ export function QuestionView() {
 
       {/* Solution Section */}
       {showSolution && (
-        <Card className="border-primary-200 bg-primary-50/30 shadow-none">
-          <CardContent className="p-6 md:p-8">
-            <h3 className="text-xl font-bold font-cairo text-primary-900 mb-4 border-b border-primary-100 pb-2">الحل التفصيلي</h3>
-            
-            {!isCorrect && isSubmitted && question.questionType !== 'essay' && (
-              <div className="mb-6 p-4 bg-white rounded-lg border border-primary-100 font-medium">
-                الإجابة الصحيحة هي:{' '}
-                <strong className="text-primary-700">
-                  <MathMarkdown
-                    inline
-                    content={
-                      Array.isArray(question.correctAnswer)
-                        ? question.correctAnswer.join(' أو ')
-                        : String(question.correctAnswer || '')
-                    }
-                  />
-                </strong>
-              </div>
-            )}
-
-            <div className="prose prose-slate max-w-none rtl prose-headings:font-cairo">
-              <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
-                {normalizeMathMarkdown(question.solution || 'لا يوجد حل تفصيلي مضاف لهذا السؤال.')}
-              </ReactMarkdown>
+        <div className="space-y-4">
+          {!isCorrect && isSubmitted && question.questionType !== 'essay' && (
+            <div className="p-4 bg-white dark:bg-surface-card rounded-xl border border-primary-200 dark:border-primary-800/50 font-medium text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-2">
+              <span>{t('questions.correctAnswerIs')}</span>
+              <strong className="text-primary-700 dark:text-primary-300">
+                <MathMarkdown
+                  inline
+                  content={
+                    Array.isArray(question.correctAnswer)
+                      ? question.correctAnswer.map(formatCorrectAnswer).join(t('questions.orSeparator'))
+                      : formatCorrectAnswer(question.correctAnswer || '')
+                  }
+                />
+              </strong>
             </div>
-            
-            {question.explanation && (
-              <div className="mt-6 pt-6 border-t border-primary-100">
-                <h4 className="font-bold text-slate-800 mb-2">ملاحظات إضافية:</h4>
-                <div className="text-slate-600 text-sm">
-                  <MathMarkdown content={question.explanation} className="prose-sm" />
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+          )}
+
+          <StructuredSolutionView question={question} />
+        </div>
       )}
     </div>
   );

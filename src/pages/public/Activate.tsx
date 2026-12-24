@@ -21,6 +21,8 @@ import { formatSafeDate } from '../../lib/dateUtils';
 import { StudentGender } from '../../types';
 import { Button, cn } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
+import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
+import { useTranslation } from '../../i18n';
 import {
   AlertCircle,
   ArrowLeft,
@@ -37,10 +39,39 @@ import {
   UserCheck,
 } from 'lucide-react';
 
+const GOVERNORATE_EN: Record<string, string> = {
+  'بغداد': 'Baghdad',
+  'البصرة': 'Basra',
+  'نينوى': 'Nineveh',
+  'أربيل': 'Erbil',
+  'النجف الأشرف': 'Najaf',
+  'كربلاء المقدسة': 'Karbala',
+  'بابل': 'Babylon',
+  'الأنبار': 'Anbar',
+  'ديالى': 'Diyala',
+  'كركوك': 'Kirkuk',
+  'صلاح الدين': 'Saladin',
+  'واسط': 'Wasit',
+  'ذي قار': 'Dhi Qar',
+  'القادسية': 'Al-Qadisiyyah',
+  'المثنى': 'Al-Muthanna',
+  'ميسان': 'Maysan',
+  'دهوك': 'Duhok',
+  'السليمانية': 'Sulaymaniyah',
+};
+
+const BRANCH_EN: Record<string, string> = {
+  scientific: '6th Scientific (Unified Curriculum)',
+  applied: '6th Scientific — Applied',
+  biological: '6th Scientific — Biological',
+  distinguished: 'Distinguished Schools / Baghdad College',
+};
+
 export function Activate() {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const { t, language } = useTranslation();
   const { refreshUser } = useAuth();
   const { user: storeUser, logout } = useAuthStore();
 
@@ -123,7 +154,7 @@ export function Activate() {
     setSuccessMsg('');
     const clean = normalizeStudentCodeInput(rawInput);
     if (!clean) {
-      setError('يرجى إدخال كود التفعيل أولاً.');
+      setError(t('activate.errEnterCode'));
       return;
     }
 
@@ -132,7 +163,7 @@ export function Activate() {
       const check = await studentService.checkActivationCode(clean);
       if (!check.valid) {
         setVerifiedCode(null);
-        setError(check.error || 'هذا الكود غير صالح أو مستخدم مسبقاً.');
+        setError(check.error || t('activate.errInvalidCode'));
         return;
       }
 
@@ -159,7 +190,7 @@ export function Activate() {
         setPreassignedMaskedPhone('');
       }
     } catch (err: any) {
-      setError(err?.message || 'تعذر التحقق من الكود.');
+      setError(err?.message || t('activate.errVerifyCode'));
     } finally {
       setIsCheckingCode(false);
     }
@@ -212,9 +243,7 @@ export function Activate() {
     }
     await refreshUser();
     setSuccessMsg(
-      finalGender === 'female'
-        ? 'تم تفعيل اشتراككِ وتجهيز منصتكِ الشخصية بنجاح!'
-        : 'تم تفعيل اشتراكك وتجهيز منصتك الشخصية بنجاح!'
+      finalGender === 'female' ? t('activate.successFemale') : t('activate.successMale')
     );
     setTimeout(() => {
       navigate('/student', { replace: true });
@@ -223,28 +252,28 @@ export function Activate() {
 
   const validateProfileFields = (): boolean => {
     if (!verifiedCode) {
-      setError('يرجى التحقق من كود التفعيل أولاً.');
+      setError(t('activate.errVerifyFirst'));
       return false;
     }
     if (gender !== 'male' && gender !== 'female') {
-      setError('يرجى اختيار الجنس (طالب / طالبة) لتخصيص ألوان وأسلوب المنصة.');
+      setError(t('activate.errGenderRequired'));
       return false;
     }
     if (fullName.trim().length < 3) {
-      setError('يرجى إدخال الاسم الكامل (الاسم الثلاثي أو الرباعي).');
+      setError(t('activate.errFullNameMin'));
       return false;
     }
     if (!governorate.trim()) {
-      setError('يرجى اختيار المحافظة.');
+      setError(t('activate.errGovernorateRequired'));
       return false;
     }
     if (school.trim().length < 2) {
-      setError('يرجى إدخال اسم المدرسة.');
+      setError(t('activate.errSchoolMin'));
       return false;
     }
     const normalizedPhone = normalizeArabicDigits(phone).replace(/[\s()-]/g, '');
     if (normalizedPhone && !/^(07\d{9}|\+?9647\d{9})$/.test(normalizedPhone)) {
-      setError('صيغة رقم الهاتف غير صحيحة (مثال عراقي صحيح: 07701234567).');
+      setError(t('activate.errPhoneInvalid'));
       return false;
     }
     return true;
@@ -261,7 +290,7 @@ export function Activate() {
 
       if (!currentUser) {
         if (!email.trim() || password.length < 6) {
-          setError('يرجى إدخال البريد الإلكتروني وكلمة مرور (6 أحرف فأكثر) أو استخدام التسجيل السريع عبر Google.');
+          setError(t('activate.errEmailPassRequired'));
           setIsSubmitting(false);
           return;
         }
@@ -280,13 +309,13 @@ export function Activate() {
     } catch (err: any) {
       const fbCode = err?.code || '';
       if (fbCode === 'auth/email-already-in-use') {
-        setError('هذا البريد الإلكتروني مسجل مسبقاً. بدّل إلى تبويب "لدي حساب بالفعل" ثم أدخل كلمة المرور.');
+        setError(t('activate.errEmailInUse'));
       } else if (fbCode === 'auth/invalid-credential' || fbCode === 'auth/wrong-password') {
-        setError('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
+        setError(t('activate.errInvalidCred'));
       } else if (fbCode === 'auth/invalid-email') {
-        setError('صيغة البريد الإلكتروني غير صالحة.');
+        setError(t('activate.errInvalidEmail'));
       } else {
-        setError(err?.message || 'تعذر إتمام التسجيل وتفعيل الكود.');
+        setError(err?.message || t('activate.errSubmitFailed'));
       }
       setIsSubmitting(false);
     }
@@ -306,11 +335,11 @@ export function Activate() {
       await completeActivationOnServer(verifiedCode);
     } catch (err: any) {
       if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
-        setError('تم إغلاق نافذة Google قبل إتمام التسجيل.');
+        setError(t('activate.errGoogleClosed'));
       } else if (err?.code === 'auth/popup-blocked') {
-        setError('قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بها أو استخدام البريد الإلكتروني أدناه.');
+        setError(t('activate.errGoogleBlocked'));
       } else {
-        setError(err?.message || 'تعذر التسجيل عبر Google وإتمام التفعيل.');
+        setError(err?.message || t('activate.errGoogleFailed'));
       }
       setIsSubmitting(false);
     }
@@ -336,11 +365,12 @@ export function Activate() {
             to="/"
             className="inline-flex items-center gap-2 min-h-[44px] px-2 text-slate-600 hover:text-slate-950 font-bold text-sm transition-colors whitespace-nowrap shrink-0"
           >
-            <ArrowRight className="w-4 h-4" />
-            الرئيسية
+            <ArrowRight className="w-4 h-4 ltr:rotate-180" />
+            {t('activate.backHome')}
           </Link>
 
           <div className="flex items-center gap-2.5">
+            <LanguageSwitcher />
             {signedInEmail && (
               <button
                 type="button"
@@ -348,11 +378,11 @@ export function Activate() {
                 className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                تبديل الحساب
+                {t('activate.switchAccount')}
               </button>
             )}
             <span className="text-xl font-black font-cairo text-primary-700 whitespace-nowrap shrink-0">
-              مِعيار
+              {t('common.brandName')}
             </span>
           </div>
         </div>
@@ -360,10 +390,10 @@ export function Activate() {
         {/* Header */}
         <div className="mb-6 space-y-1.5">
           <h1 className="text-2xl sm:text-4xl font-black font-cairo text-slate-950 tracking-tight leading-snug">
-            تفعيل كود الاشتراك والتسجيل
+            {t('activate.pageTitle')}
           </h1>
           <p className="text-slate-600 text-sm sm:text-base max-w-2xl leading-relaxed">
-            أدخل كود الطالب الخاص بك، ثم أكمل بياناتك وحدّد جنس الطالب لتخصيص ألوان المنصة وأسلوبها التفاعلي لك.
+            {t('activate.pageSubtitle')}
           </p>
         </div>
 
@@ -373,10 +403,10 @@ export function Activate() {
             <KeyRound className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div>
               {redirectReason === 'suspended'
-                ? 'تم تعليق الاشتراك السابق مؤقتاً. يمكنك تفعيل كود اشتراك جديد أدناه أو التواصل مع الإدارة.'
+                ? t('activate.noticeSuspended')
                 : redirectReason === 'expired'
-                  ? 'انتهت صلاحية الاشتراك السابق. أدخل كود تجديد للمتابعة.'
-                  : 'حسابك بانتظار التفعيل — أدخل كود الاشتراك الخاص بك أدناه لفتح جميع الدروس والامتحانات والمعلم الذكي فوراً.'}
+                  ? t('activate.noticeExpired')
+                  : t('activate.noticePending')}
             </div>
           </div>
         )}
@@ -384,15 +414,15 @@ export function Activate() {
         {isAlreadyActiveStudent && !successMsg && (
           <div className="mb-5 p-4 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs sm:text-sm text-slate-800">
-              حسابك مفعّل حالياً بالكود{' '}
+              {t('activate.alreadyActivePrefix')}{' '}
               <span className="font-mono font-bold text-slate-950" dir="ltr">
                 {(storeUser as any)?.studentCode}
               </span>
-              . يمكنك الانتقال إلى لوحتك مباشرة أو تفعيل كود جديد.
+              . {t('activate.alreadyActiveSuffix')}
             </div>
             <Link to="/student" className="w-full sm:w-auto">
               <Button className="w-full sm:w-auto min-h-[44px] bg-primary-600 hover:bg-primary-700 text-white whitespace-nowrap shrink-0">
-                دخول لوحة الطالب
+                {t('activate.enterDashboard')}
               </Button>
             </Link>
           </div>
@@ -415,7 +445,7 @@ export function Activate() {
               >
                 {verifiedCode ? '✓' : '1'}
               </span>
-              <span>التحقق من الكود</span>
+              <span>{t('activate.step1Title')}</span>
             </div>
             <div
               className={cn(
@@ -431,7 +461,7 @@ export function Activate() {
               >
                 2
               </span>
-              <span>بياناتك والتفعيل</span>
+              <span>{t('activate.step2Title')}</span>
             </div>
           </div>
 
@@ -455,10 +485,10 @@ export function Activate() {
               <form onSubmit={handleVerifyCode} className="space-y-5">
                 <div>
                   <label className="block text-sm font-bold text-slate-800 mb-2">
-                    كود التفعيل الخاص بك
+                    {t('activate.codeLabel')}
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 right-0 flex items-center pr-3.5 pointer-events-none text-slate-400">
+                    <div className="absolute inset-y-0 start-0 flex items-center ps-3.5 pointer-events-none text-slate-400">
                       <KeyRound className="w-5 h-5" />
                     </div>
                     <input
@@ -466,13 +496,13 @@ export function Activate() {
                       value={code}
                       onChange={(e) => setCode(normalizeArabicDigits(e.target.value).toUpperCase())}
                       placeholder="MYR-27-XXXX-XXXX"
-                      className="w-full h-14 pr-11 pl-4 rounded-xl border border-slate-300 focus:border-primary-600 focus:ring-2 focus:ring-primary-500/20 outline-none text-center font-mono text-base sm:text-xl font-bold tracking-wider uppercase transition-all bg-slate-50/40"
+                      className="w-full h-14 px-11 rounded-xl border border-slate-300 focus:border-primary-600 focus:ring-2 focus:ring-primary-500/20 outline-none text-center font-mono text-base sm:text-xl font-bold tracking-wider uppercase transition-all bg-slate-50/40"
                       dir="ltr"
                       autoFocus
                     />
                   </div>
                   <p className="text-xs text-slate-500 mt-2">
-                    أدخل الكود كما وصلك من الإدارة أو المعهد (يتم تحويل الأرقام العربية تلقائياً).
+                    {t('activate.codeHelp')}
                   </p>
                 </div>
 
@@ -484,12 +514,12 @@ export function Activate() {
                   {isCheckingCode ? (
                     <>
                       <Loader2 className="w-5 h-5 animate-spin" />
-                      جاري التحقق من صلاحية الكود...
+                      {t('activate.verifyingCode')}
                     </>
                   ) : (
                     <>
-                      <span>تحقق من الكود والمتابعة</span>
-                      <ArrowLeft className="w-4 h-4" />
+                      <span>{t('activate.verifyAndContinue')}</span>
+                      <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
                     </>
                   )}
                 </Button>
@@ -503,16 +533,16 @@ export function Activate() {
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-xs font-bold text-emerald-800">الكود جاهز للتفعيل</div>
+                      <div className="text-xs font-bold text-emerald-800">{t('activate.codeReady')}</div>
                       <div className="font-mono font-black text-slate-900 text-sm sm:text-base tracking-wider" dir="ltr">
                         {verifiedCode}
                       </div>
                       {(verifiedAcademicYear || verifiedGroupName || verifiedExpiresAt) && (
                         <div className="text-[11px] sm:text-xs text-emerald-900 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          {verifiedAcademicYear && <span>السنة: {verifiedAcademicYear}</span>}
-                          {verifiedGroupName && <span>· المجموعة: {verifiedGroupName}</span>}
+                          {verifiedAcademicYear && <span>{t('activate.yearPrefix')} {verifiedAcademicYear}</span>}
+                          {verifiedGroupName && <span>· {t('activate.groupPrefix')} {verifiedGroupName}</span>}
                           {verifiedExpiresAt && (
-                            <span>· صالح حتى: {formatSafeDate(verifiedExpiresAt, 'ar-IQ', '')}</span>
+                            <span>· {t('activate.validUntilPrefix')} {formatSafeDate(verifiedExpiresAt, language === 'en' ? 'en-US' : 'ar-IQ', '')}</span>
                           )}
                         </div>
                       )}
@@ -530,13 +560,13 @@ export function Activate() {
                     }}
                     className="min-h-[40px] px-2 text-xs font-bold text-slate-700 hover:text-slate-950 underline whitespace-nowrap shrink-0"
                   >
-                    تغيير الكود
+                    {t('activate.changeCode')}
                   </button>
                 </div>
 
                 {hasPreassignedRoster && (
                   <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs font-medium text-sky-950">
-                    تم التعرف على بياناتك المرتبطة بهذا الكود وتعبئتها تلقائياً. راجعها وحدّد الجنس لإكمال التفعيل.
+                    {t('activate.preassignedNotice')}
                   </div>
                 )}
 
@@ -544,22 +574,22 @@ export function Activate() {
                 <div className="space-y-2.5">
                   <label className="text-sm font-black font-cairo text-slate-900 flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-primary-600" />
-                    اختر نوع الحساب لتخصيص ألوان المنصة وأسلوبها *
+                    {t('activate.genderHeading')}
                   </label>
                   <div className="grid grid-cols-2 gap-3">
                     <button
                       type="button"
                       onClick={() => setGender('male')}
                       className={cn(
-                        'min-h-[56px] p-3.5 rounded-xl border-2 text-right transition-all flex items-center justify-between gap-2',
+                        'min-h-[56px] p-3.5 rounded-xl border-2 text-start transition-all flex items-center justify-between gap-2',
                         gender === 'male'
                           ? 'border-blue-700 bg-blue-50 text-blue-950 shadow-xs'
                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                       )}
                     >
                       <div>
-                        <div className="font-black font-cairo text-sm sm:text-base">طالب (ذكر)</div>
-                        <div className="text-[11px] text-slate-500">واجهة زرقاء وأسلوب خطابي مخصص للطلاب</div>
+                        <div className="font-black font-cairo text-sm sm:text-base">{t('activate.maleTitle')}</div>
+                        <div className="text-[11px] text-slate-500">{t('activate.maleDesc')}</div>
                       </div>
                       <span
                         className={cn(
@@ -575,15 +605,15 @@ export function Activate() {
                       type="button"
                       onClick={() => setGender('female')}
                       className={cn(
-                        'min-h-[56px] p-3.5 rounded-xl border-2 text-right transition-all flex items-center justify-between gap-2',
+                        'min-h-[56px] p-3.5 rounded-xl border-2 text-start transition-all flex items-center justify-between gap-2',
                         gender === 'female'
                           ? 'border-pink-700 bg-pink-50 text-pink-950 shadow-xs'
                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                       )}
                     >
                       <div>
-                        <div className="font-black font-cairo text-sm sm:text-base">طالبة (أنثى)</div>
-                        <div className="text-[11px] text-slate-500">واجهة وردية راقية وأسلوب خطابي مخصص للطالبات</div>
+                        <div className="font-black font-cairo text-sm sm:text-base">{t('activate.femaleTitle')}</div>
+                        <div className="text-[11px] text-slate-500">{t('activate.femaleDesc')}</div>
                       </div>
                       <span
                         className={cn(
@@ -601,15 +631,15 @@ export function Activate() {
                 <div className="space-y-4">
                   <h2 className="text-base font-black font-cairo text-slate-900 flex items-center gap-2 border-b border-slate-100 pb-2.5">
                     <UserCheck className="w-4 h-4 text-primary-600" />
-                    البيانات الشخصية والأكاديمية
+                    {t('activate.personalInfoHeading')}
                   </h2>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="sm:col-span-2">
                       <Input
-                        label={gender === 'female' ? 'اسم الطالبة الكامل *' : 'اسم الطالب الكامل *'}
+                        label={gender === 'female' ? t('activate.fullNameFemaleLabel') : t('activate.fullNameMaleLabel')}
                         type="text"
-                        placeholder={gender === 'female' ? 'مثال: زهراء علي حسين' : 'مثال: علي حسين عبد الله'}
+                        placeholder={gender === 'female' ? t('activate.fullNameFemalePlaceholder') : t('activate.fullNameMalePlaceholder')}
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         className="h-12 text-base"
@@ -620,7 +650,7 @@ export function Activate() {
                     <div>
                       <label className="text-sm font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
                         <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                        المحافظة *
+                        {t('activate.governorateLabel')}
                       </label>
                       <select
                         value={governorate}
@@ -628,10 +658,10 @@ export function Activate() {
                         required
                         className="flex h-12 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
                       >
-                        <option value="">اختر المحافظة...</option>
+                        <option value="">{t('activate.governoratePlaceholder')}</option>
                         {IRAQ_GOVERNORATES.map((gov) => (
                           <option key={gov} value={gov}>
-                            {gov}
+                            {language === 'en' ? GOVERNORATE_EN[gov] || gov : gov}
                           </option>
                         ))}
                       </select>
@@ -640,11 +670,11 @@ export function Activate() {
                     <div>
                       <label className="text-sm font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
                         <School className="w-3.5 h-3.5 text-slate-500" />
-                        اسم المدرسة *
+                        {t('activate.schoolLabel')}
                       </label>
                       <Input
                         type="text"
-                        placeholder="مثال: ثانوية المتميزين / إعدادية بغداد"
+                        placeholder={t('activate.schoolPlaceholder')}
                         value={school}
                         onChange={(e) => setSchool(e.target.value)}
                         className="h-12 text-base sm:text-sm"
@@ -654,7 +684,7 @@ export function Activate() {
 
                     <div>
                       <label className="text-sm font-semibold text-slate-700 block mb-1.5">
-                        الفرع الدراسي
+                        {t('activate.branchLabel')}
                       </label>
                       <select
                         value={branch}
@@ -663,7 +693,7 @@ export function Activate() {
                       >
                         {SCIENTIFIC_BRANCH_OPTIONS.map((b) => (
                           <option key={b.value} value={b.value}>
-                            {b.label}
+                            {language === 'en' ? BRANCH_EN[b.value] || b.label : b.label}
                           </option>
                         ))}
                       </select>
@@ -671,9 +701,9 @@ export function Activate() {
 
                     <div>
                       <Input
-                        label="الصف والشعبة"
+                        label={t('activate.sectionLabel')}
                         type="text"
-                        placeholder="مثال: السادس الإعدادي - شعبة أ"
+                        placeholder={t('activate.sectionPlaceholder')}
                         value={section}
                         onChange={(e) => setSection(e.target.value)}
                         className="h-12 text-base sm:text-sm"
@@ -683,7 +713,7 @@ export function Activate() {
                     <div>
                       <label className="text-sm font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5 text-slate-500" />
-                        رقم الهاتف
+                        {t('activate.phoneLabel')}
                       </label>
                       <Input
                         type="tel"
@@ -695,14 +725,14 @@ export function Activate() {
                       />
                       {preassignedMaskedPhone && !phone && (
                         <p className="text-[11px] text-slate-500 mt-1">
-                          الرقم المسجل مسبقاً محجوب للخصوصية (<span className="font-mono" dir="ltr">{preassignedMaskedPhone}</span>). أدخله للتأكيد أو التحديث.
+                          {t('activate.maskedPhoneHelp', { masked: preassignedMaskedPhone })}
                         </p>
                       )}
                     </div>
 
                     <div>
                       <Input
-                        label="رقم ولي الأمر (اختياري)"
+                        label={t('activate.parentPhoneLabel')}
                         type="tel"
                         dir="ltr"
                         className="h-12 text-left font-mono text-base sm:text-sm"
@@ -714,9 +744,9 @@ export function Activate() {
 
                     <div className="sm:col-span-2">
                       <Input
-                        label="الهدف الدراسي (اختياري)"
+                        label={t('activate.studyGoalLabel')}
                         type="text"
-                        placeholder="مثال: الحصول على درجة 100 في الرياضيات"
+                        placeholder={t('activate.studyGoalPlaceholder')}
                         value={studyGoal}
                         onChange={(e) => setStudyGoal(e.target.value)}
                         className="h-12 text-base sm:text-sm"
@@ -730,7 +760,7 @@ export function Activate() {
                   {signedInEmail ? (
                     <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                       <div className="text-xs sm:text-sm break-all">
-                        <span className="text-slate-500">سيتم ربط الكود والبيانات بالحساب: </span>
+                        <span className="text-slate-500">{t('activate.linkedAccountPrefix')} </span>
                         <strong className="font-mono text-slate-900" dir="ltr">
                           {signedInEmail}
                         </strong>
@@ -740,7 +770,7 @@ export function Activate() {
                     <div className="space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-sm font-black font-cairo text-slate-900">
-                          بيانات الدخول لحسابك بالمنصة
+                          {t('activate.accountSectionTitle')}
                         </h3>
                         <div className="flex bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs font-bold">
                           <button
@@ -751,7 +781,7 @@ export function Activate() {
                               authTab === 'new_account' ? 'bg-white text-slate-950 shadow-2xs' : 'text-slate-500'
                             )}
                           >
-                            إنشاء حساب جديد
+                            {t('activate.tabNewAccount')}
                           </button>
                           <button
                             type="button"
@@ -761,14 +791,14 @@ export function Activate() {
                               authTab === 'existing_account' ? 'bg-white text-slate-950 shadow-2xs' : 'text-slate-500'
                             )}
                           >
-                            لدي حساب بالفعل
+                            {t('activate.tabExistingAccount')}
                           </button>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Input
-                          label="البريد الإلكتروني *"
+                          label={t('activate.emailLabel')}
                           type="email"
                           dir="ltr"
                           className="h-12 text-left text-base sm:text-sm"
@@ -777,11 +807,11 @@ export function Activate() {
                           onChange={(e) => setEmail(e.target.value)}
                         />
                         <Input
-                          label="كلمة المرور *"
+                          label={t('activate.passwordLabel')}
                           type="password"
                           dir="ltr"
                           className="h-12 text-left text-base sm:text-sm"
-                          placeholder="6 خانات فأكثر"
+                          placeholder={t('activate.passwordPlaceholder')}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                         />
@@ -793,15 +823,15 @@ export function Activate() {
                     <Button
                       type="submit"
                       disabled={isSubmitting}
-                      className="flex-1 min-h-[48px] text-base font-bold bg-primary-600 hover:bg-primary-700 text-white whitespace-nowrap shrink-0"
+                      className="flex-1 min-h-[48px] text-base font-bold bg-primary-600 hover:bg-primary-700 text-white whitespace-nowrap shrink-0 gap-2"
                     >
                       {isSubmitting ? (
                         <>
-                          <Loader2 className="w-5 h-5 animate-spin ml-2" />
-                          جاري التسجيل وتفعيل الكود...
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                          {t('activate.submittingBtn')}
                         </>
                       ) : (
-                        'اعتماد البيانات وتفعيل الاشتراك الآن'
+                        t('activate.submitBtn')
                       )}
                     </Button>
 
@@ -831,7 +861,7 @@ export function Activate() {
                             d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                           />
                         </svg>
-                        <span>حفظ وتفعيل عبر Google</span>
+                        <span>{t('activate.googleActivateBtn')}</span>
                       </Button>
                     )}
                   </div>
@@ -842,9 +872,9 @@ export function Activate() {
         </div>
 
         <div className="mt-5 text-center text-xs text-slate-500">
-          بتفعيل الكود وإنشاء الحساب فإنك توافق على{' '}
+          {t('activate.footerPrefix')}{' '}
           <Link to="/privacy" className="text-primary-700 hover:underline font-bold">
-            وثيقة سياسة الخصوصية وحماية البيانات
+            {t('activate.footerPrivacyLink')}
           </Link>
           .
         </div>

@@ -34,6 +34,7 @@ import { Card, CardContent } from '../ui/Card';
 import { Input } from '../ui/Input';
 import { MathMarkdown } from '../ui/MathMarkdown';
 import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
+import { AutonomousCurriculumStudio } from './AutonomousCurriculumStudio';
 
 interface GeneratedPackageResult {
   suggestedLessonTitle: string;
@@ -46,6 +47,7 @@ interface GeneratedPackageResult {
 }
 
 export function MathAutoPipelineTab() {
+  const [pipelineMode, setPipelineMode] = useState<'autonomous' | 'single'>('autonomous');
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [unitLessons, setUnitLessons] = useState<Lesson[]>([]);
@@ -339,6 +341,44 @@ export function MathAutoPipelineTab() {
 
   return (
     <div className="space-y-6">
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-800 px-1">
+          <Layers className="w-4 h-4 text-primary-600" />
+          <span>وضع المصنع الذكي:</span>
+        </div>
+        <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setPipelineMode('autonomous')}
+            className={cn(
+              'px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+              pipelineMode === 'autonomous'
+                ? 'bg-primary-600 text-white'
+                : 'text-slate-600 hover:bg-white'
+            )}
+          >
+            المصنع الذكي المستقل (متعدد الدروس + الوزاريات)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPipelineMode('single')}
+            className={cn(
+              'px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+              pipelineMode === 'single'
+                ? 'bg-primary-600 text-white'
+                : 'text-slate-600 hover:bg-white'
+            )}
+          >
+            بناء درس مفرد سريع
+          </button>
+        </div>
+      </div>
+
+      {pipelineMode === 'autonomous' ? (
+        <AutonomousCurriculumStudio />
+      ) : (
+        <div className="space-y-6">
       {/* Banner */}
       <div className="bg-gradient-to-r from-indigo-900 via-primary-900 to-slate-900 text-white p-6 rounded-2xl shadow-lg space-y-2">
         <div className="inline-flex items-center gap-1.5 bg-white/15 px-3 py-1 rounded-full text-xs font-bold">
@@ -890,6 +930,8 @@ export function MathAutoPipelineTab() {
           setDrivePickerOpen(false);
         }}
       />
+        </div>
+      )}
     </div>
   );
 }

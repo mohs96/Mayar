@@ -73,6 +73,7 @@ function sanitizeQuestionForStudent(q: any, seedStr: string) {
   delete copy.correctAnswer;
   delete copy.acceptedAnswers;
   delete copy.solution;
+  delete copy.structuredSolution;
   delete copy.explanation;
   delete copy.hints;
   delete copy.commonMistakeGuidance;
@@ -548,10 +549,12 @@ questionBankRouter.post('/:id/check-answer', async (req: AuthenticatedRequest, r
       correctAnswer: qData.correctAnswer,
       acceptedAnswers: qData.acceptedAnswers || undefined,
       solution: qData.solution || '',
+      structuredSolution: qData.structuredSolution || undefined,
       explanation: qData.explanation || '',
       commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance)
         ? qData.commonMistakeGuidance
         : [],
+      rubricSteps: Array.isArray(qData.rubricSteps) ? qData.rubricSteps : undefined,
     });
   } catch (error: any) {
     console.error('Error checking answer:', error);
@@ -582,10 +585,12 @@ questionBankRouter.post('/:id/reveal-solution', async (req: AuthenticatedRequest
       correctAnswer: qData.correctAnswer,
       acceptedAnswers: qData.acceptedAnswers || undefined,
       solution: qData.solution || '',
+      structuredSolution: qData.structuredSolution || undefined,
       explanation: qData.explanation || '',
       commonMistakeGuidance: Array.isArray(qData.commonMistakeGuidance)
         ? qData.commonMistakeGuidance
         : [],
+      rubricSteps: Array.isArray(qData.rubricSteps) ? qData.rubricSteps : undefined,
     });
   } catch (error: any) {
     console.error('Error revealing solution:', error);

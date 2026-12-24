@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Bot, Loader2, Send, Sparkles, X } from 'lucide-react';
 import { Button, cn } from '../ui/Button';
 import { MathMarkdown } from '../ui/MathMarkdown';
+import { useTranslation } from '../../i18n';
 
 export interface LessonAiMessage {
   role: 'ai' | 'user';
@@ -21,12 +22,12 @@ interface LessonAiDrawerProps {
   onSendMessage: (preset?: string) => void;
 }
 
-const QUICK_CONTEXT_CHIPS = [
-  'اشرح بطريقة أبسط',
-  'أعطني مثالاً مشابهاً',
-  'لماذا استخدمنا هذا القانون؟',
-  'اختبرني بسؤال سريع',
-  'راجع معي القوانين',
+const QUICK_CONTEXT_CHIP_KEYS = [
+  'lessonView.aiDrawer.chipSimpler',
+  'lessonView.aiDrawer.chipSimilarExample',
+  'lessonView.aiDrawer.chipWhyFormula',
+  'lessonView.aiDrawer.chipQuickQuiz',
+  'lessonView.aiDrawer.chipReviewFormulas',
 ] as const;
 
 export function LessonAiDrawer({
@@ -41,6 +42,7 @@ export function LessonAiDrawer({
   onToggleSocratic,
   onSendMessage,
 }: LessonAiDrawerProps) {
+  const { t } = useTranslation();
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -59,7 +61,7 @@ export function LessonAiDrawer({
       className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="معلّم مِعيار الذكي للدرس"
+      aria-label={t('lessonView.aiDrawer.title')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -73,15 +75,17 @@ export function LessonAiDrawer({
             </div>
             <div className="min-w-0">
               <h3 className="font-bold text-sm text-slate-900 font-cairo truncate">
-                معلّم مِعيار الذكي للدرس
+                {t('lessonView.aiDrawer.title')}
               </h3>
-              <p className="text-[11px] text-slate-500 truncate">سياق الدرس: {lessonTitle}</p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {t('lessonView.aiDrawer.contextPrefix')} {lessonTitle}
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق الدردشة"
+            aria-label={t('lessonView.aiDrawer.closeAria')}
             className="w-11 h-11 rounded-xl hover:bg-slate-200 flex items-center justify-center text-slate-600 shrink-0 transition-colors motion-reduce:transition-none"
           >
             <X className="w-5 h-5" />
@@ -93,7 +97,7 @@ export function LessonAiDrawer({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-primary-900 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-primary-600 shrink-0" />
-              النمط السقراطي (التوجيه بدون إعطاء الحل)
+              {t('lessonView.aiDrawer.socraticLabel')}
             </span>
             <button
               type="button"
@@ -106,22 +110,25 @@ export function LessonAiDrawer({
                   : 'bg-white text-slate-600 border border-slate-200'
               )}
             >
-              {isSocraticMode ? 'مفعّل' : 'معطّل'}
+              {isSocraticMode ? t('lessonView.aiDrawer.enabled') : t('lessonView.aiDrawer.disabled')}
             </button>
           </div>
 
           <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1 text-xs">
-            {QUICK_CONTEXT_CHIPS.map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                disabled={isTyping}
-                onClick={() => onSendMessage(chip)}
-                className="whitespace-nowrap px-2.5 py-1.5 bg-white border border-primary-200 text-primary-800 rounded-full hover:bg-primary-50 text-[11px] font-medium transition-colors motion-reduce:transition-none disabled:opacity-50"
-              >
-                {chip}
-              </button>
-            ))}
+            {QUICK_CONTEXT_CHIP_KEYS.map((chipKey) => {
+              const chip = t(chipKey);
+              return (
+                <button
+                  key={chipKey}
+                  type="button"
+                  disabled={isTyping}
+                  onClick={() => onSendMessage(chip)}
+                  className="whitespace-nowrap px-2.5 py-1.5 bg-white border border-primary-200 text-primary-800 rounded-full hover:bg-primary-50 text-[11px] font-medium transition-colors motion-reduce:transition-none disabled:opacity-50"
+                >
+                  {chip}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -131,10 +138,10 @@ export function LessonAiDrawer({
             <div className="text-center py-16 text-slate-400 space-y-3">
               <Bot className="w-12 h-12 mx-auto text-primary-300" />
               <p className="text-sm font-medium text-slate-700">
-                أنا معلّم مِعيار المخصص لهذا الدرس.
+                {t('lessonView.aiDrawer.emptyTitle')}
               </p>
               <p className="text-xs max-w-xs mx-auto">
-                اضغط على أي زر مساعدة بالأعلى أو اكتب سؤالك بالأسفل لأساعدك على الفهم.
+                {t('lessonView.aiDrawer.emptyDesc')}
               </p>
             </div>
           ) : (
@@ -147,8 +154,8 @@ export function LessonAiDrawer({
                   className={cn(
                     'p-3.5 rounded-2xl text-xs sm:text-sm max-w-[90%] leading-relaxed',
                     msg.role === 'user'
-                      ? 'bg-primary-600 text-white rounded-br-none'
-                      : 'bg-slate-100 text-slate-800 rounded-bl-none border border-slate-200'
+                      ? 'bg-primary-600 text-white rounded-be-none'
+                      : 'bg-slate-100 text-slate-800 rounded-bs-none border border-slate-200'
                   )}
                 >
                   {msg.role === 'user' ? (
@@ -162,7 +169,7 @@ export function LessonAiDrawer({
           )}
           {isTyping && (
             <div className="flex items-center gap-2 text-primary-600 text-xs p-2">
-              <Loader2 className="w-4 h-4 animate-spin" /> المعلم الذكي يكتب الشرح...
+              <Loader2 className="w-4 h-4 animate-spin" /> {t('lessonView.aiDrawer.typing')}
             </div>
           )}
         </div>
@@ -180,7 +187,7 @@ export function LessonAiDrawer({
               type="text"
               value={inputValue}
               onChange={(e) => onInputChange(e.target.value)}
-              placeholder="اسأل المعلم الذكي عن أي نقطة في الدرس..."
+              placeholder={t('lessonView.aiDrawer.inputPlaceholder')}
               disabled={isTyping}
               className="flex-1 min-w-0 px-3.5 py-2.5 min-h-[44px] border border-slate-200 rounded-xl text-base sm:text-sm focus:border-primary-500 focus:outline-none"
             />
@@ -188,7 +195,7 @@ export function LessonAiDrawer({
               type="submit"
               disabled={isTyping || !inputValue.trim()}
               className="px-4 min-h-[44px] shrink-0"
-              aria-label="إرسال السؤال"
+              aria-label={t('lessonView.aiDrawer.sendAria')}
             >
               <Send className="w-4 h-4 rtl:-scale-x-100" />
             </Button>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
+import { useTranslation } from '../../i18n';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -21,6 +22,8 @@ import { PersonalStudyPlan, PersonalStudyPlanItem } from '../../types';
 
 export function StudentStudyPlan() {
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
   const [savedPlan, setSavedPlan] = useState<PersonalStudyPlan | null>(null);
   const [dailyPlan, setDailyPlan] = useState<any>(null);
   const [weakTopics, setWeakTopics] = useState<TopicMastery[]>([]);
@@ -74,7 +77,7 @@ export function StudentStudyPlan() {
       });
       setSavedPlan(plan);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'تعذر توليد الخطة الدراسية');
+      setErrorMsg(err?.message || (isEn ? 'Could not generate study plan' : 'تعذر توليد الخطة الدراسية'));
     } finally {
       setIsGenerating(false);
     }
@@ -90,28 +93,30 @@ export function StudentStudyPlan() {
     if (item.taskType === 'textbook_reading' && item.textbookId) {
       return {
         to: `/student/textbooks/${item.textbookId}${item.textbookPage ? `?page=${item.textbookPage}` : ''}`,
-        label: `فتح الكتاب ${item.textbookPage ? `(صفحة ${item.textbookPage})` : ''}`,
+        label: isEn
+          ? `Open textbook${item.textbookPage ? ` (p. ${item.textbookPage})` : ''}`
+          : `فتح الكتاب ${item.textbookPage ? `(صفحة ${item.textbookPage})` : ''}`,
       };
     }
     if (item.taskType === 'mistake_fix') {
       return {
         to: item.questionIds?.[0] ? `/student/question/${item.questionIds[0]}` : '/student/mistakes',
-        label: 'إصلاح الخطأ وإعادة الحل',
+        label: isEn ? 'Fix mistake & retry' : 'إصلاح الخطأ وإعادة الحل',
       };
     }
     if (item.taskType === 'practice_drill') {
       return {
         to: item.questionIds?.[0] ? `/student/question/${item.questionIds[0]}` : '/student/questions',
-        label: 'ابدأ التمرين العملي',
+        label: isEn ? 'Start practice drill' : 'ابدأ التمرين العملي',
       };
     }
     if (item.taskType === 'mock_exam') {
-      return { to: '/student/exams', label: 'الانتقال للامتحانات' };
+      return { to: '/student/exams', label: isEn ? 'Go to exams' : 'الانتقال للامتحانات' };
     }
     if (item.lessonId) {
-      return { to: `/student/lesson/${item.lessonId}`, label: 'فتح الدرس' };
+      return { to: `/student/lesson/${item.lessonId}`, label: isEn ? 'Open lesson' : 'فتح الدرس' };
     }
-    return { to: '/student/curriculum', label: 'استعراض المنهج' };
+    return { to: '/student/curriculum', label: isEn ? 'Browse curriculum' : 'استعراض المنهج' };
   };
 
   if (isLoading) {
@@ -132,8 +137,14 @@ export function StudentStudyPlan() {
         <div className="flex items-start sm:items-center gap-3 min-w-0">
           <Calendar className="w-7 h-7 sm:w-8 sm:h-8 text-primary-600 shrink-0 mt-1 sm:mt-0" />
           <div className="min-w-0">
-            <h1 className="text-xl sm:text-3xl font-bold font-cairo text-slate-900">الخطة الدراسية المخصصة</h1>
-            <p className="text-xs sm:text-sm text-slate-500">خطة ذكية مبنية على أخطائك الحقيقية، نسبة الإتقان، وقتك اليومي، وموعد امتحانك القادم.</p>
+            <h1 className="text-xl sm:text-3xl font-bold font-cairo text-slate-900">
+              {isEn ? 'Personal Study Plan' : 'الخطة الدراسية المخصصة'}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500">
+              {isEn
+                ? 'A smart plan built around your real mistakes, mastery rate, daily time, and upcoming exam.'
+                : 'خطة ذكية مبنية على أخطائك الحقيقية، نسبة الإتقان، وقتك اليومي، وموعد امتحانك القادم.'}
+            </p>
           </div>
         </div>
       </div>
@@ -141,7 +152,9 @@ export function StudentStudyPlan() {
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-bold flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="underline shrink-0">إغلاق</button>
+          <button type="button" onClick={() => setErrorMsg(null)} className="underline shrink-0">
+            {isEn ? 'Close' : 'إغلاق'}
+          </button>
         </div>
       )}
 
@@ -150,28 +163,32 @@ export function StudentStudyPlan() {
         <CardContent className="p-4 sm:p-6">
           <form onSubmit={handleGeneratePlan} className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">وقتك المتاح يومياً للدراسة</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {isEn ? 'Daily available study time' : 'وقتك المتاح يومياً للدراسة'}
+              </label>
               <select
                 value={dailyMinutes}
                 onChange={e => setDailyMinutes(Number(e.target.value))}
                 className="w-full min-h-[44px] h-11 px-3 rounded-xl border border-slate-200 bg-white text-base sm:text-sm"
               >
-                <option value={30}>30 دقيقة يومياً</option>
-                <option value={45}>45 دقيقة يومياً</option>
-                <option value={60}>ساعة واحدة يومياً</option>
-                <option value={90}>ساعة ونصف يومياً</option>
-                <option value={120}>ساعتان يومياً</option>
+                <option value={30}>{isEn ? '30 min / day' : '30 دقيقة يومياً'}</option>
+                <option value={45}>{isEn ? '45 min / day' : '45 دقيقة يومياً'}</option>
+                <option value={60}>{isEn ? '1 hour / day' : 'ساعة واحدة يومياً'}</option>
+                <option value={90}>{isEn ? '1.5 hours / day' : 'ساعة ونصف يومياً'}</option>
+                <option value={120}>{isEn ? '2 hours / day' : 'ساعتان يومياً'}</option>
               </select>
             </div>
             <Input
-              label="اسم الامتحان القادم (اختياري)"
+              label={isEn ? 'Upcoming exam name (optional)' : 'اسم الامتحان القادم (اختياري)'}
               value={examTitle}
               onChange={e => setExamTitle(e.target.value)}
-              placeholder="مثال: امتحان نصف السنة"
+              placeholder={isEn ? 'e.g. Midterm Exam' : 'مثال: امتحان نصف السنة'}
               className="min-h-[44px] h-11 text-base sm:text-sm"
             />
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ الامتحان القادم (اختياري)</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {isEn ? 'Upcoming exam date (optional)' : 'تاريخ الامتحان القادم (اختياري)'}
+              </label>
               <input
                 type="date"
                 value={examDate}
@@ -181,7 +198,7 @@ export function StudentStudyPlan() {
             </div>
             <Button type="submit" disabled={isGenerating} className="min-h-[44px] h-11 gap-2 w-full">
               {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {savedPlan ? 'تحديث الخطة المخصصة' : 'بناء خطتي الآن'}
+              {savedPlan ? (isEn ? 'Refresh study plan' : 'تحديث الخطة المخصصة') : (isEn ? 'Build my plan' : 'بناء خطتي الآن')}
             </Button>
           </form>
         </CardContent>
@@ -193,10 +210,14 @@ export function StudentStudyPlan() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between border-b border-slate-100">
                 <div className="min-w-0">
-                  <CardTitle className="text-base sm:text-lg">جدول المهام المخصص ({completedCount}/{totalCount} منجز — {completionPct}%)</CardTitle>
+                  <CardTitle className="text-base sm:text-lg">
+                    {isEn
+                      ? `Custom task schedule (${completedCount}/${totalCount} done — ${completionPct}%)`
+                      : `جدول المهام المخصص (${completedCount}/${totalCount} منجز — ${completionPct}%)`}
+                  </CardTitle>
                   {savedPlan.focusTopics.length > 0 && (
                     <p className="text-xs text-slate-500 mt-1 break-words">
-                      مواضيع التركيز: {savedPlan.focusTopics.join(' • ')}
+                      {isEn ? 'Focus topics:' : 'مواضيع التركيز:'} {savedPlan.focusTopics.join(' • ')}
                     </p>
                   )}
                 </div>
@@ -211,7 +232,7 @@ export function StudentStudyPlan() {
                         item.completed ? 'bg-emerald-50/40 border-emerald-200 opacity-80' : 'bg-white border-slate-200'
                       }`}
                     >
-                      <button type="button" onClick={() => handleToggleItem(item.id)} aria-label="تبديل حالة المهمة" className="min-w-[36px] min-h-[36px] flex items-center justify-center shrink-0">
+                      <button type="button" onClick={() => handleToggleItem(item.id)} aria-label={isEn ? 'Toggle task status' : 'تبديل حالة المهمة'} className="min-w-[36px] min-h-[36px] flex items-center justify-center shrink-0">
                         {item.completed ? (
                           <CheckCircle className="w-6 h-6 text-emerald-600" />
                         ) : (
@@ -229,10 +250,12 @@ export function StudentStudyPlan() {
                               item.priority === 'high' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {item.priority === 'high' ? 'أولوية قصوى' : 'مراجعة وتثبيت'}
+                            {item.priority === 'high'
+                              ? isEn ? 'Top priority' : 'أولوية قصوى'
+                              : isEn ? 'Review & reinforce' : 'مراجعة وتثبيت'}
                           </span>
                           <span className="text-xs text-slate-500 flex items-center gap-1">
-                            <Clock className="w-3.5 h-3.5" /> {item.estimatedMinutes} دقيقة
+                            <Clock className="w-3.5 h-3.5" /> {item.estimatedMinutes} {isEn ? 'min' : 'دقيقة'}
                           </span>
                         </div>
                         <h3 className={`font-bold text-sm sm:text-base text-slate-900 break-words ${item.completed ? 'line-through' : ''}`}>{item.title}</h3>
@@ -253,17 +276,21 @@ export function StudentStudyPlan() {
             </Card>
           ) : (
             <Card className="border-slate-200">
-              <CardHeader><CardTitle>توصية اليوم السريعة</CardTitle></CardHeader>
+              <CardHeader><CardTitle>{isEn ? "Today's quick recommendation" : 'توصية اليوم السريعة'}</CardTitle></CardHeader>
               <CardContent className="p-6 space-y-4">
                 <p className="text-slate-700 leading-relaxed">{dailyPlan?.message}</p>
                 {dailyPlan?.lesson && (
                   <Link to={`/student/lesson/${dailyPlan.lesson.id}`}>
                     <Button className="gap-2">
-                      <BookOpen className="w-4 h-4" /> مراجعة درس: {dailyPlan.lesson.title}
+                      <BookOpen className="w-4 h-4" /> {isEn ? 'Review lesson:' : 'مراجعة درس:'} {dailyPlan.lesson.title}
                     </Button>
                   </Link>
                 )}
-                <p className="text-xs text-slate-500">اضغط "بناء خطتي الآن" أعلاه لإنشاء خطة متعددة الأيام مرتبطة بكتابك الرقمي وأخطائك.</p>
+                <p className="text-xs text-slate-500">
+                  {isEn
+                    ? 'Click "Build my plan" above to create a multi-day schedule tied to your textbooks and mistakes.'
+                    : 'اضغط "بناء خطتي الآن" أعلاه لإنشاء خطة متعددة الأيام مرتبطة بكتابك الرقمي وأخطائك.'}
+                </p>
               </CardContent>
             </Card>
           )}
@@ -274,7 +301,7 @@ export function StudentStudyPlan() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <AlertCircle className="w-5 h-5 text-danger-500" />
-                المواضيع ذات الأولوية
+                {isEn ? 'Priority topics' : 'المواضيع ذات الأولوية'}
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -290,7 +317,9 @@ export function StudentStudyPlan() {
                   ))}
                 </div>
               ) : (
-                <p className="text-center text-slate-500 py-6 text-sm">مستواك متوازن حالياً! واصل التدريب على الأسئلة الوزارية.</p>
+                <p className="text-center text-slate-500 py-6 text-sm">
+                  {isEn ? 'Your mastery is balanced! Keep practicing ministerial questions.' : 'مستواك متوازن حالياً! واصل التدريب على الأسئلة الوزارية.'}
+                </p>
               )}
             </CardContent>
           </Card>

@@ -11,11 +11,14 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { parseJsonResponse } from '../../lib/api';
 import { parseSafeDate } from '../../lib/dateUtils';
+import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function AssignmentPlayer() {
   const { id: assignmentId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [attempt, setAttempt] = useState<AssignmentAttempt | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -89,7 +92,7 @@ export function AssignmentPlayer() {
             const qs = await parseJsonResponse(res);
             setQuestions(qs);
           } else {
-             throw new Error('فشل تحميل الأسئلة');
+             throw new Error(isEn ? 'Failed to load questions' : 'فشل تحميل الأسئلة');
           }
         }
       }
@@ -127,13 +130,13 @@ export function AssignmentPlayer() {
        navigate(`/student/assignment-result/${assignment!.id}`, { replace: true });
     } catch (error: any) {
        console.error(error);
-       setSubmitError(error?.message || 'حدث خطأ أثناء إرسال الواجب. يرجى المحاولة مرة أخرى.');
+       setSubmitError(error?.message || (isEn ? 'An error occurred while submitting the assignment. Please try again.' : 'حدث خطأ أثناء إرسال الواجب. يرجى المحاولة مرة أخرى.'));
        setIsSubmitting(false);
     }
   };
 
   if (isLoading) return <div className="min-h-screen flex items-center justify-center bg-slate-50"><Loader2 className="w-12 h-12 animate-spin text-primary-600" /></div>;
-  if (!assignment || !attempt || questions.length === 0) return <div className="text-center py-20 text-slate-500">لا توجد أسئلة متاحة لهذا الواجب.</div>;
+  if (!assignment || !attempt || questions.length === 0) return <div className="text-center py-20 text-slate-500">{isEn ? 'No questions available for this assignment.' : 'لا توجد أسئلة متاحة لهذا الواجب.'}</div>;
 
   const currentQ = questions[currentIdx];
 
@@ -152,7 +155,7 @@ export function AssignmentPlayer() {
               disabled={isSubmitting}
               className="min-h-[40px] h-10 px-3 sm:px-4 text-xs sm:text-sm"
             >
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'إنهاء وإرسال'}
+              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEn ? 'Finish & Submit' : 'إنهاء وإرسال')}
             </Button>
           </div>
         </div>
@@ -167,19 +170,22 @@ export function AssignmentPlayer() {
       <main className="flex-1 max-w-4xl mx-auto w-full p-3 sm:p-4 md:p-6 flex flex-col">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex-1 flex flex-col">
           <div className="p-3.5 sm:p-4 md:p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
-            <span className="font-bold text-sm sm:text-base text-slate-700 tabular-nums">السؤال {currentIdx + 1} من {questions.length}</span>
+            <span className="font-bold text-sm sm:text-base text-slate-700 tabular-nums">
+              {isEn ? `Question ${currentIdx + 1} of ${questions.length}` : `السؤال ${currentIdx + 1} من ${questions.length}`}
+            </span>
           </div>
 
           <div className="p-4 sm:p-6 md:p-8 flex-1 overflow-y-auto">
              <div className="prose prose-slate max-w-none mb-6 sm:mb-8 text-base sm:text-lg md:text-xl leading-relaxed text-slate-800">
                 <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                  {currentQ.questionText}
+                  {getLocalizedField(currentQ.questionText, currentQ.questionTextEn, language)}
                 </ReactMarkdown>
              </div>
 
              <div className="space-y-3">
-               {currentQ.options?.map((opt) => {
+               {currentQ.options?.map((opt, idx) => {
                  const isSelected = answers[currentQ.id] === opt;
+                 const displayOpt = getLocalizedField(opt, currentQ.optionsEn?.[idx], language);
                  return (
                    <label
                      key={opt}
@@ -201,7 +207,7 @@ export function AssignmentPlayer() {
                      </div>
                      <div className="flex-1 min-w-0 prose prose-slate prose-sm sm:prose-base max-w-none text-slate-700">
                        <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                         {opt}
+                         {displayOpt}
                        </ReactMarkdown>
                      </div>
                    </label>
@@ -217,8 +223,8 @@ export function AssignmentPlayer() {
               onClick={() => setCurrentIdx(prev => prev - 1)}
               className="gap-1.5 min-h-[44px] h-11 text-xs sm:text-sm px-3 sm:px-5"
             >
-              <ArrowRight className="w-4 h-4 shrink-0" />
-              السابق
+              <ArrowRight className="w-4 h-4 shrink-0 ltr:rotate-180" />
+              {isEn ? 'Previous' : 'السابق'}
             </Button>
 
             <span className="md:hidden text-center text-xs font-bold text-slate-500 tabular-nums">
@@ -254,9 +260,9 @@ export function AssignmentPlayer() {
               className="gap-1.5 min-h-[44px] h-11 text-xs sm:text-sm px-3 sm:px-5"
             >
               {currentIdx === questions.length - 1 ? (
-                <>إنهاء <CheckCircle className="w-4 h-4 shrink-0" /></>
+                <>{isEn ? 'Finish' : 'إنهاء'} <CheckCircle className="w-4 h-4 shrink-0" /></>
               ) : (
-                <>التالي <ArrowLeft className="w-4 h-4 shrink-0" /></>
+                <>{isEn ? 'Next' : 'التالي'} <ArrowLeft className="w-4 h-4 shrink-0 ltr:rotate-180" /></>
               )}
             </Button>
           </div>
@@ -266,14 +272,22 @@ export function AssignmentPlayer() {
       {showConfirmModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl">
-            <h3 className="text-lg sm:text-xl font-bold text-slate-900">تأكيد تسليم الواجب</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-slate-900">
+              {isEn ? 'Confirm Assignment Submission' : 'تأكيد تسليم الواجب'}
+            </h3>
             <p className="text-sm text-slate-600">
-              أجبت عن <strong>{Object.keys(answers).length}</strong> من أصل <strong>{questions.length}</strong> أسئلة. هل تريد إنهاء الواجب وإرسال الإجابات؟
+              {isEn ? (
+                <>You answered <strong>{Object.keys(answers).length}</strong> out of <strong>{questions.length}</strong> questions. Do you want to finish and submit?</>
+              ) : (
+                <>أجبت عن <strong>{Object.keys(answers).length}</strong> من أصل <strong>{questions.length}</strong> أسئلة. هل تريد إنهاء الواجب وإرسال الإجابات؟</>
+              )}
             </p>
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
-              <Button variant="outline" onClick={() => setShowConfirmModal(false)} disabled={isSubmitting} className="min-h-[44px] w-full sm:w-auto">العودة للمراجعة</Button>
+              <Button variant="outline" onClick={() => setShowConfirmModal(false)} disabled={isSubmitting} className="min-h-[44px] w-full sm:w-auto">
+                {isEn ? 'Back to Review' : 'العودة للمراجعة'}
+              </Button>
               <Button onClick={confirmAndSubmit} disabled={isSubmitting} className="min-h-[44px] w-full sm:w-auto bg-success-600 hover:bg-success-700">
-                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'نعم، تسليم الواجب'}
+                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEn ? 'Yes, Submit' : 'نعم، تسليم الواجب')}
               </Button>
             </div>
           </div>

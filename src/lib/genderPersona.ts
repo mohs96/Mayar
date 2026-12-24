@@ -1,4 +1,5 @@
 import { StudentGender } from '../types';
+import type { AppLanguage } from '../store/languageStore';
 
 export interface StudentPersona {
   gender: StudentGender;
@@ -38,10 +39,68 @@ function extractFirstName(fullName?: string): string {
   return clean.split(/\s+/)[0] || '';
 }
 
-export function getStudentPersona(gender?: StudentGender | string, fullName?: string): StudentPersona {
+export function getStudentPersona(
+  gender?: StudentGender | string,
+  fullName?: string,
+  language: AppLanguage = 'ar',
+): StudentPersona {
   const normalized: StudentGender = gender === 'female' ? 'female' : 'male';
   const isFemale = normalized === 'female';
   const firstName = extractFirstName(fullName);
+
+  const heroCardGradient = isFemale
+    ? 'from-[#500724] via-[#831843] to-[#9d174d]'
+    : 'from-slate-900 via-[#1e3a8a] to-[#1e40af]';
+  const aiCardGradient = isFemale
+    ? 'from-[#3b0726] via-[#500724] to-slate-900'
+    : 'from-slate-950 via-slate-900 to-[#1e3a8a]';
+  const shellBgClass = isFemale ? 'bg-[#fcfafb]' : 'bg-surface-canvas';
+
+  if (language === 'en') {
+    return {
+      gender: normalized,
+      isFemale,
+      roleLabel: 'Student — 6th Scientific',
+      welcomeHeadline: firstName ? `Welcome back, ${firstName}` : 'Welcome back',
+      welcomeSubline: isFemale
+        ? 'Ready to shine in 6th Scientific Math today? Step by step toward a full score.'
+        : 'Ready to tackle 6th Scientific Math today? Stay focused and aim for a full score.',
+      streakMotivation: 'Keep up your daily study streak!',
+      masteryTitle: 'Your Current Mastery',
+      masteryEmptyNote: 'Start practicing and taking quizzes to measure your mastery across topics.',
+      masterySummary: (count, pct) =>
+        `Your average mastery across ${count} curriculum ${count === 1 ? 'topic' : 'topics'} is ${pct}%.`,
+      masteryProgressLink: 'View curriculum map & mastery rates',
+      weaknessEmpty: 'Great work! You have no unresolved mistakes right now.',
+      weaknessHasItems: (count) =>
+        `You have ${count} recorded ${count === 1 ? 'mistake' : 'mistakes'} to review and retry in your notebook.`,
+      resumePrompt: 'Continue where you left off:',
+      resumeFallbackTitle: 'Browse the curriculum to pick your first lesson',
+      resumeFallbackSub: 'Your structured lessons are ready to explore',
+      aiCoachQuestion: 'AI Tutor Pick: What should you study next?',
+      aiCoachDesc:
+        'Miyar analyzes your answers and mistakes to pinpoint the highest-impact step for your ministerial score.',
+      aiCoachFallback:
+        'Start adaptive practice or choose a lesson to build a study plan tailored to your level.',
+      aiStudioWelcome: firstName
+        ? `Welcome to Miyar AI Studio, ${firstName}`
+        : 'Welcome to Miyar AI Studio',
+      aiStudioSubtitle:
+        'Your smart tutor for the Iraqi curriculum — connected to your textbooks, ministerial questions, and mistake log.',
+      textbookIntro: 'Study curriculum chapters and concepts with highlights and your AI helper',
+      textbookPageStatus: (page, total) =>
+        total ? `You are on page ${page} of ${total}` : `You are on page ${page}`,
+      curriculumTitle: 'Your Curriculum',
+      curriculumSubtitle: 'Follow your lessons consistently to reach a full score.',
+      examsSubtitle:
+        'Test your level and gauge ministerial readiness with digital and hybrid exams.',
+      profileSubtitle:
+        'Manage your saved personal details and control parent-link permissions',
+      heroCardGradient,
+      aiCardGradient,
+      shellBgClass,
+    };
+  }
 
   if (isFemale) {
     return {

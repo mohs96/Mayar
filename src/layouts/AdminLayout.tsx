@@ -28,54 +28,57 @@ import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { useAuthStore } from '../store/authStore';
+import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { useTranslation } from '../i18n';
 
 export function AdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
+  const { t } = useTranslation();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
   const navItems = useMemo(
     () => [
-      { icon: BarChart3, label: 'الرئيسية', path: '/admin' },
-      { icon: CheckSquare, label: 'مركز تصحيح الحلول', path: '/admin/grading' },
-      { icon: Users, label: 'لوحة الأستاذ', path: '/admin/teacher-dashboard' },
-      { icon: Sparkles, label: 'استوديو المحتوى الذكي', path: '/admin/content-studio' },
-      { icon: Cloud, label: 'إدارة الملفات التعليمية (R2)', path: '/admin/files' },
-      { icon: BarChart3, label: 'استوديو الرسوم والمخططات', path: '/admin/charts-studio' },
-      { icon: Languages, label: 'الترجمة الصوتية الفورية', path: '/admin/live-translate' },
-      { icon: Users, label: 'الطلاب والمجموعات', path: '/admin/students' },
-      { icon: KeyRound, label: 'توليد أكواد الطلاب', path: '/admin/students/codes' },
-      { icon: FileSpreadsheet, label: 'استيراد شيت الطلاب', path: '/admin/students/import' },
-      { icon: BookOpen, label: 'المنهج الدراسي', path: '/admin/curriculum' },
-      { icon: Layers, label: 'اكتمال المناهج والكتب', path: '/admin/curriculum-completion' },
-      { icon: Database, label: 'بنك الأسئلة', path: '/admin/questions' },
-      { icon: CheckSquare, label: 'الامتحانات', path: '/admin/exams' },
-      { icon: ShieldAlert, label: 'الوزاريات', path: '/admin/ministerial' },
-      { icon: BookOpen, label: 'الواجبات', path: '/admin/assignments' },
-      { icon: CalendarIcon, label: 'التقويم', path: '/admin/calendar' },
-      { icon: Bell, label: 'الإشعارات', path: '/admin/notifications' },
-      { icon: Bot, label: 'مراقبة المعلم الذكي', path: '/admin/ai' },
-      { icon: Activity, label: 'الأداء الأكاديمي', path: '/admin/analytics/academic' },
-      { icon: Activity, label: 'نمو الطلاب', path: '/admin/analytics/students' },
-      { icon: BarChart3, label: 'التقارير والتصدير', path: '/admin/reports' },
-      { icon: Users, label: 'الإشراف وأولياء الأمور', path: '/admin/supervisors' },
-      { icon: HardDrive, label: 'ربط Google Drive', path: '/admin/integrations/google-sheets' },
-      { icon: Activity, label: 'سجل النشاطات', path: '/admin/activity' },
-      { icon: Settings, label: 'حالة النظام', path: '/admin/system' },
-      { icon: Settings, label: 'الإعدادات', path: '/admin/settings' },
+      { icon: BarChart3, label: t('admin.home'), path: '/admin' },
+      { icon: CheckSquare, label: t('admin.gradingCenter'), path: '/admin/grading' },
+      { icon: Users, label: t('admin.teacherDashboard'), path: '/admin/teacher-dashboard' },
+      { icon: Sparkles, label: t('admin.contentStudio'), path: '/admin/content-studio' },
+      { icon: Cloud, label: t('admin.educationalFiles'), path: '/admin/files' },
+      { icon: BarChart3, label: t('admin.chartsStudio'), path: '/admin/charts-studio' },
+      { icon: Languages, label: t('admin.liveTranslate'), path: '/admin/live-translate' },
+      { icon: Users, label: t('admin.students'), path: '/admin/students' },
+      { icon: KeyRound, label: t('admin.studentCodes'), path: '/admin/students/codes' },
+      { icon: FileSpreadsheet, label: t('admin.studentImport'), path: '/admin/students/import' },
+      { icon: BookOpen, label: t('admin.curriculum'), path: '/admin/curriculum' },
+      { icon: Layers, label: t('admin.curriculumCompletion'), path: '/admin/curriculum-completion' },
+      { icon: Database, label: t('admin.questions'), path: '/admin/questions' },
+      { icon: CheckSquare, label: t('admin.exams'), path: '/admin/exams' },
+      { icon: ShieldAlert, label: t('admin.ministerial'), path: '/admin/ministerial' },
+      { icon: BookOpen, label: t('admin.assignments'), path: '/admin/assignments' },
+      { icon: CalendarIcon, label: t('admin.calendar'), path: '/admin/calendar' },
+      { icon: Bell, label: t('admin.notifications'), path: '/admin/notifications' },
+      { icon: Bot, label: t('admin.aiMonitoring'), path: '/admin/ai' },
+      { icon: Activity, label: t('admin.academicAnalytics'), path: '/admin/analytics/academic' },
+      { icon: Activity, label: t('admin.studentGrowth'), path: '/admin/analytics/students' },
+      { icon: BarChart3, label: t('admin.reports'), path: '/admin/reports' },
+      { icon: Users, label: t('admin.supervisorsParents'), path: '/admin/supervisors' },
+      { icon: HardDrive, label: t('admin.googleDrive'), path: '/admin/integrations/google-sheets' },
+      { icon: Activity, label: t('admin.activityLog'), path: '/admin/activity' },
+      { icon: Settings, label: t('admin.systemStatus'), path: '/admin/system' },
+      { icon: Settings, label: t('admin.settings'), path: '/admin/settings' },
     ],
-    []
+    [t]
   );
 
   const primaryBottomItems = useMemo(
     () => [
-      { icon: BarChart3, label: 'الرئيسية', path: '/admin' },
-      { icon: CheckSquare, label: 'التصحيح', path: '/admin/grading' },
-      { icon: Sparkles, label: 'الاستوديو', path: '/admin/content-studio' },
-      { icon: Users, label: 'الطلاب', path: '/admin/students' },
+      { icon: BarChart3, label: t('admin.home'), path: '/admin' },
+      { icon: CheckSquare, label: t('admin.gradingShort'), path: '/admin/grading' },
+      { icon: Sparkles, label: t('admin.studioShort'), path: '/admin/content-studio' },
+      { icon: Users, label: t('admin.studentsShort'), path: '/admin/students' },
     ],
-    []
+    [t]
   );
 
   const isRouteActive = (path: string) =>
@@ -84,8 +87,8 @@ export function AdminLayout() {
   const activeLabel = useMemo(() => {
     const sorted = [...navItems].sort((a, b) => b.path.length - a.path.length);
     const match = sorted.find((item) => isRouteActive(item.path));
-    return match?.label || 'لوحة الإدارة';
-  }, [location.pathname, navItems]);
+    return match?.label || t('admin.dashboard');
+  }, [location.pathname, navItems, t]);
 
   const isMoreTabActive =
     isDrawerOpen || !primaryBottomItems.some((item) => isRouteActive(item.path));
@@ -104,15 +107,15 @@ export function AdminLayout() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row overflow-x-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-64 flex-col fixed inset-y-0 right-0 border-l border-slate-200 bg-slate-900 text-white z-30">
+      <aside className="hidden md:flex w-64 flex-col fixed inset-y-0 start-0 border-e border-slate-200 bg-slate-900 text-white z-30">
         <div className="p-6 flex items-center gap-3 border-b border-slate-800">
           <div className="w-8 h-8 rounded-lg bg-primary-500 flex items-center justify-center font-bold shrink-0">
-            م
+            {t('common.brandMonogram')}
           </div>
           <div className="min-w-0">
-            <h1 className="text-xl font-bold font-cairo truncate">الإدارة | مِعيار</h1>
+            <h1 className="text-xl font-bold font-cairo truncate">{t('admin.brandTitle')}</h1>
             <p className="text-[11px] text-slate-400 truncate">
-              {user?.role === 'teacher' ? 'حساب أستاذ المادة' : 'الإدارة العامة'}
+              {user?.role === 'teacher' ? t('admin.roleTeacher') : t('admin.roleAdmin')}
             </p>
           </div>
         </div>
@@ -140,14 +143,18 @@ export function AdminLayout() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800">
+        <div className="p-4 border-t border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-medium text-slate-400">{t('common.languageLabel')}</span>
+            <LanguageSwitcher className="bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700" />
+          </div>
           <button
             type="button"
             onClick={handleLogout}
             className="w-full min-h-[44px] flex items-center gap-3 px-4 py-3 text-red-400 font-medium rounded-lg hover:bg-slate-800 hover:text-red-300 transition-colors"
           >
             <LogOut className="w-5 h-5 shrink-0" />
-            <span>تسجيل الخروج</span>
+            <span>{t('common.logout')}</span>
           </button>
         </div>
       </aside>
@@ -156,7 +163,7 @@ export function AdminLayout() {
       <header className="md:hidden fixed top-0 inset-x-0 z-40 h-14 pt-safe bg-slate-900 text-white border-b border-slate-800 px-3 flex items-center justify-between gap-2">
         <Link to="/admin" className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-primary-500 text-white font-cairo font-black text-base flex items-center justify-center shrink-0">
-            م
+            {t('common.brandMonogram')}
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -165,25 +172,26 @@ export function AdminLayout() {
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate leading-tight">
-              {user?.fullName || (user?.role === 'teacher' ? 'لوحة الأستاذ' : 'إدارة مِعيار')}
+              {user?.fullName || (user?.role === 'teacher' ? t('admin.teacherDashboard') : t('admin.brandShort'))}
             </p>
           </div>
         </Link>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <LanguageSwitcher className="h-9 px-2.5 bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700" />
           <button
             type="button"
             onClick={() => setIsDrawerOpen(true)}
-            aria-label="فتح قائمة الإدارة"
+            aria-label={t('admin.openMenuAria')}
             className="min-w-[44px] min-h-[44px] px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center gap-1.5 text-xs font-bold active:scale-95 transition-all"
           >
             <Menu className="w-5 h-5" />
-            <span>الأقسام</span>
+            <span>{t('nav.sections')}</span>
           </button>
           <button
             type="button"
             onClick={handleLogout}
-            aria-label="تسجيل الخروج"
+            aria-label={t('common.logout')}
             className="w-11 h-11 rounded-xl bg-slate-800/80 hover:bg-red-950/60 text-red-300 flex items-center justify-center active:scale-95 transition-all"
           >
             <LogOut className="w-4 h-4" />
@@ -192,7 +200,7 @@ export function AdminLayout() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 md:mr-64 w-full max-w-7xl mx-auto">
+      <main className="flex-1 min-w-0 md:ms-64 w-full max-w-7xl mx-auto">
         <div className="pt-[4.5rem] pb-24 px-3.5 sm:px-5 md:pt-8 md:pb-8 md:px-8 min-w-0">
           <Outlet />
         </div>
@@ -200,7 +208,7 @@ export function AdminLayout() {
 
       {/* Mobile Bottom 5-Tab Navigation */}
       <nav
-        aria-label="التنقل الإداري"
+        aria-label={t('nav.adminNavAria')}
         className="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe z-40"
       >
         <div className="grid grid-cols-5 h-16">
@@ -239,7 +247,7 @@ export function AdminLayout() {
               <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-primary-600" />
             )}
             <LayoutGrid className="w-5 h-5" />
-            <span className="text-[11px] leading-none">القائمة</span>
+            <span className="text-[11px] leading-none">{t('nav.menu')}</span>
           </button>
         </div>
       </nav>
@@ -251,25 +259,25 @@ export function AdminLayout() {
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
             onClick={() => setIsDrawerOpen(false)}
           />
-          <div className="relative z-10 w-[86vw] max-w-sm h-full bg-slate-900 text-white shadow-2xl flex flex-col mr-auto border-r border-slate-800">
+          <div className="relative z-10 w-[86vw] max-w-sm h-full bg-slate-900 text-white shadow-2xl flex flex-col me-auto border-e border-slate-800">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-11 h-11 rounded-2xl bg-primary-500 text-white font-cairo font-black text-lg flex items-center justify-center shrink-0">
-                  م
+                  {t('common.brandMonogram')}
                 </div>
                 <div className="min-w-0">
                   <p className="font-bold font-cairo text-white text-sm truncate">
-                    {user?.fullName || 'لوحة تحكم مِعيار'}
+                    {user?.fullName || t('admin.brandControl')}
                   </p>
                   <p className="text-xs text-primary-300 font-semibold truncate">
-                    {user?.role === 'teacher' ? 'أستاذ المادة' : 'الإدارة العامة'}
+                    {user?.role === 'teacher' ? t('admin.roleTeacherShort') : t('admin.roleAdmin')}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsDrawerOpen(false)}
-                aria-label="إغلاق القائمة"
+                aria-label={t('nav.closeMenu')}
                 className="w-11 h-11 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-200 shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -303,14 +311,18 @@ export function AdminLayout() {
               })}
             </div>
 
-            <div className="p-3.5 border-t border-slate-800 bg-slate-950/60 pb-safe">
+            <div className="p-3.5 border-t border-slate-800 bg-slate-950/60 pb-safe space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-medium text-slate-400">{t('common.languageLabel')}</span>
+                <LanguageSwitcher className="bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700" />
+              </div>
               <button
                 type="button"
                 onClick={handleLogout}
                 className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 rounded-xl bg-slate-800 border border-red-500/30 text-red-300 font-bold text-sm hover:bg-red-950/50 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
-                تسجيل الخروج
+                {t('common.logout')}
               </button>
             </div>
           </div>

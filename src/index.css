@@ -5,6 +5,7 @@
 @theme {
   --font-tajawal: "Tajawal", sans-serif;
   --font-cairo: "Cairo", sans-serif;
+  --font-jakarta: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 
   --color-primary-50: #eff6ff;
   --color-primary-100: #dbeafe;
@@ -53,6 +54,33 @@
   --miyar-text-secondary: #334155;
   --miyar-text-muted: #64748b;
   --miyar-ring-focus: #1d4ed8;
+
+  /* Semantic Pedagogical Math Solution Tokens (independent of gender primary theme) */
+  --miyar-math-given-accent: #0284c7;
+  --miyar-math-given-bg: #f0f9ff;
+  --miyar-math-given-border: #bae6fd;
+  --miyar-math-given-text: #0c4a6e;
+
+  --miyar-math-rule-accent: #d97706;
+  --miyar-math-rule-bg: #fffbeb;
+  --miyar-math-rule-border: #fde68a;
+  --miyar-math-rule-text: #78350f;
+
+  --miyar-math-transform-accent: #7c3aed;
+  --miyar-math-transform-bg: #f5f3ff;
+  --miyar-math-transform-border: #ddd6fe;
+  --miyar-math-transform-text: #4c1d95;
+
+  --miyar-math-answer-accent: #059669;
+  --miyar-math-answer-bg: #ecfdf5;
+  --miyar-math-answer-border: #a7f3d0;
+  --miyar-math-answer-text: #064e3b;
+
+  /* Diffused Elevation & Glass Surface Tokens */
+  --miyar-shadow-card: 0 4px 20px -4px rgba(15, 23, 42, 0.05);
+  --miyar-shadow-elevated: 0 12px 32px -8px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --miyar-glass-bg: rgba(255, 255, 255, 0.82);
+  --miyar-glass-border: rgba(226, 232, 240, 0.78);
 }
 
 /* Dark mode design tokens prepared for opt-in activation without forcing it now */
@@ -65,6 +93,31 @@
   --miyar-text-secondary: #cbd5e1;
   --miyar-text-muted: #94a3b8;
   --miyar-ring-focus: #60a5fa;
+
+  --miyar-math-given-accent: #38bdf8;
+  --miyar-math-given-bg: rgba(2, 132, 199, 0.14);
+  --miyar-math-given-border: rgba(56, 189, 248, 0.35);
+  --miyar-math-given-text: #e0f2fe;
+
+  --miyar-math-rule-accent: #fbbf24;
+  --miyar-math-rule-bg: rgba(217, 119, 6, 0.14);
+  --miyar-math-rule-border: rgba(251, 191, 36, 0.35);
+  --miyar-math-rule-text: #fef3c7;
+
+  --miyar-math-transform-accent: #a78bfa;
+  --miyar-math-transform-bg: rgba(124, 58, 237, 0.16);
+  --miyar-math-transform-border: rgba(167, 139, 250, 0.35);
+  --miyar-math-transform-text: #ede9fe;
+
+  --miyar-math-answer-accent: #34d399;
+  --miyar-math-answer-bg: rgba(5, 150, 105, 0.15);
+  --miyar-math-answer-border: rgba(52, 211, 153, 0.35);
+  --miyar-math-answer-text: #d1fae5;
+
+  --miyar-shadow-card: 0 6px 24px -6px rgba(0, 0, 0, 0.38);
+  --miyar-shadow-elevated: 0 16px 40px -10px rgba(0, 0, 0, 0.5), 0 2px 8px -2px rgba(0, 0, 0, 0.3);
+  --miyar-glass-bg: rgba(15, 23, 42, 0.78);
+  --miyar-glass-border: rgba(51, 65, 85, 0.72);
 }
 
 @layer base {
@@ -89,6 +142,31 @@
   h3 {
     font-family: var(--font-cairo);
     text-wrap: balance;
+  }
+
+  :root[lang="ar"] body {
+    font-family: var(--font-tajawal);
+  }
+
+  :root[lang="ar"] h1,
+  :root[lang="ar"] h2,
+  :root[lang="ar"] h3 {
+    font-family: var(--font-cairo);
+  }
+
+  :root[lang="en"] body {
+    font-family: var(--font-jakarta);
+  }
+
+  :root[lang="en"] h1,
+  :root[lang="en"] h2,
+  :root[lang="en"] h3,
+  :root[lang="en"] .font-cairo {
+    font-family: var(--font-jakarta);
+  }
+
+  :root[lang="en"] .font-tajawal {
+    font-family: var(--font-jakarta);
   }
 
   :focus-visible {
@@ -170,15 +248,90 @@
 .katex {
   direction: ltr;
   unicode-bidi: isolate;
+  display: inline-block;
 }
 
 .katex-display {
   direction: ltr;
+  text-align: left;
   unicode-bidi: isolate;
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.35rem 0.25rem;
+  padding-block: 0.4rem;
+  padding-inline: 0.5rem;
+  margin: 0.75rem 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.miyar-math-prose .katex-display {
+  display: block;
+  text-align: center;
+  border-radius: 0.875rem;
+  border: 1px solid var(--miyar-border-hairline);
+  background-color: var(--miyar-surface-subtle);
+  padding: 0.85rem 1rem;
+  margin: 0.9rem 0;
+}
+
+.miyar-math-inline .katex {
+  margin-inline: 0.12rem;
+}
+
+.miyar-math-card-box .katex-display {
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border: none;
+  background: transparent;
+}
+
+.miyar-math-step-line .katex-display {
+  margin: 0;
+  padding-block: 0.25rem;
+  padding-inline: 0.25rem;
+  text-align: left;
+  border: none;
+  background: transparent;
+}
+
+/* Semantic pedagogical math cards */
+.miyar-math-given {
+  background-color: var(--miyar-math-given-bg);
+  border-color: var(--miyar-math-given-border);
+  color: var(--miyar-math-given-text);
+}
+
+.miyar-math-rule {
+  background-color: var(--miyar-math-rule-bg);
+  border-color: var(--miyar-math-rule-border);
+  color: var(--miyar-math-rule-text);
+}
+
+.miyar-math-transform {
+  background-color: var(--miyar-math-transform-bg);
+  border-color: var(--miyar-math-transform-border);
+  color: var(--miyar-math-transform-text);
+}
+
+.miyar-math-answer {
+  background-color: var(--miyar-math-answer-bg);
+  border-color: var(--miyar-math-answer-border);
+  color: var(--miyar-math-answer-text);
+}
+
+/* Refined diffused elevation & frosted glass bar utilities */
+.miyar-card-elevated {
+  background-color: var(--miyar-surface-card);
+  border: 1px solid var(--miyar-border-hairline);
+  box-shadow: var(--miyar-shadow-elevated);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.miyar-glass-bar {
+  background-color: var(--miyar-glass-bg);
+  border-color: var(--miyar-glass-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 @media (prefers-reduced-motion: reduce) {

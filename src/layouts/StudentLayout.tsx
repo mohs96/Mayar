@@ -40,121 +40,123 @@ import { NotificationBadge } from '../components/NotificationBadge';
 import { getStudentPersona } from '../lib/genderPersona';
 import { StudentGender } from '../types';
 import { userService } from '../services/userService';
+import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { useTranslation } from '../i18n';
 
 interface NavItem {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  labelKey: string;
   path: string;
-  subtitle?: string;
+  subtitleKey?: string;
   matchPrefixes?: string[];
 }
 
 interface NavGroup {
   id: string;
-  title: string;
+  titleKey: string;
   items: NavItem[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
   {
     id: 'today',
-    title: 'اليوم والخطة',
+    titleKey: 'nav.groups.today',
     items: [
-      { icon: Home, label: 'الرئيسية', path: '/student' },
-      { icon: Compass, label: 'خطتي الدراسية', path: '/student/study-plan' },
-      { icon: CalendarIcon, label: 'التقويم', path: '/student/calendar' },
+      { icon: Home, labelKey: 'nav.home', path: '/student' },
+      { icon: Compass, labelKey: 'nav.studyPlan', path: '/student/study-plan' },
+      { icon: CalendarIcon, labelKey: 'nav.calendar', path: '/student/calendar' },
     ],
   },
   {
     id: 'learning',
-    title: 'التعلم والمصادر',
+    titleKey: 'nav.groups.learning',
     items: [
       {
         icon: BookOpen,
-        label: 'المنهج والفصول',
+        labelKey: 'nav.curriculum',
         path: '/student/curriculum',
         matchPrefixes: ['/student/chapter', '/student/unit', '/student/lesson'],
       },
-      { icon: BookMarked, label: 'الكتب المدرسية', path: '/student/textbooks' },
-      { icon: FolderOpen, label: 'مكتبة الملفات التعليمية', path: '/student/files' },
+      { icon: BookMarked, labelKey: 'nav.textbooks', path: '/student/textbooks' },
+      { icon: FolderOpen, labelKey: 'nav.files', path: '/student/files' },
     ],
   },
   {
     id: 'practice',
-    title: 'التدريب والمراجعة',
+    titleKey: 'nav.groups.practice',
     items: [
       {
         icon: Database,
-        label: 'بنك الأسئلة',
+        labelKey: 'nav.questions',
         path: '/student/questions',
         matchPrefixes: ['/student/question/'],
       },
-      { icon: Star, label: 'الأسئلة الوزارية', path: '/student/ministerial' },
+      { icon: Star, labelKey: 'nav.ministerial', path: '/student/ministerial' },
       {
         icon: Zap,
-        label: 'البطاقات الذكية',
-        subtitle: 'قبل الامتحان بـ5 د',
+        labelKey: 'nav.flashcards',
+        subtitleKey: 'nav.flashcardsSub',
         path: '/student/flashcards',
       },
-      { icon: Sparkles, label: 'التدريب التكيفي', path: '/student/adaptive-practice' },
-      { icon: AlertTriangle, label: 'دفتر أخطائي', path: '/student/mistakes' },
+      { icon: Sparkles, labelKey: 'nav.adaptivePractice', path: '/student/adaptive-practice' },
+      { icon: AlertTriangle, labelKey: 'nav.mistakes', path: '/student/mistakes' },
     ],
   },
   {
     id: 'assessment',
-    title: 'الامتحانات والأداء',
+    titleKey: 'nav.groups.assessment',
     items: [
       {
         icon: CheckSquare,
-        label: 'الامتحانات',
+        labelKey: 'nav.exams',
         path: '/student/exams',
         matchPrefixes: ['/student/exam/', '/student/result/'],
       },
       {
         icon: ClipboardList,
-        label: 'الواجبات',
+        labelKey: 'nav.assignments',
         path: '/student/assignments',
         matchPrefixes: ['/student/assignment/', '/student/assignment-result/'],
       },
-      { icon: TrendingUp, label: 'تقدّمي وتحليلاتي', path: '/student/progress' },
-      { icon: Trophy, label: 'الإنجازات', path: '/student/achievements' },
+      { icon: TrendingUp, labelKey: 'nav.progress', path: '/student/progress' },
+      { icon: Trophy, labelKey: 'nav.achievements', path: '/student/achievements' },
     ],
   },
   {
     id: 'tools',
-    title: 'المساعد والأدوات',
+    titleKey: 'nav.groups.tools',
     items: [
-      { icon: Bot, label: 'المعلم الذكي', path: '/student/ai-tutor' },
-      { icon: BarChart3, label: 'استوديو الرسوم والمخططات', path: '/student/charts-studio' },
-      { icon: Languages, label: 'الترجمة الصوتية الفورية', path: '/student/live-translate' },
+      { icon: Bot, labelKey: 'nav.aiTutor', path: '/student/ai-tutor' },
+      { icon: BarChart3, labelKey: 'nav.chartsStudio', path: '/student/charts-studio' },
+      { icon: Languages, labelKey: 'nav.liveTranslate', path: '/student/live-translate' },
     ],
   },
 ];
 
 const UTILITY_ITEMS: NavItem[] = [
-  { icon: Search, label: 'البحث الشامل', path: '/student/search' },
-  { icon: Bell, label: 'الإشعارات', path: '/student/notifications' },
-  { icon: UserIcon, label: 'حسابي', path: '/student/profile' },
+  { icon: Search, labelKey: 'nav.globalSearch', path: '/student/search' },
+  { icon: Bell, labelKey: 'nav.notifications', path: '/student/notifications' },
+  { icon: UserIcon, labelKey: 'nav.profile', path: '/student/profile' },
 ];
 
-const ALL_SEARCHABLE_ITEMS: Array<NavItem & { groupTitle: string }> = [
+const ALL_SEARCHABLE_ITEMS: Array<NavItem & { groupTitleKey: string }> = [
   ...NAV_GROUPS.flatMap((group) =>
-    group.items.map((item) => ({ ...item, groupTitle: group.title }))
+    group.items.map((item) => ({ ...item, groupTitleKey: group.titleKey }))
   ),
-  ...UTILITY_ITEMS.map((item) => ({ ...item, groupTitle: 'الأدوات والحساب' })),
+  ...UTILITY_ITEMS.map((item) => ({ ...item, groupTitleKey: 'nav.groups.account' })),
 ];
 
 const PRIMARY_BOTTOM_ITEMS: Array<NavItem & { activePaths: string[] }> = [
-  { icon: Home, label: 'الرئيسية', path: '/student', activePaths: ['/student'] },
+  { icon: Home, labelKey: 'nav.home', path: '/student', activePaths: ['/student'] },
   {
     icon: BookOpen,
-    label: 'المنهج',
+    labelKey: 'nav.curriculumShort',
     path: '/student/curriculum',
     activePaths: ['/student/curriculum', '/student/chapter', '/student/unit', '/student/lesson'],
   },
   {
     icon: Database,
-    label: 'التدريب',
+    labelKey: 'nav.practiceShort',
     path: '/student/questions',
     activePaths: [
       '/student/questions',
@@ -167,7 +169,7 @@ const PRIMARY_BOTTOM_ITEMS: Array<NavItem & { activePaths: string[] }> = [
   },
   {
     icon: CheckSquare,
-    label: 'الامتحانات',
+    labelKey: 'nav.exams',
     path: '/student/exams',
     activePaths: [
       '/student/exams',
@@ -185,6 +187,7 @@ export function StudentLayout() {
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
   const { refreshUser } = useAuth();
+  const { t, language } = useTranslation();
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
@@ -201,8 +204,8 @@ export function StudentLayout() {
   const optionRefs = useRef<Array<HTMLAnchorElement | null>>([]);
 
   const persona = useMemo(
-    () => getStudentPersona(user?.gender, user?.fullName),
-    [user?.gender, user?.fullName]
+    () => getStudentPersona(user?.gender, user?.fullName, language),
+    [user?.gender, user?.fullName, language]
   );
 
   // Full-screen exam or assignment player hides outer shell bars to prevent distractions/double headers
@@ -282,30 +285,30 @@ export function StudentLayout() {
   const currentPageMeta = useMemo(() => {
     for (const group of NAV_GROUPS) {
       const matched = group.items.find((item) => isItemActive(item));
-      if (matched) return { groupTitle: group.title, title: matched.label };
+      if (matched) return { groupTitle: t(group.titleKey), title: t(matched.labelKey) };
     }
     const utilMatched = UTILITY_ITEMS.find((item) => isItemActive(item));
-    if (utilMatched) return { groupTitle: 'الحساب والأدوات', title: utilMatched.label };
-    return { groupTitle: 'منصة مِعيار', title: 'مساحة الطالب' };
-  }, [location.pathname]);
+    if (utilMatched) return { groupTitle: t('nav.groups.account'), title: t(utilMatched.labelKey) };
+    return { groupTitle: t('nav.platformName'), title: t('nav.studentSpace') };
+  }, [location.pathname, t]);
 
   const filteredQuickItems = useMemo(() => {
     const q = quickSearch.trim().toLowerCase();
     if (!q) return ALL_SEARCHABLE_ITEMS.slice(0, 6);
-    return ALL_SEARCHABLE_ITEMS.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.groupTitle.toLowerCase().includes(q) ||
-        (item.subtitle && item.subtitle.toLowerCase().includes(q))
-    ).slice(0, 7);
-  }, [quickSearch]);
+    return ALL_SEARCHABLE_ITEMS.filter((item) => {
+      const label = t(item.labelKey).toLowerCase();
+      const groupTitle = t(item.groupTitleKey).toLowerCase();
+      const subtitle = item.subtitleKey ? t(item.subtitleKey).toLowerCase() : '';
+      return label.includes(q) || groupTitle.includes(q) || subtitle.includes(q);
+    }).slice(0, 7);
+  }, [quickSearch, t]);
 
   const buildFullSearchUrl = (raw: string) => {
     const trimmed = raw.trim();
     return trimmed ? `/student/search?q=${encodeURIComponent(trimmed)}` : '/student/search';
   };
 
-  const totalQuickOptions = filteredQuickItems.length + 1; // +1 for "البحث الشامل"
+  const totalQuickOptions = filteredQuickItems.length + 1;
   const activeOptionId =
     isSearchFocused && activeSearchIndex >= 0
       ? `student-quick-search-option-${activeSearchIndex}`
@@ -314,13 +317,13 @@ export function StudentLayout() {
   const liveSearchAnnouncement = useMemo(() => {
     if (!isSearchFocused || !quickSearch.trim()) return '';
     if (filteredQuickItems.length === 0) {
-      return 'لا توجد صفحات مطابقة. يمكنك الانتقال إلى البحث الشامل.';
+      return t('nav.searchNoMatchSr');
     }
     if (filteredQuickItems.length === 1) {
-      return 'تم العثور على نتيجة واحدة.';
+      return t('nav.searchOneResult');
     }
-    return `تم العثور على ${filteredQuickItems.length} نتائج.`;
-  }, [isSearchFocused, quickSearch, filteredQuickItems.length]);
+    return t('nav.searchManyResults', { count: filteredQuickItems.length });
+  }, [isSearchFocused, quickSearch, filteredQuickItems.length, t]);
 
   const navigateAndResetSearch = (targetUrl: string) => {
     navigate(targetUrl);
@@ -404,13 +407,13 @@ export function StudentLayout() {
       applyStudentGenderTheme('student', genderSelection);
       await refreshUser();
     } catch (err: any) {
-      setGenderError(err?.message || 'تعذر حفظ الاختيار، يرجى المحاولة مرة أخرى.');
+      setGenderError(err?.message || t('auth.savePreferenceError'));
     } finally {
       setSavingGender(false);
     }
   };
 
-  const userInitial = user?.fullName?.trim()?.charAt(0) || 'م';
+  const userInitial = user?.fullName?.trim()?.charAt(0) || t('common.brandMonogram');
 
   return (
     <div
@@ -421,20 +424,20 @@ export function StudentLayout() {
     >
       {/* Desktop Grouped Sidebar */}
       <aside
-        aria-label="القائمة الجانبية"
-        className="hidden md:flex w-[264px] flex-col fixed inset-y-0 right-0 border-l border-border-hairline bg-surface-card z-30"
+        aria-label={t('nav.sidebarLabel')}
+        className="hidden md:flex w-[272px] flex-col fixed inset-y-0 start-0 border-e border-border-hairline bg-surface-card shadow-[0_0_28px_-12px_rgba(15,23,42,0.06)] dark:shadow-none z-30"
       >
         {/* Brand Header */}
-        <div className="h-16 px-5 flex items-center gap-3 border-b border-border-hairline shrink-0">
-          <Link to="/student" className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-primary-600 text-white font-cairo font-black text-base flex items-center justify-center shrink-0">
-              م
+        <div className="h-[68px] px-5 flex items-center gap-3 border-b border-border-hairline/90 shrink-0">
+          <Link to="/student" className="flex items-center gap-3 min-w-0 group">
+            <div className="w-9 h-9 rounded-xl bg-primary-600 text-white font-cairo font-black text-base flex items-center justify-center shrink-0 shadow-[0_4px_12px_-3px_rgba(15,23,42,0.22)] transition-transform duration-150 group-hover:scale-[1.03]">
+              {t('common.brandMonogram')}
             </div>
             <div className="min-w-0">
-              <div className="text-lg font-black text-slate-900 font-cairo leading-none tracking-tight">
-                مِعيار
+              <div className="text-lg font-black text-slate-900 dark:text-slate-100 font-cairo leading-none tracking-tight">
+                {t('common.brandName')}
               </div>
-              <p className="text-[11px] text-slate-500 truncate mt-1 leading-none">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1.5 leading-none">
                 {persona.roleLabel}
               </p>
             </div>
@@ -442,11 +445,11 @@ export function StudentLayout() {
         </div>
 
         {/* 5 Organized Navigation Groups */}
-        <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
+        <nav className="flex-1 px-3.5 py-5 space-y-6 overflow-y-auto no-scrollbar">
           {NAV_GROUPS.map((group) => (
-            <div key={group.id} className="space-y-1">
-              <h2 className="px-3 pb-1 text-[11px] font-bold text-slate-500 tracking-wide">
-                {group.title}
+            <div key={group.id} className="space-y-1.5">
+              <h2 className="px-3.5 pb-1 text-[11px] font-bold text-slate-400 dark:text-slate-500 tracking-wide">
+                {t(group.titleKey)}
               </h2>
               <div className="space-y-0.5">
                 {group.items.map((item) => {
@@ -457,19 +460,28 @@ export function StudentLayout() {
                       to={item.path}
                       aria-current={active ? 'page' : undefined}
                       className={cn(
-                        'flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition-colors duration-150 relative',
+                        'group relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13.5px] transition-all duration-150',
                         active
-                          ? 'bg-primary-50 text-primary-700 font-bold'
-                          : 'text-slate-700 font-medium hover:bg-slate-100 hover:text-slate-900'
+                          ? 'bg-primary-50 text-primary-700 font-bold dark:bg-primary-500/15 dark:text-primary-300'
+                          : 'text-slate-600 dark:text-slate-300 font-medium hover:bg-surface-subtle hover:text-slate-900 dark:hover:text-white'
                       )}
                     >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute start-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-e-full bg-primary-600 dark:bg-primary-400"
+                        />
+                      )}
                       <item.icon
+                        strokeWidth={active ? 2.15 : 1.75}
                         className={cn(
-                          'w-4 h-4 shrink-0',
-                          active ? 'text-primary-600' : 'text-slate-400'
+                          'w-[18px] h-[18px] shrink-0 transition-colors duration-150',
+                          active
+                            ? 'text-primary-600 dark:text-primary-400'
+                            : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300'
                         )}
                       />
-                      <span className="truncate flex-1">{item.label}</span>
+                      <span className="truncate flex-1">{t(item.labelKey)}</span>
                     </Link>
                   );
                 })}
@@ -479,50 +491,50 @@ export function StudentLayout() {
         </nav>
 
         {/* Sidebar Footer Account Snapshot */}
-        <div className="p-3 border-t border-border-hairline space-y-1.5 shrink-0">
+        <div className="p-3.5 border-t border-border-hairline/90 space-y-1.5 shrink-0 bg-surface-card">
           <Link
             to="/student/profile"
             className={cn(
-              'flex items-center gap-2.5 px-2.5 py-2 rounded-xl transition-colors duration-150',
+              'flex items-center gap-2.5 px-3 py-2.5 rounded-xl transition-colors duration-150',
               isItemActive(UTILITY_ITEMS[2])
-                ? 'bg-primary-50 text-primary-800'
-                : 'hover:bg-slate-100'
+                ? 'bg-primary-50 text-primary-800 dark:bg-primary-500/15 dark:text-primary-200'
+                : 'hover:bg-surface-subtle'
             )}
           >
-            <div className="w-8 h-8 rounded-lg bg-primary-100 text-primary-800 font-bold text-xs flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-primary-100 dark:bg-primary-500/20 text-primary-800 dark:text-primary-200 font-bold text-xs flex items-center justify-center shrink-0">
               {userInitial}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-slate-900 truncate">
-                {user?.fullName || 'حسابي'}
+              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                {user?.fullName || t('nav.profile')}
               </p>
-              <p className="text-[11px] text-slate-500 truncate tabular-nums">
-                {user?.studentCode || 'إدارة الحساب'}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                {user?.studentCode || t('nav.manageAccount')}
               </p>
             </div>
           </Link>
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 text-danger-700 font-semibold text-xs rounded-xl hover:bg-danger-50 transition-colors duration-150 cursor-pointer"
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 text-danger-700 dark:text-rose-400 font-semibold text-xs rounded-xl hover:bg-danger-50 dark:hover:bg-rose-500/10 transition-colors duration-150 cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
-            تسجيل الخروج
+            <LogOut className="w-4 h-4" strokeWidth={1.75} />
+            {t('common.logout')}
           </button>
         </div>
       </aside>
 
       {/* Content Shell */}
-      <div className="flex-1 min-w-0 md:mr-[264px] flex flex-col min-h-screen">
+      <div className="flex-1 min-w-0 md:ms-[272px] flex flex-col min-h-screen">
         {/* Desktop Unified Top Header (hidden on focused players) */}
         {!isFocusedPlayerRoute && (
-          <header className="hidden md:flex sticky top-0 z-20 h-16 bg-surface-card/95 backdrop-blur-md border-b border-border-hairline px-6 lg:px-8 items-center justify-between gap-4 shrink-0">
+          <header className="hidden md:flex sticky top-0 z-20 h-[68px] backdrop-blur-md bg-surface-card/85 border-b border-border-hairline px-6 lg:px-10 items-center justify-between gap-6 shrink-0">
             {/* Section Breadcrumb */}
             <div className="min-w-0 shrink-0">
-              <div className="text-[11px] font-medium text-slate-500 leading-none">
+              <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500 leading-none">
                 {currentPageMeta.groupTitle}
               </div>
-              <div className="text-sm font-bold font-cairo text-slate-900 leading-snug mt-0.5 truncate">
+              <div className="text-sm font-bold font-cairo text-slate-900 dark:text-slate-100 leading-snug mt-1 truncate">
                 {currentPageMeta.title}
               </div>
             </div>
@@ -530,7 +542,7 @@ export function StudentLayout() {
             {/* Unified Search Field */}
             <div ref={searchBoxRef} className="relative flex-1 max-w-md mx-auto">
               <form onSubmit={handleQuickSearchSubmit} className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={searchInputRef}
                   type="search"
@@ -546,9 +558,9 @@ export function StudentLayout() {
                     if (!isSearchFocused) setIsSearchFocused(true);
                   }}
                   onKeyDown={handleQuickSearchKeyDown}
-                  placeholder="ابحث عن درس، سؤال وزاري، بطاقة أو صفحة..."
-                  aria-label="البحث السريع في المنصة"
-                  className="w-full h-10 pr-10 pl-3.5 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-primary-600 focus:outline-none focus:ring-2 focus:ring-primary-600/15 transition-colors duration-150"
+                  placeholder={t('common.searchPlaceholder')}
+                  aria-label={t('nav.quickSearchAria')}
+                  className="w-full h-10 ps-10 pe-3.5 rounded-xl border border-border-hairline bg-surface-subtle/80 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-surface-card focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/15 transition-all duration-150"
                 />
               </form>
 
@@ -559,13 +571,13 @@ export function StudentLayout() {
               {isSearchFocused && (
                 <div className="absolute top-12 inset-x-0 bg-surface-card border border-border-hairline rounded-2xl shadow-lg overflow-hidden z-40">
                   <div className="px-3.5 py-2 border-b border-slate-100 text-[11px] font-bold text-slate-500 flex items-center justify-between">
-                    <span>{quickSearch.trim() ? 'نتائج الصفحات والأدوات' : 'انتقال سريع'}</span>
-                    <span className="text-slate-400 font-normal">↑↓ للتنقل · Esc للإغلاق</span>
+                    <span>{quickSearch.trim() ? t('nav.pageResults') : t('nav.quickJump')}</span>
+                    <span className="text-slate-400 font-normal">{t('nav.keyboardHint')}</span>
                   </div>
                   <div
                     id="student-quick-search-listbox"
                     role="listbox"
-                    aria-label="نتائج البحث السريع"
+                    aria-label={t('nav.quickSearchResultsAria')}
                   >
                     <div className="py-1 max-h-72 overflow-y-auto">
                       {filteredQuickItems.length > 0 ? (
@@ -608,16 +620,16 @@ export function StudentLayout() {
                                       isHighlighted ? 'text-primary-800' : 'text-slate-800'
                                     )}
                                   >
-                                    {item.label}
+                                    {t(item.labelKey)}
                                   </div>
                                   <div className="text-[11px] text-slate-500 truncate">
-                                    {item.groupTitle}
+                                    {t(item.groupTitleKey)}
                                   </div>
                                 </div>
                               </div>
                               <ArrowLeft
                                 className={cn(
-                                  'w-3.5 h-3.5 shrink-0',
+                                  'w-3.5 h-3.5 shrink-0 ltr:rotate-180',
                                   isHighlighted ? 'text-primary-600' : 'text-slate-300'
                                 )}
                               />
@@ -626,7 +638,7 @@ export function StudentLayout() {
                         })
                       ) : (
                         <div className="px-4 py-4 text-xs text-slate-500 text-center">
-                          لا توجد صفحة مطابقة — جرّب البحث الشامل في المحتوى
+                          {t('nav.noPageMatch')}
                         </div>
                       )}
                     </div>
@@ -653,31 +665,32 @@ export function StudentLayout() {
                     >
                       <span>
                         {quickSearch.trim()
-                          ? `البحث الشامل عن «${quickSearch.trim()}»`
-                          : 'البحث الشامل في الدروس والأسئلة والبطاقات'}
+                          ? t('nav.fullSearchFor', { query: quickSearch.trim() })
+                          : t('nav.fullSearchDefault')}
                       </span>
-                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
                     </Link>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Right Controls: Notifications + Account Menu */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* End Controls: LanguageSwitcher + Notifications + Account Menu */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <LanguageSwitcher />
               <Link
                 to="/student/notifications"
-                aria-label="الإشعارات"
+                aria-label={t('nav.notifications')}
                 className={cn(
-                  'w-10 h-10 rounded-xl flex items-center justify-center transition-colors duration-150 relative',
+                  'w-10 h-10 rounded-xl border border-transparent flex items-center justify-center transition-all duration-150 relative',
                   isItemActive(UTILITY_ITEMS[1])
-                    ? 'bg-primary-50 text-primary-700'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-primary-50 text-primary-700 border-primary-100 dark:bg-primary-500/15 dark:text-primary-300 dark:border-primary-500/30'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-surface-subtle hover:border-border-hairline hover:text-slate-900 dark:hover:text-white'
                 )}
               >
                 <div className="relative">
-                  <Bell className="w-5 h-5" />
-                  <NotificationBadge className="-top-2 -right-2 border-2 border-white" />
+                  <Bell className="w-[19px] h-[19px]" strokeWidth={1.75} />
+                  <NotificationBadge className="-top-2 -end-2 border-2 border-surface-card" />
                 </div>
               </Link>
 
@@ -687,15 +700,16 @@ export function StudentLayout() {
                   onClick={() => setIsAccountMenuOpen((prev) => !prev)}
                   aria-expanded={isAccountMenuOpen}
                   aria-haspopup="menu"
-                  className="h-10 pl-2.5 pr-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center gap-2 transition-colors duration-150 cursor-pointer"
+                  className="h-10 pe-3 ps-1.5 rounded-xl border border-border-hairline bg-surface-card/90 hover:bg-surface-subtle flex items-center gap-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 cursor-pointer"
                 >
                   <div className="w-7 h-7 rounded-lg bg-primary-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
                     {userInitial}
                   </div>
-                  <span className="text-xs font-bold text-slate-800 max-w-[130px] truncate">
-                    {user?.fullName || 'حسابي'}
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 max-w-[130px] truncate">
+                    {user?.fullName || t('nav.profile')}
                   </span>
                   <ChevronDown
+                    strokeWidth={1.75}
                     className={cn(
                       'w-3.5 h-3.5 text-slate-400 transition-transform duration-150',
                       isAccountMenuOpen && 'rotate-180'
@@ -706,13 +720,13 @@ export function StudentLayout() {
                 {isAccountMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute left-0 top-12 w-56 bg-surface-card border border-border-hairline rounded-2xl shadow-lg p-1.5 z-40"
+                    className="absolute end-0 top-12 w-56 bg-surface-card border border-border-hairline rounded-2xl shadow-[0_12px_32px_-8px_rgba(15,23,42,0.12)] dark:shadow-[0_16px_40px_-10px_rgba(0,0,0,0.5)] p-1.5 z-40"
                   >
-                    <div className="px-3 py-2 border-b border-slate-100 mb-1">
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        {user?.fullName || 'طالب مِعيار'}
+                    <div className="px-3 py-2 border-b border-border-hairline/70 mb-1">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {user?.fullName || t('nav.miyarStudent')}
                       </p>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {persona.roleLabel}
                       </p>
                     </div>
@@ -722,7 +736,7 @@ export function StudentLayout() {
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       <UserIcon className="w-4 h-4 text-slate-400" />
-                      حسابي والإعدادات
+                      {t('nav.profileSettings')}
                     </Link>
                     <Link
                       role="menuitem"
@@ -730,7 +744,7 @@ export function StudentLayout() {
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       <TrendingUp className="w-4 h-4 text-slate-400" />
-                      تقدّمي وتحليلاتي
+                      {t('nav.progress')}
                     </Link>
                     <Link
                       role="menuitem"
@@ -738,7 +752,7 @@ export function StudentLayout() {
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       <Bell className="w-4 h-4 text-slate-400" />
-                      الإشعارات
+                      {t('nav.notifications')}
                     </Link>
                     <div className="border-t border-slate-100 my-1" />
                     <button
@@ -748,7 +762,7 @@ export function StudentLayout() {
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-danger-700 hover:bg-danger-50 transition-colors cursor-pointer"
                     >
                       <LogOut className="w-4 h-4" />
-                      تسجيل الخروج
+                      {t('common.logout')}
                     </button>
                   </div>
                 )}
@@ -759,51 +773,52 @@ export function StudentLayout() {
 
         {/* Mobile Compact Top Header (hidden during focused exam/assignment player) */}
         {!isFocusedPlayerRoute && (
-          <header className="md:hidden fixed top-0 inset-x-0 z-40 h-14 pt-safe bg-surface-card/95 backdrop-blur-md border-b border-border-hairline px-3 flex items-center justify-between gap-2">
+          <header className="md:hidden fixed top-0 inset-x-0 z-40 min-h-14 pt-safe backdrop-blur-md bg-surface-card/85 border-b border-border-hairline px-3.5 flex items-center justify-between gap-2 overflow-x-hidden">
             <Link to="/student" className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-primary-600 text-white font-cairo font-black text-base flex items-center justify-center shrink-0">
-                م
+              <div className="w-9 h-9 rounded-xl bg-primary-600 text-white font-cairo font-black text-base flex items-center justify-center shrink-0 shadow-[0_3px_10px_-2px_rgba(15,23,42,0.2)]">
+                {t('common.brandMonogram')}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-base font-black font-cairo text-slate-900 leading-none">
-                    مِعيار
+                  <span className="text-base font-black font-cairo text-slate-900 dark:text-slate-100 leading-none">
+                    {t('common.brandName')}
                   </span>
-                  <span className="text-[11px] font-semibold text-slate-500 leading-none whitespace-nowrap">
-                    · {persona.isFemale ? 'طالبة' : 'طالب'}
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-none whitespace-nowrap">
+                    · {persona.isFemale ? t('common.femaleStudent') : t('common.student')}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 truncate leading-tight mt-0.5">
-                  {user?.fullName || 'السادس العلمي'}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight mt-0.5">
+                  {user?.fullName || t('nav.sixthScientific')}
                 </p>
               </div>
             </Link>
 
             <div className="flex items-center gap-1 shrink-0">
+              <LanguageSwitcher className="h-9 px-2.5" />
               <Link
                 to="/student/search"
-                aria-label="البحث الشامل"
-                className="w-11 h-11 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition-colors"
+                aria-label={t('nav.globalSearch')}
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-surface-subtle active:bg-slate-200/70 transition-colors"
               >
-                <Search className="w-5 h-5" />
+                <Search className="w-[19px] h-[19px]" strokeWidth={1.75} />
               </Link>
               <Link
                 to="/student/notifications"
-                aria-label="الإشعارات"
-                className="w-11 h-11 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition-colors relative"
+                aria-label={t('nav.notifications')}
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-surface-subtle active:bg-slate-200/70 transition-colors relative"
               >
                 <div className="relative">
-                  <Bell className="w-5 h-5" />
-                  <NotificationBadge className="-top-1.5 -right-1.5 border-2 border-white" />
+                  <Bell className="w-[19px] h-[19px]" strokeWidth={1.75} />
+                  <NotificationBadge className="-top-1.5 -end-1.5 border-2 border-surface-card" />
                 </div>
               </Link>
               <button
                 type="button"
                 onClick={() => setIsDrawerOpen(true)}
-                aria-label="فتح القائمة الكاملة"
-                className="w-11 h-11 rounded-xl flex items-center justify-center text-slate-800 bg-slate-100 hover:bg-slate-200 transition-colors"
+                aria-label={t('nav.openMenu')}
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-800 dark:text-slate-100 bg-surface-subtle hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-border-hairline/70 transition-colors"
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-[19px] h-[19px]" strokeWidth={1.75} />
               </button>
             </div>
           </header>
@@ -826,10 +841,10 @@ export function StudentLayout() {
       {/* Mobile Bottom 5-Tab Navigation */}
       {!isFocusedPlayerRoute && (
         <nav
-          aria-label="التنقل الرئيسي"
-          className="md:hidden fixed bottom-0 left-0 right-0 bg-surface-card/95 backdrop-blur-md border-t border-border-hairline pb-safe z-40"
+          aria-label={t('nav.bottomNavLabel')}
+          className="md:hidden fixed bottom-0 left-0 right-0 backdrop-blur-md bg-surface-card/88 border-t border-border-hairline shadow-[0_-4px_20px_-6px_rgba(15,23,42,0.06)] dark:shadow-[0_-6px_24px_-6px_rgba(0,0,0,0.4)] pb-safe z-40 overflow-x-hidden"
         >
-          <div className="grid grid-cols-5 h-16">
+          <div className="grid grid-cols-5 h-[66px] max-w-full px-1">
             {PRIMARY_BOTTOM_ITEMS.map((item) => {
               const active = isBottomItemActive(item);
               return (
@@ -839,16 +854,33 @@ export function StudentLayout() {
                   onClick={() => setIsDrawerOpen(false)}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors relative',
-                    active ? 'text-primary-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+                    'min-w-0 flex flex-col items-center justify-center gap-1 min-h-[48px] transition-colors relative px-0.5',
+                    active
+                      ? 'text-primary-700 dark:text-primary-300 font-bold'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   )}
                 >
                   {active && (
-                    <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-primary-600" />
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 inset-x-4 h-[2.5px] rounded-b-full bg-primary-600 dark:bg-primary-400"
+                    />
                   )}
-                  <item.icon className="w-5 h-5" />
-                  <span className="text-[11px] leading-none truncate max-w-[92%]">
-                    {item.label}
+                  <span
+                    className={cn(
+                      'flex items-center justify-center rounded-full px-3 py-1 transition-colors duration-150',
+                      active
+                        ? 'bg-primary-50 dark:bg-primary-500/15'
+                        : 'bg-transparent'
+                    )}
+                  >
+                    <item.icon
+                      className="w-[19px] h-[19px]"
+                      strokeWidth={active ? 2.2 : 1.75}
+                    />
+                  </span>
+                  <span className="text-[11px] leading-none truncate max-w-full">
+                    {t(item.labelKey)}
                   </span>
                 </Link>
               );
@@ -859,15 +891,32 @@ export function StudentLayout() {
               onClick={() => setIsDrawerOpen((prev) => !prev)}
               aria-expanded={isDrawerOpen}
               className={cn(
-                'flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors relative',
-                isMoreTabActive ? 'text-primary-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+                'min-w-0 flex flex-col items-center justify-center gap-1 min-h-[48px] transition-colors relative px-0.5 cursor-pointer',
+                isMoreTabActive
+                  ? 'text-primary-700 dark:text-primary-300 font-bold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               )}
             >
               {isMoreTabActive && (
-                <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-primary-600" />
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-4 h-[2.5px] rounded-b-full bg-primary-600 dark:bg-primary-400"
+                />
               )}
-              <LayoutGrid className="w-5 h-5" />
-              <span className="text-[11px] leading-none">القائمة</span>
+              <span
+                className={cn(
+                  'flex items-center justify-center rounded-full px-3 py-1 transition-colors duration-150',
+                  isMoreTabActive
+                    ? 'bg-primary-50 dark:bg-primary-500/15'
+                    : 'bg-transparent'
+                )}
+              >
+                <LayoutGrid
+                  className="w-[19px] h-[19px]"
+                  strokeWidth={isMoreTabActive ? 2.2 : 1.75}
+                />
+              </span>
+              <span className="text-[11px] leading-none truncate max-w-full">{t('nav.menu')}</span>
             </button>
           </div>
         </nav>
@@ -875,12 +924,12 @@ export function StudentLayout() {
 
       {/* Mobile Full Grouped Drawer Sheet */}
       {isDrawerOpen && (
-        <div className="md:hidden fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label="قائمة التنقل الكاملة">
+        <div className="md:hidden fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label={t('nav.fullMenuDialog')}>
           <div
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px]"
             onClick={() => setIsDrawerOpen(false)}
           />
-          <div className="relative z-10 w-[86vw] max-w-sm h-full bg-surface-card shadow-2xl flex flex-col mr-auto border-r border-border-hairline">
+          <div className="relative z-10 w-[86vw] max-w-sm h-full bg-surface-card shadow-2xl flex flex-col me-auto border-e border-border-hairline">
             <div className="p-4 border-b border-border-hairline flex items-center justify-between gap-3 bg-primary-50/40">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-11 h-11 rounded-2xl bg-primary-600 text-white font-cairo font-black text-lg flex items-center justify-center shrink-0">
@@ -888,7 +937,7 @@ export function StudentLayout() {
                 </div>
                 <div className="min-w-0">
                   <p className="font-bold font-cairo text-slate-900 text-sm truncate">
-                    {user?.fullName || 'طالب مِعيار'}
+                    {user?.fullName || t('nav.miyarStudent')}
                   </p>
                   <p className="text-xs text-primary-700 font-semibold truncate">
                     {persona.roleLabel}
@@ -903,7 +952,7 @@ export function StudentLayout() {
               <button
                 type="button"
                 onClick={() => setIsDrawerOpen(false)}
-                aria-label="إغلاق القائمة"
+                aria-label={t('nav.closeMenu')}
                 className="w-11 h-11 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -913,10 +962,10 @@ export function StudentLayout() {
             <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
               {NAV_GROUPS.map((group) => (
                 <div key={group.id} className="space-y-1">
-                  <h2 className="px-3 pb-1 text-[11px] font-bold text-slate-500 tracking-wide">
-                    {group.title}
+                  <h2 className="px-3.5 pb-1 text-[11px] font-bold text-slate-400 dark:text-slate-500 tracking-wide">
+                    {t(group.titleKey)}
                   </h2>
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     {group.items.map((item) => {
                       const active = isItemActive(item);
                       return (
@@ -925,20 +974,27 @@ export function StudentLayout() {
                           to={item.path}
                           onClick={() => setIsDrawerOpen(false)}
                           className={cn(
-                            'flex items-center justify-between gap-3 px-3.5 min-h-[46px] rounded-xl text-sm transition-colors',
+                            'relative flex items-center justify-between gap-3 px-3.5 min-h-[46px] rounded-xl text-sm transition-colors',
                             active
-                              ? 'bg-primary-50 text-primary-700 font-bold'
-                              : 'text-slate-700 font-medium hover:bg-slate-50 active:bg-slate-100'
+                              ? 'bg-primary-50 text-primary-700 font-bold dark:bg-primary-500/15 dark:text-primary-300'
+                              : 'text-slate-700 dark:text-slate-200 font-medium hover:bg-surface-subtle active:bg-slate-100'
                           )}
                         >
+                          {active && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute start-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-e-full bg-primary-600 dark:bg-primary-400"
+                            />
+                          )}
                           <div className="flex items-center gap-3 min-w-0">
                             <item.icon
+                              strokeWidth={active ? 2.15 : 1.75}
                               className={cn(
                                 'w-5 h-5 shrink-0',
-                                active ? 'text-primary-600' : 'text-slate-400'
+                                active ? 'text-primary-600 dark:text-primary-400' : 'text-slate-400 dark:text-slate-500'
                               )}
                             />
-                            <span className="truncate">{item.label}</span>
+                            <span className="truncate">{t(item.labelKey)}</span>
                           </div>
                         </Link>
                       );
@@ -947,9 +1003,9 @@ export function StudentLayout() {
                 </div>
               ))}
 
-              <div className="space-y-1 pt-2 border-t border-slate-100">
-                <h2 className="px-3 pb-1 text-[11px] font-bold text-slate-500 tracking-wide">
-                  الأدوات والحساب
+              <div className="space-y-1 pt-2 border-t border-border-hairline/70">
+                <h2 className="px-3.5 pb-1 text-[11px] font-bold text-slate-400 dark:text-slate-500 tracking-wide">
+                  {t('nav.groups.account')}
                 </h2>
                 {UTILITY_ITEMS.map((item) => {
                   const active = isItemActive(item);
@@ -959,20 +1015,27 @@ export function StudentLayout() {
                       to={item.path}
                       onClick={() => setIsDrawerOpen(false)}
                       className={cn(
-                        'flex items-center justify-between gap-3 px-3.5 min-h-[46px] rounded-xl text-sm transition-colors',
+                        'relative flex items-center justify-between gap-3 px-3.5 min-h-[46px] rounded-xl text-sm transition-colors',
                         active
-                          ? 'bg-primary-50 text-primary-700 font-bold'
-                          : 'text-slate-700 font-medium hover:bg-slate-50 active:bg-slate-100'
+                          ? 'bg-primary-50 text-primary-700 font-bold dark:bg-primary-500/15 dark:text-primary-300'
+                          : 'text-slate-700 dark:text-slate-200 font-medium hover:bg-surface-subtle active:bg-slate-100'
                       )}
                     >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute start-0 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-e-full bg-primary-600 dark:bg-primary-400"
+                        />
+                      )}
                       <div className="flex items-center gap-3 min-w-0">
                         <item.icon
+                          strokeWidth={active ? 2.15 : 1.75}
                           className={cn(
                             'w-5 h-5 shrink-0',
-                            active ? 'text-primary-600' : 'text-slate-400'
+                            active ? 'text-primary-600 dark:text-primary-400' : 'text-slate-400 dark:text-slate-500'
                           )}
                         />
-                        <span className="truncate">{item.label}</span>
+                        <span className="truncate">{t(item.labelKey)}</span>
                       </div>
                       {item.path === '/student/notifications' && (
                         <NotificationBadge className="static translate-x-0 translate-y-0" />
@@ -983,14 +1046,18 @@ export function StudentLayout() {
               </div>
             </div>
 
-            <div className="p-3.5 border-t border-border-hairline bg-slate-50/70 pb-safe">
+            <div className="p-3.5 border-t border-border-hairline bg-slate-50/70 pb-safe space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-bold text-slate-600">{t('common.languageLabel')}</span>
+                <LanguageSwitcher variant="full" />
+              </div>
               <button
                 type="button"
                 onClick={handleLogout}
                 className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 rounded-xl bg-white border border-danger-200 text-danger-700 font-bold text-sm hover:bg-danger-50 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
-                تسجيل الخروج
+                {t('common.logout')}
               </button>
             </div>
           </div>
@@ -1003,13 +1070,13 @@ export function StudentLayout() {
           <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-slate-200 space-y-5 font-cairo">
             <div className="text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-primary-50 text-primary-600 flex items-center justify-center mx-auto font-black text-xl border border-primary-100">
-                م
+                {t('common.brandMonogram')}
               </div>
               <h2 className="text-xl font-black text-slate-900">
-                تخصيص ألوان وأسلوب المنصة
+                {t('auth.selectGenderTitle')}
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-tajawal">
-                اختر صفتك ليقوم نظام مِعيار بتخصيص لوحة الألوان وطريقة الخطاب داخل المنصة تلقائياً:
+                {t('auth.selectGenderDesc')}
               </p>
             </div>
 
@@ -1018,7 +1085,7 @@ export function StudentLayout() {
                 type="button"
                 onClick={() => handlePickOnboardingGender('male')}
                 className={cn(
-                  'min-h-[112px] p-4 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2',
+                  'min-h-[112px] p-4 rounded-2xl border-2 text-start transition-all flex flex-col justify-between gap-2',
                   genderSelection === 'male'
                     ? 'border-[#1d4ed8] bg-[#eff6ff] shadow-sm'
                     : 'border-slate-200 bg-white hover:border-slate-300'
@@ -1031,9 +1098,9 @@ export function StudentLayout() {
                   )}
                 </div>
                 <div>
-                  <div className="font-black text-base text-slate-900">طالب (ذكر)</div>
+                  <div className="font-black text-base text-slate-900">{t('auth.maleOption')}</div>
                   <div className="text-[11px] text-slate-600 font-tajawal mt-0.5">
-                    أزرق كحلي وأسلوب موجّه للطلاب
+                    {t('auth.maleOptionDesc')}
                   </div>
                 </div>
               </button>
@@ -1042,7 +1109,7 @@ export function StudentLayout() {
                 type="button"
                 onClick={() => handlePickOnboardingGender('female')}
                 className={cn(
-                  'min-h-[112px] p-4 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2',
+                  'min-h-[112px] p-4 rounded-2xl border-2 text-start transition-all flex flex-col justify-between gap-2',
                   genderSelection === 'female'
                     ? 'border-[#be185d] bg-[#fdf2f8] shadow-sm'
                     : 'border-slate-200 bg-white hover:border-slate-300'
@@ -1055,9 +1122,9 @@ export function StudentLayout() {
                   )}
                 </div>
                 <div>
-                  <div className="font-black text-base text-slate-900">طالبة (أنثى)</div>
+                  <div className="font-black text-base text-slate-900">{t('auth.femaleOption')}</div>
                   <div className="text-[11px] text-slate-600 font-tajawal mt-0.5">
-                    وردي برغندي وأسلوب موجّه للطالبات
+                    {t('auth.femaleOptionDesc')}
                   </div>
                 </div>
               </button>
@@ -1076,10 +1143,10 @@ export function StudentLayout() {
               {savingGender ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  جاري حفظ التخصيص...
+                  {t('auth.savingPreference')}
                 </>
               ) : (
-                'اعتماد التخصيص والدخول للمنصة'
+                t('auth.savePreference')
               )}
             </button>
           </div>

@@ -5,9 +5,12 @@ import { assignmentService } from '../../services/assignmentService';
 import { examService } from '../../services/examService';
 import { useAuthStore } from '../../store/authStore';
 import { parseSafeDate } from '../../lib/dateUtils';
+import { useTranslation } from '../../i18n';
 
 export function StudentCalendar() {
   const { user } = useAuthStore();
+  const { language } = useTranslation();
+  const isEn = language === 'en';
   const navigate = useNavigate();
   const [events, setEvents] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -48,8 +51,10 @@ export function StudentCalendar() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-3xl font-bold font-cairo text-slate-900">التقويم</h1>
-        <p className="text-slate-500 mt-1">تتبع مواعيد الواجبات والامتحانات القادمة</p>
+        <h1 className="text-3xl font-bold font-cairo text-slate-900">{isEn ? 'Calendar' : 'التقويم'}</h1>
+        <p className="text-slate-500 mt-1">
+          {isEn ? 'Track upcoming assignment and exam deadlines' : 'تتبع مواعيد الواجبات والامتحانات القادمة'}
+        </p>
       </div>
       
       <CalendarView 

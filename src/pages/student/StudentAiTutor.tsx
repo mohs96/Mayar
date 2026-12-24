@@ -6,6 +6,7 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import { useAuthStore } from '../../store/authStore';
 import { getStudentPersona } from '../../lib/genderPersona';
+import { useTranslation } from '../../i18n';
 import {
   aiTutorService,
   AiConversation,
@@ -50,23 +51,28 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 
-const TEACHING_MODES: Array<{ id: TeachingMode; label: string; desc: string }> = [
-  { id: 'socratic', label: 'سقراطي', desc: 'تدرج وتلميحات تقودك للحل' },
-  { id: 'simple', label: 'مبسط', desc: 'شرح من الصفر بأمثلة سهلة' },
-  { id: 'detailed', label: 'تفصيلي', desc: 'قانون ثم تعويض خطوة بخطوة' },
-  { id: 'advanced', label: 'وزاري متقدم', desc: 'فخاخ وزارية وحالات خاصة' },
-  { id: 'mistake_check', label: 'فحص خطوة', desc: 'تشخيص أخطاء حلك بدقة' },
-  { id: 'experiment', label: 'تجربة علمية', desc: 'أدوات ومشاهدة واستنتاج' },
-];
-
 type WorkspaceTool = 'none' | 'whiteboard' | 'grapher' | 'practice' | 'equation';
 
 export function StudentAiTutor() {
   const { user } = useAuthStore();
+  const { t, language } = useTranslation();
+  const isEn = language === 'en';
   const [searchParams] = useSearchParams();
   const persona = useMemo(
-    () => getStudentPersona(user?.gender, user?.fullName),
-    [user?.gender, user?.fullName]
+    () => getStudentPersona(user?.gender, user?.fullName, language),
+    [user?.gender, user?.fullName, language]
+  );
+
+  const teachingModes = useMemo<Array<{ id: TeachingMode; label: string; desc: string }>>(
+    () => [
+      { id: 'socratic', label: isEn ? 'Socratic' : 'سقراطي', desc: isEn ? 'Guided hints that lead you to the answer' : 'تدرج وتلميحات تقودك للحل' },
+      { id: 'simple', label: isEn ? 'Simple' : 'مبسط', desc: isEn ? 'Step-by-step from basics with easy examples' : 'شرح من الصفر بأمثلة سهلة' },
+      { id: 'detailed', label: isEn ? 'Detailed' : 'تفصيلي', desc: isEn ? 'Formula then full substitution steps' : 'قانون ثم تعويض خطوة بخطوة' },
+      { id: 'advanced', label: isEn ? 'Ministerial' : 'وزاري متقدم', desc: isEn ? 'Exam traps and edge cases' : 'فخاخ وزارية وحالات خاصة' },
+      { id: 'mistake_check', label: isEn ? 'Check Step' : 'فحص خطوة', desc: isEn ? 'Diagnose mistakes in your work' : 'تشخيص أخطاء حلك بدقة' },
+      { id: 'experiment', label: isEn ? 'Experiment' : 'تجربة علمية', desc: isEn ? 'Tools, observation, and conclusion' : 'أدوات ومشاهدة واستنتاج' },
+    ],
+    [isEn]
   );
 
   // Conversations & Messages
@@ -162,7 +168,7 @@ export function StudentAiTutor() {
         await selectConversation(convList[0].id);
       }
     } catch (err: any) {
-      setErrorBanner(err.message || 'تعذر تحميل بيانات المدرس الذكي.');
+      setErrorBanner(err.message || t('aiTutor.errorGeneric'));
     }
   }
 
@@ -189,11 +195,11 @@ export function StudentAiTutor() {
         setActiveGraphSpec(lastStructured.structuredResponse.graphSpec);
       }
     } catch (err: any) {
-      setErrorBanner(err.message || 'تعذر تحميل سجل المحادثة.');
+      setErrorBanner(err.message || (isEn ? 'Could not load conversation history.' : 'تعذر تحميل سجل المحادثة.'));
     }
   }
 
-  async function handleStartNewConversation(title = 'جلسة دراسية جديدة') {
+  async function handleStartNewConversation(title = isEn ? 'New study session' : 'جلسة دراسية جديدة') {
     setErrorBanner(null);
     try {
       const created = await aiTutorService.startConversation(title, eduContext);
@@ -204,7 +210,7 @@ export function StudentAiTutor() {
       setActiveGraphSpec(null);
       return created.id;
     } catch (err: any) {
-      setErrorBanner(err.message || 'تعذر إنشاء محادثة جديدة.');
+      setErrorBanner(err.message || (isEn ? 'Could not create a new chat.' : 'تعذر إنشاء محادثة جديدة.'));
       return null;
     }
   }
@@ -219,7 +225,7 @@ export function StudentAiTutor() {
         setMessages([]);
       }
     } catch (err: any) {
-      setErrorBanner(err.message || 'تعذر حذف المحادثة.');
+      setErrorBanner(err.message || (isEn ? 'Could not delete conversation.' : 'تعذر حذف المحادثة.'));
     }
   }
 
@@ -227,7 +233,7 @@ export function StudentAiTutor() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 6 * 1024 * 1024) {
-      setErrorBanner('حجم الصورة يجب أن يكون أقل من 6 ميجابايت.');
+      setErrorBanner(isEn ? 'Image size must be under 6 MB.' : 'حجم الصورة يجب أن يكون أقل من 6 ميجابايت.');
       return;
     }
     const reader = new FileReader();
@@ -254,7 +260,7 @@ export function StudentAiTutor() {
 
     if (SpeechRecognitionCtor && !navigator.mediaDevices?.getUserMedia) {
       const rec = new SpeechRecognitionCtor();
-      rec.lang = 'ar-IQ';
+      rec.lang = language === 'en' ? 'en-US' : 'ar-IQ';
       rec.interimResults = false;
       setIsRecording(true);
       rec.onresult = (event: any) => {
@@ -268,7 +274,7 @@ export function StudentAiTutor() {
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setErrorBanner('المتصفح الحالي لا يدعم الميكروفون.');
+      setErrorBanner(t('aiTutor.voiceNotSupported'));
       return;
     }
 
@@ -291,7 +297,7 @@ export function StudentAiTutor() {
             );
             if (text) setInputValue((prev) => (prev ? `${prev} ${text}` : text));
           } catch (err: any) {
-            setErrorBanner(err.message || 'تعذر تحويل الصوت إلى نص.');
+            setErrorBanner(err.message || (isEn ? 'Could not transcribe audio.' : 'تعذر تحويل الصوت إلى نص.'));
           }
         };
         reader.readAsDataURL(blob);
@@ -300,7 +306,7 @@ export function StudentAiTutor() {
       recorder.start();
       setIsRecording(true);
     } catch {
-      setErrorBanner('يرجى السماح بالوصول للميكروفون لاستخدام الإدخال الصوتي.');
+      setErrorBanner(isEn ? 'Please allow microphone access for voice input.' : 'يرجى السماح بالوصول للميكروفون لاستخدام الإدخال الصوتي.');
     }
   };
 
@@ -324,7 +330,7 @@ export function StudentAiTutor() {
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text.replace(/\$+/g, ''));
-        utter.lang = 'ar-SA';
+        utter.lang = language === 'en' ? 'en-US' : 'ar-SA';
         utter.onend = () => setSpeakingMsgIdx(null);
         utter.onerror = () => setSpeakingMsgIdx(null);
         window.speechSynthesis.speak(utter);
@@ -346,12 +352,12 @@ export function StudentAiTutor() {
     setErrorBanner(null);
     let convId = currentConvId;
     if (!convId) {
-      convId = await handleStartNewConversation(text.slice(0, 40) || 'سؤال مصور');
+      convId = await handleStartNewConversation(text.slice(0, 40) || (isEn ? 'Image question' : 'سؤال مصور'));
     }
 
     const userMessage: AiMessage = {
       role: 'user',
-      content: text || 'أرفقت صورة لحل أو سؤال، أرجو فحصه وشرحه.',
+      content: text || (isEn ? 'I attached an image of a question or solution. Please review and explain it.' : 'أرفقت صورة لحل أو سؤال، أرجو فحصه وشرحه.'),
       hasImage: Boolean(imgToSend),
       createdAtIso: new Date().toISOString(),
     };
@@ -398,7 +404,7 @@ export function StudentAiTutor() {
         });
       }
     } catch (err: any) {
-      setErrorBanner(err.message || 'تعذر الاتصال بالمعلم الذكي حالياً.');
+      setErrorBanner(err.message || t('aiTutor.errorGeneric'));
     } finally {
       setIsTyping(false);
     }
@@ -419,10 +425,10 @@ export function StudentAiTutor() {
   const quotaPct = quota ? Math.min(100, Math.round((quota.used / Math.max(1, quota.limit)) * 100)) : 0;
 
   const starterActions = [
-    { label: 'اشرح الدرس الحالي خطوة بخطوة', mode: 'detailed' as TeachingMode },
-    { label: 'اختبر فهمي بسؤال منهجي تفاعلي', mode: 'socratic' as TeachingMode },
-    { label: 'نبّهني على الأفخاخ الوزارية في هذا الموضوع', mode: 'advanced' as TeachingMode },
-    { label: 'أرني خطوات تجربة علمية في هذا الفصل', mode: 'experiment' as TeachingMode },
+    { label: isEn ? 'Explain the current lesson step by step' : 'اشرح الدرس الحالي خطوة بخطوة', mode: 'detailed' as TeachingMode },
+    { label: isEn ? 'Quiz my understanding interactively' : 'اختبر فهمي بسؤال منهجي تفاعلي', mode: 'socratic' as TeachingMode },
+    { label: isEn ? 'Highlight ministerial traps in this topic' : 'نبّهني على الأفخاخ الوزارية في هذا الموضوع', mode: 'advanced' as TeachingMode },
+    { label: isEn ? 'Walk me through a guided lab/experiment' : 'أرني خطوات تجربة علمية في هذا الفصل', mode: 'experiment' as TeachingMode },
   ];
 
   return (
@@ -439,7 +445,7 @@ export function StudentAiTutor() {
       <aside
         className={`${
           isSidebarOpen
-            ? 'fixed inset-y-0 right-0 z-50 w-[86vw] max-w-80 flex rounded-none sm:rounded-l-2xl'
+            ? 'fixed inset-y-0 start-0 z-50 w-[86vw] max-w-80 flex rounded-none sm:rounded-e-2xl'
             : 'hidden lg:flex lg:w-80 rounded-2xl'
         } bg-white border border-slate-200 flex-col overflow-hidden shrink-0 shadow-xs`}
       >
@@ -452,12 +458,12 @@ export function StudentAiTutor() {
             className="flex-1 gap-1.5 text-xs min-h-[40px] h-10"
           >
             <MessageSquarePlus className="w-4 h-4" />
-            جلسة تعليمية جديدة
+            {t('aiTutor.newChat')}
           </Button>
           <button
             type="button"
             onClick={() => setIsSidebarOpen(false)}
-            aria-label="إغلاق القائمة الجانبية"
+            aria-label={t('aiTutor.closeSidebar')}
             className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 shrink-0"
           >
             <X className="w-4 h-4" />
@@ -469,7 +475,7 @@ export function StudentAiTutor() {
           {quota && (
             <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-slate-700">الحصة اليومية</span>
+                <span className="font-bold text-slate-700">{isEn ? 'Daily quota' : 'الحصة اليومية'}</span>
                 <span className="font-mono font-bold text-slate-900 tabular-nums">
                   {quota.used} / {quota.limit}
                 </span>
@@ -483,7 +489,7 @@ export function StudentAiTutor() {
                 />
               </div>
               <p className="text-[10px] text-slate-500 tabular-nums">
-                المتبقي اليوم: {quota.remaining} رسالة
+                {t('aiTutor.quotaRemaining')}: {quota.remaining} {isEn ? 'messages' : 'رسالة'}
               </p>
             </div>
           )}
@@ -502,102 +508,112 @@ export function StudentAiTutor() {
           {memory && (
             <div className="p-3 rounded-xl border border-indigo-100 bg-indigo-50/40 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                  <Brain className="w-4 h-4 text-indigo-600" />
-                  ذاكرتك التعليمية
-                </span>
-                <Link to="/student/study-plan" className="text-[10px] font-bold text-primary-700 hover:underline">
-                  خطتي الدراسية
-                </Link>
-              </div>
-
-              {memory.weakTopics.length > 0 && (
-                <div className="space-y-1">
-                  <span className="text-[10px] font-bold text-rose-700 block">موضوعات تحتاج تقوية:</span>
-                  {memory.weakTopics.slice(0, 3).map((w) => (
-                    <button
-                      key={w.topic}
-                      type="button"
-                      onClick={() => handleSend(`قوّني في موضوع (${w.topic}) لأن دقتي الحالية ${w.accuracy}%`)}
-                      className="w-full text-right px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-[11px] text-slate-800 flex items-center justify-between"
-                    >
-                      <span className="truncate">{w.topic}</span>
-                      <span className="text-rose-700 font-bold tabular-nums shrink-0">{w.accuracy}%</span>
-                    </button>
-                  ))}
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <Brain className="w-4 h-4 text-indigo-600" />
+                    {t('aiTutor.memoryTitle')}
+                  </span>
+                  <Link to="/student/study-plan" className="text-[10px] font-bold text-primary-700 hover:underline">
+                    {isEn ? 'My Study Plan' : 'خطتي الدراسية'}
+                  </Link>
                 </div>
-              )}
 
-              {memory.recurringMistakes.length > 0 && (
-                <div className="space-y-1">
-                  <span className="text-[10px] font-bold text-amber-800 block">أخطاء متكررة للمراجعة:</span>
-                  {memory.recurringMistakes.slice(0, 2).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() =>
-                        handleSend(
-                          `راجع معي خطئي المتكرر في (${m.topic}) من فئة (${m.category}): ${m.diagnosis}`,
-                          'mistake_check'
-                        )
-                      }
-                      className="w-full text-right px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 hover:bg-amber-50 text-[11px] text-slate-700 truncate"
-                    >
-                      {m.topic}: {m.category}
-                    </button>
-                  ))}
-                </div>
-              )}
+                {memory.weakTopics.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold text-rose-700 block">{t('aiTutor.memoryWeaknesses')}:</span>
+                    {memory.weakTopics.slice(0, 3).map((w) => (
+                      <button
+                        key={w.topic}
+                        type="button"
+                        onClick={() =>
+                          handleSend(
+                            isEn
+                              ? `Help strengthen my understanding of (${w.topic}) since my current accuracy is ${w.accuracy}%`
+                              : `قوّني في موضوع (${w.topic}) لأن دقتي الحالية ${w.accuracy}%`
+                          )
+                        }
+                        className="w-full text-start px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-[11px] text-slate-800 flex items-center justify-between"
+                      >
+                        <span className="truncate">{w.topic}</span>
+                        <span className="text-rose-700 font-bold tabular-nums shrink-0">{w.accuracy}%</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-              {memory.masteredTopics.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {memory.masteredTopics.slice(0, 3).map((m) => (
-                    <span
-                      key={m.topic}
-                      className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-semibold"
-                    >
-                      ✓ {m.topic}
+                {memory.recurringMistakes.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold text-amber-800 block">
+                      {isEn ? 'Recurring mistakes to review:' : 'أخطاء متكررة للمراجعة:'}
                     </span>
-                  ))}
-                </div>
+                    {memory.recurringMistakes.slice(0, 2).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          handleSend(
+                            isEn
+                              ? `Review my recurring mistake in (${m.topic}) [${m.category}]: ${m.diagnosis}`
+                              : `راجع معي خطئي المتكرر في (${m.topic}) من فئة (${m.category}): ${m.diagnosis}`,
+                            'mistake_check'
+                          )
+                        }
+                        className="w-full text-start px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 hover:bg-amber-50 text-[11px] text-slate-700 truncate"
+                      >
+                        {m.topic}: {m.category}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {memory.masteredTopics.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {memory.masteredTopics.slice(0, 3).map((m) => (
+                      <span
+                        key={m.topic}
+                        className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-semibold"
+                      >
+                        ✓ {m.topic}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Conversations History */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-bold text-slate-500 block">{t('aiTutor.conversations')}</span>
+              {conversations.length === 0 ? (
+                <p className="text-[11px] text-slate-400 py-2">{t('aiTutor.noChats')}</p>
+              ) : (
+                conversations.map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => {
+                      selectConversation(c.id);
+                      setIsSidebarOpen(false);
+                    }}
+                    className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                      currentConvId === c.id
+                        ? 'bg-primary-50 text-primary-900 font-bold border border-primary-200'
+                        : 'hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <span className="truncate flex-1">{c.title}</span>
+                    <button
+                      type="button"
+                      aria-label={t('aiTutor.deleteChat')}
+                      onClick={(e) => handleDeleteConversation(c.id, e)}
+                      className="opacity-80 lg:opacity-0 lg:group-hover:opacity-100 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 transition-opacity shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
               )}
             </div>
-          )}
-
-          {/* Conversations History */}
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-bold text-slate-500 block">الجلسات المحفوظة</span>
-            {conversations.length === 0 ? (
-              <p className="text-[11px] text-slate-400 py-2">لا توجد محادثات سابقة بعد.</p>
-            ) : (
-              conversations.map((c) => (
-                <div
-                  key={c.id}
-                  onClick={() => {
-                    selectConversation(c.id);
-                    setIsSidebarOpen(false);
-                  }}
-                  className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition-colors ${
-                    currentConvId === c.id
-                      ? 'bg-primary-50 text-primary-900 font-bold border border-primary-200'
-                      : 'hover:bg-slate-100 text-slate-700'
-                  }`}
-                >
-                  <span className="truncate flex-1">{c.title}</span>
-                  <button
-                    type="button"
-                    aria-label="حذف المحادثة"
-                    onClick={(e) => handleDeleteConversation(c.id, e)}
-                    className="opacity-80 lg:opacity-0 lg:group-hover:opacity-100 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 transition-opacity shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))
-            )}
           </div>
-        </div>
-      </aside>
+        </aside>
 
       {/* Main Studio Area */}
       <main className="flex-1 min-w-0 w-full bg-white rounded-2xl border border-slate-200 flex flex-col overflow-hidden shadow-xs">
@@ -608,9 +624,9 @@ export function StudentAiTutor() {
               <button
                 type="button"
                 onClick={() => setIsSidebarOpen(true)}
-                aria-label="إعدادات المنهج والذاكرة"
+                aria-label={t('aiTutor.openSidebar')}
                 className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 shrink-0"
-                title="إعدادات المنهج والذاكرة"
+                title={t('aiTutor.openSidebar')}
               >
                 <SlidersHorizontal className="w-4 h-4" />
               </button>
@@ -620,16 +636,16 @@ export function StudentAiTutor() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
                   <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
-                    مُعلّم مِعيار الذكي
+                    {isEn ? 'Miyar AI Tutor' : 'مُعلّم مِعيار الذكي'}
                   </h1>
                   <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md truncate max-w-[160px] sm:max-w-none">
-                    {eduContext.subjectName || 'المنهج العراقي'}
+                    {isEn ? 'Iraqi Curriculum' : eduContext.subjectName || 'المنهج العراقي'}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 truncate">
-                  {eduContext.gradeName} • {eduContext.branchName}
+                  {isEn ? '6th Preparatory • Scientific Math' : `${eduContext.gradeName} • ${eduContext.branchName}`}
                   {eduContext.lessonTitle ? ` • ${eduContext.lessonTitle}` : ''}
-                  {eduContext.pageNumber ? ` • صفحة ${eduContext.pageNumber}` : ''}
+                  {eduContext.pageNumber ? ` • ${t('aiTutor.sourcePage')} ${eduContext.pageNumber}` : ''}
                 </p>
               </div>
             </div>
@@ -646,7 +662,7 @@ export function StudentAiTutor() {
                 }`}
               >
                 <Presentation className="w-3.5 h-3.5" />
-                السبورة
+                {isEn ? 'Whiteboard' : 'السبورة'}
               </button>
               <button
                 type="button"
@@ -658,7 +674,7 @@ export function StudentAiTutor() {
                 }`}
               >
                 <LineChart className="w-3.5 h-3.5" />
-                راسم الدوال
+                {isEn ? 'Grapher' : 'راسم الدوال'}
               </button>
               <button
                 type="button"
@@ -670,7 +686,7 @@ export function StudentAiTutor() {
                 }`}
               >
                 <Target className="w-3.5 h-3.5" />
-                تدريب ووزاريات
+                {isEn ? 'Practice' : 'تدريب ووزاريات'}
               </button>
               <button
                 type="button"
@@ -682,14 +698,14 @@ export function StudentAiTutor() {
                 }`}
               >
                 <Calculator className="w-3.5 h-3.5" />
-                محرر المعادلات
+                {isEn ? 'Equations' : 'محرر المعادلات'}
               </button>
             </div>
           </div>
 
           {/* Teaching Mode Selector Bar */}
           <div className="w-full max-w-full min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {TEACHING_MODES.map((m) => (
+            {teachingModes.map((m) => (
               <button
                 key={m.id}
                 type="button"
@@ -779,7 +795,7 @@ export function StudentAiTutor() {
                       setTeachingMode(act.mode);
                       handleSend(act.label, act.mode);
                     }}
-                    className="min-h-[48px] p-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-primary-50 hover:border-primary-200 text-right text-xs font-semibold text-slate-800 transition-colors"
+                    className="min-h-[48px] p-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-primary-50 hover:border-primary-200 text-start text-xs font-semibold text-slate-800 transition-colors"
                   >
                     {act.label}
                   </button>
@@ -804,17 +820,17 @@ export function StudentAiTutor() {
                 <div
                   className={`min-w-0 max-w-[88%] rounded-2xl p-3.5 sm:p-4 space-y-3 overflow-x-auto ${
                     msg.role === 'user'
-                      ? 'bg-primary-600 text-white rounded-tr-none'
-                      : 'bg-slate-50 border border-slate-200 text-slate-800 rounded-tl-none'
+                      ? 'bg-primary-600 text-white rounded-ss-none'
+                      : 'bg-slate-50 border border-slate-200 text-slate-800 rounded-se-none'
                   }`}
                 >
                   {msg.hasImage && msg.role === 'user' && (
                     <span className="inline-block text-[10px] bg-white/20 px-2 py-0.5 rounded font-semibold">
-                      مرفق صورة مسألة/سبورة
+                      {isEn ? 'Attached problem / board image' : 'مرفق صورة مسألة/سبورة'}
                     </span>
                   )}
 
-                  <div className={`prose prose-sm max-w-none rtl ${msg.role === 'user' ? 'prose-invert' : 'prose-slate'}`}>
+                  <div className={`prose prose-sm max-w-none ${msg.role === 'user' ? 'prose-invert' : 'prose-slate'}`}>
                     <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
                       {msg.content}
                     </ReactMarkdown>
@@ -828,7 +844,7 @@ export function StudentAiTutor() {
                         <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
                           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                           <div>
-                            <strong className="block mb-0.5">تنبيه الأمانة المنهجية:</strong>
+                            <strong className="block mb-0.5">{isEn ? 'Source Fidelity Notice:' : 'تنبيه الأمانة المنهجية:'}</strong>
                             <span>{sr.insufficientSourceNotice}</span>
                           </div>
                         </div>
@@ -839,7 +855,7 @@ export function StudentAiTutor() {
                         <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2.5">
                           <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4 text-primary-600" />
-                            خطوات الشرح والحل:
+                            {isEn ? 'Explanation & solution steps:' : 'خطوات الشرح والحل:'}
                           </h4>
                           <div className="space-y-2">
                             {sr.steps.map((st, sIdx) => (
@@ -847,7 +863,7 @@ export function StudentAiTutor() {
                                 <div className="font-bold text-slate-800">
                                   {st.stepNumber || sIdx + 1}. {st.title}
                                 </div>
-                                <div className="text-slate-700 prose prose-xs max-w-none rtl">
+                                <div className="text-slate-700 prose prose-xs max-w-none">
                                   <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
                                     {st.explanation || ''}
                                   </ReactMarkdown>
@@ -870,11 +886,11 @@ export function StudentAiTutor() {
                         <div className="bg-emerald-50/60 rounded-xl border border-emerald-200 p-3.5 space-y-2 text-xs text-slate-800">
                           <div className="font-bold text-emerald-950 flex items-center gap-1.5">
                             <FlaskConical className="w-4 h-4 text-emerald-700" />
-                            تجربة علمية: {sr.experimentGuide.title}
+                            {isEn ? 'Experiment:' : 'تجربة علمية:'} {sr.experimentGuide.title}
                           </div>
                           {sr.experimentGuide.materials?.length > 0 && (
                             <p>
-                              <strong>الأدوات:</strong> {sr.experimentGuide.materials.join('، ')}
+                              <strong>{isEn ? 'Materials:' : 'الأدوات:'}</strong> {sr.experimentGuide.materials.join(isEn ? ', ' : '، ')}
                             </p>
                           )}
                           {sr.experimentGuide.steps?.length > 0 && (
@@ -885,13 +901,13 @@ export function StudentAiTutor() {
                             </ol>
                           )}
                           <p>
-                            <strong>المشاهدة:</strong> {sr.experimentGuide.observation}
+                            <strong>{isEn ? 'Observation:' : 'المشاهدة:'}</strong> {sr.experimentGuide.observation}
                           </p>
                           <p>
-                            <strong>الاستنتاج:</strong> {sr.experimentGuide.conclusion}
+                            <strong>{isEn ? 'Conclusion:' : 'الاستنتاج:'}</strong> {sr.experimentGuide.conclusion}
                           </p>
                           <p className="text-amber-800 font-semibold">
-                            <strong>السلامة:</strong> {sr.experimentGuide.safetyNote}
+                            <strong>{isEn ? 'Safety:' : 'السلامة:'}</strong> {sr.experimentGuide.safetyNote}
                           </p>
                         </div>
                       )}
@@ -900,7 +916,7 @@ export function StudentAiTutor() {
                       {Array.isArray(sr.hints) && sr.hints.length > 0 && (
                         <div className="bg-amber-50/60 rounded-xl border border-amber-200 p-3 text-xs text-amber-950 space-y-1">
                           <span className="font-bold flex items-center gap-1.5">
-                            <Lightbulb className="w-3.5 h-3.5 text-amber-600" /> تلميحات مساعدة:
+                            <Lightbulb className="w-3.5 h-3.5 text-amber-600" /> {isEn ? 'Helpful hints:' : 'تلميحات مساعدة:'}
                           </span>
                           <ul className="list-disc list-inside space-y-0.5">
                             {sr.hints.map((h, hIdx) => (
@@ -913,7 +929,7 @@ export function StudentAiTutor() {
                       {/* Interactive Comprehension Check */}
                       {sr.comprehensionCheck?.question && (
                         <div className="bg-indigo-50/60 rounded-xl border border-indigo-200 p-3.5 space-y-2 text-xs">
-                          <span className="font-bold text-indigo-950 block">تحقق من فهمك السريع:</span>
+                          <span className="font-bold text-indigo-950 block">{isEn ? 'Quick comprehension check:' : 'تحقق من فهمك السريع:'}</span>
                           <p className="text-slate-800 font-medium">{sr.comprehensionCheck.question}</p>
                           {sr.comprehensionCheck.options && sr.comprehensionCheck.options.length > 0 && (
                             <div className="flex flex-wrap gap-1.5 pt-1">
@@ -921,7 +937,7 @@ export function StudentAiTutor() {
                                 <button
                                   key={oIdx}
                                   type="button"
-                                  onClick={() => handleSend(`إجابتي على سؤال التحقق هي: ${opt}`)}
+                                  onClick={() => handleSend(isEn ? `My answer to the check question is: ${opt}` : `إجابتي على سؤال التحقق هي: ${opt}`)}
                                   className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-600 hover:text-white text-slate-800 font-medium transition-colors"
                                 >
                                   {opt}
@@ -936,7 +952,7 @@ export function StudentAiTutor() {
                       {Array.isArray(sr.citations) && sr.citations.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
                           <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                            <BookOpen className="w-3.5 h-3.5" /> المصادر:
+                            <BookOpen className="w-3.5 h-3.5" /> {t('aiTutor.sourcesTitle')}:
                           </span>
                           {sr.citations.map((cit, cIdx) => {
                             const pillClasses = `inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
@@ -944,14 +960,14 @@ export function StudentAiTutor() {
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                                 : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                             }`;
-                            const label = `${cit.sourceTitle}${cit.pageNumber ? ` (ص ${cit.pageNumber})` : ''}`;
+                            const label = `${cit.sourceTitle}${cit.pageNumber ? ` (${isEn ? 'p.' : 'ص'} ${cit.pageNumber})` : ''}`;
 
                             return cit.textbookId ? (
                               <Link
                                 key={cIdx}
                                 to={`/student/textbooks/${cit.textbookId}${cit.pageNumber ? `?page=${cit.pageNumber}` : ''}`}
                                 className={pillClasses}
-                                title="فتح الصفحة في الكتاب المنهجي الرقمي"
+                                title={isEn ? 'Open page in digital textbook' : 'فتح الصفحة في الكتاب المنهجي الرقمي'}
                               >
                                 {cit.verifiedOfficial && <ShieldCheck className="w-3 h-3" />}
                                 <span className="underline decoration-dotted underline-offset-2">{label}</span>
@@ -979,7 +995,7 @@ export function StudentAiTutor() {
                               className="px-2.5 py-1 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center gap-1"
                             >
                               <Presentation className="w-3.5 h-3.5 text-primary-600" />
-                              عرض على السبورة
+                              {isEn ? 'Show on whiteboard' : 'عرض على السبورة'}
                             </button>
                           )}
                           {sr.graphSpec?.expression && (
@@ -992,7 +1008,7 @@ export function StudentAiTutor() {
                               className="px-2.5 py-1 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center gap-1"
                             >
                               <LineChart className="w-3.5 h-3.5 text-emerald-600" />
-                              ارسم الدالة
+                              {isEn ? 'Plot function' : 'ارسم الدالة'}
                             </button>
                           )}
                         </div>
@@ -1006,7 +1022,7 @@ export function StudentAiTutor() {
                                 ? 'bg-primary-50 border-primary-300 text-primary-700'
                                 : 'bg-white border-slate-200 text-slate-500 hover:text-slate-800'
                             }`}
-                            title="استماع للشرح صوتياً"
+                            title={t('aiTutor.speak')}
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                           </button>
@@ -1018,7 +1034,7 @@ export function StudentAiTutor() {
                                 ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                                 : 'bg-white border-slate-200 text-slate-500 hover:text-emerald-700'
                             }`}
-                            title="شرح مفيد"
+                            title={t('aiTutor.helpful')}
                           >
                             <ThumbsUp className="w-3.5 h-3.5" />
                           </button>
@@ -1030,7 +1046,7 @@ export function StudentAiTutor() {
                                 ? 'bg-rose-50 border-rose-300 text-rose-700'
                                 : 'bg-white border-slate-200 text-slate-500 hover:text-rose-700'
                             }`}
-                            title="يحتاج توضيحاً أكثر"
+                            title={t('aiTutor.notHelpful')}
                           >
                             <ThumbsDown className="w-3.5 h-3.5" />
                           </button>
@@ -1048,8 +1064,8 @@ export function StudentAiTutor() {
               <div className="w-8 h-8 shrink-0 rounded-lg bg-slate-900 text-white flex items-center justify-center">
                 <Bot className="w-4 h-4" />
               </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl rounded-tl-none px-4 py-3 text-xs text-slate-600">
-                جاري التفكير والرجوع إلى المصادر المنهجية...
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl rounded-se-none px-4 py-3 text-xs text-slate-600">
+                {t('aiTutor.thinking')}
               </div>
             </div>
           )}
@@ -1063,10 +1079,10 @@ export function StudentAiTutor() {
               <div className="flex items-center gap-2">
                 <img
                   src={attachedImage.dataUrl}
-                  alt="معاينة المرفق"
+                  alt={isEn ? 'Attachment preview' : 'معاينة المرفق'}
                   className="w-10 h-10 object-cover rounded border border-slate-300"
                 />
-                <span className="text-slate-700 font-medium">صورة مرفقة جاهزة للتحليل</span>
+                <span className="text-slate-700 font-medium">{isEn ? 'Attached image ready for analysis' : 'صورة مرفقة جاهزة للتحليل'}</span>
               </div>
               <button
                 type="button"
@@ -1096,7 +1112,7 @@ export function StudentAiTutor() {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isTyping}
-              title="إرفاق صورة مسألة أو ورقة حل"
+              title={t('aiTutor.attachImage')}
               className="w-10 h-10 flex items-center justify-center rounded-lg text-slate-500 hover:text-primary-700 hover:bg-slate-100 shrink-0"
             >
               <ImagePlus className="w-4 h-4" />
@@ -1105,7 +1121,7 @@ export function StudentAiTutor() {
               type="button"
               onClick={handleToggleVoiceInput}
               disabled={isTyping}
-              title={isRecording ? 'إيقاف التسجيل' : 'سؤال صوتي'}
+              title={isRecording ? t('aiTutor.stopVoice') : t('aiTutor.voiceInput')}
               className={`w-10 h-10 flex items-center justify-center rounded-lg transition-colors shrink-0 ${
                 isRecording
                   ? 'bg-rose-100 text-rose-700'
@@ -1119,7 +1135,7 @@ export function StudentAiTutor() {
               type="text"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              placeholder={`اسأل معلم ${eduContext.subjectName || 'مِعيار'}...`}
+              placeholder={t('aiTutor.askPlaceholder')}
               className="flex-1 min-w-0 bg-transparent border-none focus:outline-none px-2 py-2 text-base sm:text-sm text-slate-800"
               disabled={isTyping}
             />
@@ -1132,7 +1148,7 @@ export function StudentAiTutor() {
               disabled={(!inputValue.trim() && !attachedImage) || isTyping}
             >
               <Send className="w-4 h-4 rtl:-scale-x-100" />
-              <span className="hidden sm:inline text-xs font-bold">إرسال</span>
+              <span className="hidden sm:inline text-xs font-bold">{t('aiTutor.send')}</span>
             </Button>
           </form>
         </div>

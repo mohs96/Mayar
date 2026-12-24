@@ -30,10 +30,14 @@ import {
   Check,
   Clock,
 } from 'lucide-react';
+import { useTranslation } from '../../i18n';
 
 type SupTab = 'kpis' | 'students' | 'questions' | 'curriculum' | 'teachers' | 'reports';
 
 export function SupervisorDashboard() {
+  const { language } = useTranslation();
+  const isEn = language === 'en';
+  const dateLocale = isEn ? 'en-US' : 'ar-IQ';
   const [activeTab, setActiveTab] = useState<SupTab>('kpis');
   const [overview, setOverview] = useState<any>(null);
   const [studentsData, setStudentsData] = useState<any>({ groups: [], students: [] });
@@ -91,7 +95,7 @@ export function SupervisorDashboard() {
         setRecommendations(rRes.recommendations || []);
       }
     } catch (err: any) {
-      setError(err.message || 'تعذر تحميل بيانات الإشراف التربوي.');
+      setError(err.message || (isEn ? 'Failed to load supervisor dashboard data.' : 'تعذر تحميل بيانات الإشراف التربوي.'));
     } finally {
       setLoading(false);
     }
@@ -126,7 +130,11 @@ export function SupervisorDashboard() {
         errorType: reviewDecision === 'error_reported' ? reviewErrorType : 'none',
         notes: reviewNotes,
       });
-      setActionMsg(`تم حفظ المراجعة التربوية لـ «${reviewTarget.title}».`);
+      setActionMsg(
+        isEn
+          ? `Review saved for "${reviewTarget.title}".`
+          : `تم حفظ المراجعة التربوية لـ «${reviewTarget.title}».`
+      );
       setReviewTarget(null);
       setReviewNotes('');
       await loadAll();
@@ -140,7 +148,7 @@ export function SupervisorDashboard() {
   const handleResolveReview = async (reviewId: string) => {
     try {
       await supervisorService.resolveReview(reviewId);
-      setActionMsg('تم تعليم الخطأ العلمي/التربوي كمعالج.');
+      setActionMsg(isEn ? 'Issue marked as resolved.' : 'تم تعليم الخطأ العلمي/التربوي كمعالج.');
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -166,7 +174,11 @@ export function SupervisorDashboard() {
         priority: recPriority,
         notifyParent: recTargetType === 'student' && recNotifyParent,
       });
-      setActionMsg('تم إرسال التوصية التربوية وإشعار المستهدف بنجاح.');
+      setActionMsg(
+        isEn
+          ? 'Recommendation sent and recipient notified successfully.'
+          : 'تم إرسال التوصية التربوية وإشعار المستهدف بنجاح.'
+      );
       setRecTitle('');
       setRecMessage('');
       const rRes = await supervisorService.getRecommendations();
@@ -182,7 +194,9 @@ export function SupervisorDashboard() {
     return (
       <div className="py-24 flex flex-col items-center justify-center gap-3">
         <Loader2 className="w-8 h-8 animate-spin text-primary-600" />
-        <p className="text-sm text-slate-500">جاري تحميل منظومة الإشراف التربوي...</p>
+        <p className="text-sm text-slate-500">
+          {isEn ? 'Loading educational supervision workspace...' : 'جاري تحميل منظومة الإشراف التربوي...'}
+        </p>
       </div>
     );
   }
@@ -193,9 +207,13 @@ export function SupervisorDashboard() {
       <Card className="max-w-2xl mx-auto mt-10 border-amber-200 bg-amber-50/40">
         <CardContent className="p-8 text-center space-y-3">
           <ShieldAlert className="w-12 h-12 text-amber-600 mx-auto" />
-          <h2 className="text-xl font-bold font-cairo text-slate-900">حسابك بانتظار تعيين النطاق الإشرافي</h2>
+          <h2 className="text-xl font-bold font-cairo text-slate-900">
+            {isEn ? 'Awaiting Supervision Scope Assignment' : 'حسابك بانتظار تعيين النطاق الإشرافي'}
+          </h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            لحماية خصوصية البيانات الأكاديمية، لا يظهر أي طلاب أو أساتذة قبل أن تقوم إدارة المنصة بتعيين المدارس أو المجموعات أو المواد المصرح لك بالإشراف عليها.
+            {isEn
+              ? 'To protect academic privacy, no students or teachers are visible until platform admins assign your authorized schools, groups, or subjects.'
+              : 'لحماية خصوصية البيانات الأكاديمية، لا يظهر أي طلاب أو أساتذة قبل أن تقوم إدارة المنصة بتعيين المدارس أو المجموعات أو المواد المصرح لك بالإشراف عليها.'}
           </p>
         </CardContent>
       </Card>
@@ -219,29 +237,39 @@ export function SupervisorDashboard() {
       {/* Scope Status Banner */}
       <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 print:hidden">
         <div className="min-w-0">
-          <h2 className="text-base sm:text-lg font-bold font-cairo text-slate-900">النطاق الإشرافي المعتمد</h2>
+          <h2 className="text-base sm:text-lg font-bold font-cairo text-slate-900">
+            {isEn ? 'Approved Supervision Scope' : 'النطاق الإشرافي المعتمد'}
+          </h2>
           <p className="text-xs text-slate-600 mt-1 leading-relaxed break-words">
             {scope?.scopeMode === 'all'
-              ? 'صلاحية شاملة لجميع المدارس والمجموعات والمواد'
+              ? isEn ? 'Full access to all schools, groups, and subjects' : 'صلاحية شاملة لجميع المدارس والمجموعات والمواد'
               : [
-                  scope?.allowedSchools?.length ? `المدارس: ${scope.allowedSchools.join('، ')}` : '',
-                  scope?.allowedGroupIds?.length ? `المجموعات: ${scope.allowedGroupIds.length}` : '',
-                  scope?.allowedGradeIds?.length ? `الصفوف: ${scope.allowedGradeIds.join('، ')}` : '',
-                  scope?.allowedSubjectIds?.length ? `المواد: ${scope.allowedSubjectIds.length}` : '',
+                  scope?.allowedSchools?.length
+                    ? `${isEn ? 'Schools' : 'المدارس'}: ${scope.allowedSchools.join(isEn ? ', ' : '، ')}`
+                    : '',
+                  scope?.allowedGroupIds?.length
+                    ? `${isEn ? 'Groups' : 'المجموعات'}: ${scope.allowedGroupIds.length}`
+                    : '',
+                  scope?.allowedGradeIds?.length
+                    ? `${isEn ? 'Grades' : 'الصفوف'}: ${scope.allowedGradeIds.join(isEn ? ', ' : '، ')}`
+                    : '',
+                  scope?.allowedSubjectIds?.length
+                    ? `${isEn ? 'Subjects' : 'المواد'}: ${scope.allowedSubjectIds.length}`
+                    : '',
                 ]
                   .filter(Boolean)
-                  .join(' • ') || 'نطاق مقيد'}
+                  .join(' • ') || (isEn ? 'Restricted scope' : 'نطاق مقيد')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => supervisorService.downloadCsvReport()} className="gap-1.5 min-h-[42px] flex-1 sm:flex-none">
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-            تصدير CSV (Excel)
+            {isEn ? 'Export CSV (Excel)' : 'تصدير CSV (Excel)'}
           </Button>
           <Button size="sm" variant="outline" onClick={() => window.print()} className="gap-1.5 min-h-[42px] flex-1 sm:flex-none">
             <Printer className="w-4 h-4" />
-            طباعة التقرير
+            {isEn ? 'Print Report' : 'طباعة التقرير'}
           </Button>
         </div>
       </div>
@@ -256,12 +284,12 @@ export function SupervisorDashboard() {
       {/* Navigation Tabs */}
       <div className="w-full max-w-full min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 pb-3 print:hidden">
         {[
-          { id: 'kpis', label: 'المؤشرات ونسب النجاح', icon: BarChart3 },
-          { id: 'students', label: `الطلاب والمجموعات (${studentsData.students?.length || 0})`, icon: Users },
-          { id: 'questions', label: `جودة الأسئلة (${questions.filter((q) => q.flagged).length} ملاحظة)`, icon: Database },
-          { id: 'curriculum', label: 'مراجعة المناهج والأخطاء', icon: BookOpen },
-          { id: 'teachers', label: 'الأساتذة والتوصيات', icon: GraduationCap },
-          { id: 'reports', label: 'سجل التدقيق والاعتماد', icon: CheckCircle2 },
+          { id: 'kpis', label: isEn ? 'KPIs & Pass Rates' : 'المؤشرات ونسب النجاح', icon: BarChart3 },
+          { id: 'students', label: isEn ? `Students & Groups (${studentsData.students?.length || 0})` : `الطلاب والمجموعات (${studentsData.students?.length || 0})`, icon: Users },
+          { id: 'questions', label: isEn ? `Question Quality (${questions.filter((q) => q.flagged).length} flagged)` : `جودة الأسئلة (${questions.filter((q) => q.flagged).length} ملاحظة)`, icon: Database },
+          { id: 'curriculum', label: isEn ? 'Curriculum Review' : 'مراجعة المناهج والأخطاء', icon: BookOpen },
+          { id: 'teachers', label: isEn ? 'Teachers & Advice' : 'الأساتذة والتوصيات', icon: GraduationCap },
+          { id: 'reports', label: isEn ? 'Audit Trail' : 'سجل التدقيق والاعتماد', icon: CheckCircle2 },
         ].map((t) => (
           <button
             key={t.id}
@@ -284,34 +312,44 @@ export function SupervisorDashboard() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Card>
               <CardContent className="p-4">
-                <p className="text-xs text-slate-500">الطلاب ضمن النطاق</p>
+                <p className="text-xs text-slate-500">{isEn ? 'Students in Scope' : 'الطلاب ضمن النطاق'}</p>
                 <p className="text-2xl font-black text-slate-900 tabular-nums mt-1">{overview.kpis.totalStudents}</p>
-                <p className="text-[11px] text-slate-500 mt-1">في {overview.kpis.activeGroups} مجموعة</p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {isEn ? `Across ${overview.kpis.activeGroups} groups` : `في ${overview.kpis.activeGroups} مجموعة`}
+                </p>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
-                <p className="text-xs text-slate-500">متوسط الدرجات ونسبة النجاح</p>
+                <p className="text-xs text-slate-500">{isEn ? 'Avg. Score & Pass Rate' : 'متوسط الدرجات ونسبة النجاح'}</p>
                 <p className="text-2xl font-black text-emerald-700 tabular-nums mt-1">
-                  {overview.kpis.averageScore}% <span className="text-sm font-bold text-slate-500">/ {overview.kpis.passRate}% نجاح</span>
+                  {overview.kpis.averageScore}%{' '}
+                  <span className="text-sm font-bold text-slate-500">
+                    / {overview.kpis.passRate}% {isEn ? 'pass' : 'نجاح'}
+                  </span>
                 </p>
-                <p className="text-[11px] text-slate-500 mt-1">من {overview.kpis.totalExamsTaken} امتحان منجز</p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {isEn ? `From ${overview.kpis.totalExamsTaken} exams` : `من ${overview.kpis.totalExamsTaken} امتحان منجز`}
+                </p>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
-                <p className="text-xs text-slate-500">متوسط الإتقان الأكاديمي</p>
+                <p className="text-xs text-slate-500">{isEn ? 'Avg. Academic Mastery' : 'متوسط الإتقان الأكاديمي'}</p>
                 <p className="text-2xl font-black text-primary-700 tabular-nums mt-1">{overview.kpis.averageMastery}%</p>
-                <p className="text-[11px] text-slate-500 mt-1">عبر موضوعات المنهج</p>
+                <p className="text-[11px] text-slate-500 mt-1">{isEn ? 'Across curriculum topics' : 'عبر موضوعات المنهج'}</p>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
-                <p className="text-xs text-slate-500">أخطاء ومراجعات المنهج</p>
+                <p className="text-xs text-slate-500">{isEn ? 'Curriculum Issues & Reviews' : 'أخطاء ومراجعات المنهج'}</p>
                 <p className="text-2xl font-black text-amber-700 tabular-nums mt-1">
-                  {overview.kpis.unresolvedErrors} <span className="text-sm font-bold text-slate-500">/ {overview.kpis.pendingReviews} تعديل</span>
+                  {overview.kpis.unresolvedErrors}{' '}
+                  <span className="text-sm font-bold text-slate-500">
+                    / {overview.kpis.pendingReviews} {isEn ? 'pending' : 'تعديل'}
+                  </span>
                 </p>
-                <p className="text-[11px] text-slate-500 mt-1">غير معالجة بعد</p>
+                <p className="text-[11px] text-slate-500 mt-1">{isEn ? 'Not yet resolved' : 'غير معالجة بعد'}</p>
               </CardContent>
             </Card>
           </div>
@@ -319,16 +357,18 @@ export function SupervisorDashboard() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 min-w-0">
             <Card className="min-w-0">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base font-cairo">توزيع درجات الامتحانات ضمن النطاق</CardTitle>
+                <CardTitle className="text-base font-cairo">
+                  {isEn ? 'Exam Score Distribution' : 'توزيع درجات الامتحانات ضمن النطاق'}
+                </CardTitle>
               </CardHeader>
-              <CardContent className="h-64 sm:h-72 min-w-0">
+              <CardContent className="h-64 sm:h-72 min-w-0" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={overview.scoreDistribution}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis dataKey="range" tick={{ fontSize: 12 }} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                     <Tooltip />
-                    <Bar dataKey="count" name="عدد المحاولات" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="count" name={isEn ? 'Attempts' : 'عدد المحاولات'} fill="#2563eb" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -336,11 +376,15 @@ export function SupervisorDashboard() {
 
             <Card className="min-w-0">
               <CardHeader className="pb-2">
-                <CardTitle className="text-base font-cairo">متوسط الدرجة ونسبة النجاح حسب المجموعة</CardTitle>
+                <CardTitle className="text-base font-cairo">
+                  {isEn ? 'Average Score & Pass Rate by Group' : 'متوسط الدرجة ونسبة النجاح حسب المجموعة'}
+                </CardTitle>
               </CardHeader>
-              <CardContent className="h-64 sm:h-72 min-w-0">
+              <CardContent className="h-64 sm:h-72 min-w-0" dir="ltr">
                 {overview.groupPerformance.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-sm text-slate-400">لا توجد محاولات امتحانية مسجلة بعد</div>
+                  <div className="h-full flex items-center justify-center text-sm text-slate-400">
+                    {isEn ? 'No exam attempts recorded yet' : 'لا توجد محاولات امتحانية مسجلة بعد'}
+                  </div>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={overview.groupPerformance}>
@@ -348,8 +392,8 @@ export function SupervisorDashboard() {
                       <XAxis dataKey="groupName" tick={{ fontSize: 11 }} />
                       <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                       <Tooltip />
-                      <Bar dataKey="averageScore" name="متوسط الدرجة (%)" fill="#059669" radius={[6, 6, 0, 0]} />
-                      <Bar dataKey="passRate" name="نسبة النجاح (%)" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                      <Bar dataKey="averageScore" name={isEn ? 'Avg. Score (%)' : 'متوسط الدرجة (%)'} fill="#059669" radius={[6, 6, 0, 0]} />
+                      <Bar dataKey="passRate" name={isEn ? 'Pass Rate (%)' : 'نسبة النجاح (%)'} fill="#6366f1" radius={[6, 6, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 )}
@@ -368,10 +412,12 @@ export function SupervisorDashboard() {
                 <Card key={g.id}>
                   <CardContent className="p-4">
                     <p className="font-bold text-slate-900">{g.name}</p>
-                    <p className="text-xs text-slate-500 mt-1 tabular-nums">{g.studentCount} طالب</p>
+                    <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                      {isEn ? `${g.studentCount} students` : `${g.studentCount} طالب`}
+                    </p>
                     <div className="flex items-center justify-between text-xs mt-3 pt-2 border-t border-slate-100">
-                      <span>متوسط الدرجات: <strong>{g.averageScore}%</strong></span>
-                      <span>الإتقان: <strong>{g.averageMastery}%</strong></span>
+                      <span>{isEn ? 'Avg:' : 'متوسط الدرجات:'} <strong>{g.averageScore}%</strong></span>
+                      <span>{isEn ? 'Mastery:' : 'الإتقان:'} <strong>{g.averageMastery}%</strong></span>
                     </div>
                   </CardContent>
                 </Card>
@@ -382,9 +428,11 @@ export function SupervisorDashboard() {
           <Card>
             <CardHeader>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <CardTitle className="text-lg font-cairo">الطلاب ضمن النطاق ({filteredStudents.length})</CardTitle>
+                <CardTitle className="text-lg font-cairo">
+                  {isEn ? `Students in Scope (${filteredStudents.length})` : `الطلاب ضمن النطاق (${filteredStudents.length})`}
+                </CardTitle>
                 <Input
-                  placeholder="بحث باسم الطالب أو المدرسة أو المجموعة..."
+                  placeholder={isEn ? 'Search student, school, or group...' : 'بحث باسم الطالب أو المدرسة أو المجموعة...'}
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
                   className="sm:w-72"
@@ -393,20 +441,22 @@ export function SupervisorDashboard() {
             </CardHeader>
             <CardContent>
               {filteredStudents.length === 0 ? (
-                <p className="text-sm text-slate-500 text-center py-8">لا يوجد طلاب مطابقون ضمن النطاق.</p>
+                <p className="text-sm text-slate-500 text-center py-8">
+                  {isEn ? 'No matching students in scope.' : 'لا يوجد طلاب مطابقون ضمن النطاق.'}
+                </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-right">
+                  <table className="w-full text-sm text-start">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
-                        <th className="p-3 font-bold">الطالب</th>
-                        <th className="p-3 font-bold">المدرسة / المجموعة</th>
-                        <th className="p-3 font-bold">الصف</th>
-                        <th className="p-3 font-bold">الامتحانات</th>
-                        <th className="p-3 font-bold">متوسط الدرجة</th>
-                        <th className="p-3 font-bold">الإتقان</th>
-                        <th className="p-3 font-bold">أخطاء مفتوحة</th>
-                        <th className="p-3 font-bold">تفاصيل</th>
+                        <th className="p-3 font-bold">{isEn ? 'Student' : 'الطالب'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'School / Group' : 'المدرسة / المجموعة'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Grade' : 'الصف'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Exams' : 'الامتحانات'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Avg. Score' : 'متوسط الدرجة'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Mastery' : 'الإتقان'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Open Mistakes' : 'أخطاء مفتوحة'}</th>
+                        <th className="p-3 font-bold">{isEn ? 'Details' : 'تفاصيل'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -422,7 +472,7 @@ export function SupervisorDashboard() {
                           <td className="p-3">
                             <Button size="sm" variant="outline" onClick={() => handleInspectStudent(s.id)} className="gap-1">
                               <Eye className="w-3.5 h-3.5" />
-                              معاينة
+                              {isEn ? 'Inspect' : 'معاينة'}
                             </Button>
                           </td>
                         </tr>
@@ -442,8 +492,14 @@ export function SupervisorDashboard() {
           <CardHeader>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <CardTitle className="text-lg font-cairo">تحليل جودة الأسئلة والقياس النفسي</CardTitle>
-                <CardDescription>محسوب فعلياً من إجابات الطلاب ومحاولاتهم مقارنة بتصنيف الصعوبة المعلن</CardDescription>
+                <CardTitle className="text-lg font-cairo">
+                  {isEn ? 'Question Quality & Psychometrics' : 'تحليل جودة الأسئلة والقياس النفسي'}
+                </CardTitle>
+                <CardDescription>
+                  {isEn
+                    ? 'Computed from actual student responses vs declared difficulty'
+                    : 'محسوب فعلياً من إجابات الطلاب ومحاولاتهم مقارنة بتصنيف الصعوبة المعلن'}
+                </CardDescription>
               </div>
               <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
                 <input
@@ -452,22 +508,22 @@ export function SupervisorDashboard() {
                   onChange={(e) => setOnlyFlaggedQuestions(e.target.checked)}
                   className="rounded border-slate-300"
                 />
-                عرض الأسئلة ذات الملاحظات فقط
+                {isEn ? 'Show flagged questions only' : 'عرض الأسئلة ذات الملاحظات فقط'}
               </label>
             </div>
           </CardHeader>
           <CardContent>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm text-right">
+              <table className="w-full text-sm text-start">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
-                    <th className="p-3 font-bold">السؤال</th>
-                    <th className="p-3 font-bold">الموضوع</th>
-                    <th className="p-3 font-bold">المحاولات</th>
-                    <th className="p-3 font-bold">دقة الإجابة</th>
-                    <th className="p-3 font-bold">نسبة التخطي</th>
-                    <th className="p-3 font-bold">الصعوبة (معلن / فعلي)</th>
-                    <th className="p-3 font-bold">ملاحظات الجودة</th>
+                    <th className="p-3 font-bold">{isEn ? 'Question' : 'السؤال'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Topic' : 'الموضوع'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Attempts' : 'المحاولات'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Accuracy' : 'دقة الإجابة'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Skip Rate' : 'نسبة التخطي'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Difficulty (Declared / Actual)' : 'الصعوبة (معلن / فعلي)'}</th>
+                    <th className="p-3 font-bold">{isEn ? 'Quality Notes' : 'ملاحظات الجودة'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -485,7 +541,7 @@ export function SupervisorDashboard() {
                         {q.flagged ? (
                           <span className="text-amber-800 font-medium">{q.flagReasons.join(' • ')}</span>
                         ) : (
-                          <span className="text-emerald-700 font-bold">سليم</span>
+                          <span className="text-emerald-700 font-bold">{isEn ? 'Healthy' : 'سليم'}</span>
                         )}
                       </td>
                     </tr>
@@ -503,8 +559,14 @@ export function SupervisorDashboard() {
           <div className="lg:col-span-2">
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg font-cairo">مراجعة المناهج والمحتوى التعليمي ({curriculum.items?.length || 0})</CardTitle>
-                <CardDescription>اعتماد الدروس والكتب والامتحانات أو رصد الأخطاء العلمية والمنهجية والتربوية</CardDescription>
+                <CardTitle className="text-lg font-cairo">
+                  {isEn ? `Curriculum & Content Review (${curriculum.items?.length || 0})` : `مراجعة المناهج والمحتوى التعليمي (${curriculum.items?.length || 0})`}
+                </CardTitle>
+                <CardDescription>
+                  {isEn
+                    ? 'Approve lessons, textbooks, and exams or report scientific and pedagogical issues'
+                    : 'اعتماد الدروس والكتب والامتحانات أو رصد الأخطاء العلمية والمنهجية والتربوية'}
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2.5 max-h-[55vh] sm:max-h-[600px] overflow-y-auto">
                 {(curriculum.items || []).map((item: any) => (
@@ -517,7 +579,12 @@ export function SupervisorDashboard() {
                       <p className="text-xs text-slate-500 mt-0.5">{item.subtitle}</p>
                       {item.latestReview && (
                         <p className="text-xs mt-1 text-primary-700 font-medium">
-                          آخر قرار: {item.latestReview.decision === 'approved' ? 'معتمد' : item.latestReview.decision === 'error_reported' ? 'خطأ مرصود' : 'بحاجة لتعديل'}
+                          {isEn ? 'Latest decision:' : 'آخر قرار:'}{' '}
+                          {item.latestReview.decision === 'approved'
+                            ? isEn ? 'Approved' : 'معتمد'
+                            : item.latestReview.decision === 'error_reported'
+                              ? isEn ? 'Issue Reported' : 'خطأ مرصود'
+                              : isEn ? 'Needs Revision' : 'بحاجة لتعديل'}
                           {item.latestReview.notes ? ` — ${item.latestReview.notes}` : ''}
                         </p>
                       )}
@@ -532,7 +599,7 @@ export function SupervisorDashboard() {
                       }}
                       className="shrink-0 min-h-[42px] w-full sm:w-auto"
                     >
-                      تقييم / رصد خطأ
+                      {isEn ? 'Review / Report Issue' : 'تقييم / رصد خطأ'}
                     </Button>
                   </div>
                 ))}
@@ -545,54 +612,62 @@ export function SupervisorDashboard() {
             {reviewTarget && (
               <Card className="border-primary-300">
                 <CardHeader className="pb-3">
-                  <CardTitle className="text-base font-cairo">مراجعة: {reviewTarget.title}</CardTitle>
+                  <CardTitle className="text-base font-cairo">
+                    {isEn ? `Review: ${reviewTarget.title}` : `مراجعة: ${reviewTarget.title}`}
+                  </CardTitle>
                 </CardHeader>
                 <CardContent>
                   <form onSubmit={handleSubmitReview} className="space-y-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">القرار الإشرافي</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        {isEn ? 'Supervisor Decision' : 'القرار الإشرافي'}
+                      </label>
                       <select
                         value={reviewDecision}
                         onChange={(e) => setReviewDecision(e.target.value as any)}
                         className="w-full min-h-[44px] h-11 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white"
                       >
-                        <option value="approved">اعتماد المحتوى</option>
-                        <option value="needs_revision">بحاجة لتعديل تربوي</option>
-                        <option value="error_reported">رصد خطأ علمي / منهجي</option>
+                        <option value="approved">{isEn ? 'Approve content' : 'اعتماد المحتوى'}</option>
+                        <option value="needs_revision">{isEn ? 'Needs pedagogical revision' : 'بحاجة لتعديل تربوي'}</option>
+                        <option value="error_reported">{isEn ? 'Report scientific / curriculum error' : 'رصد خطأ علمي / منهجي'}</option>
                       </select>
                     </div>
                     {reviewDecision === 'error_reported' && (
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">تصنيف الخطأ</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {isEn ? 'Error Category' : 'تصنيف الخطأ'}
+                        </label>
                         <select
                           value={reviewErrorType}
                           onChange={(e) => setReviewErrorType(e.target.value)}
                           className="w-full min-h-[44px] h-11 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white"
                         >
-                          <option value="scientific">خطأ علمي / رياضي</option>
-                          <option value="pedagogical">ملاحظة تربوية / أسلوب عرض</option>
-                          <option value="typo">خطأ مطبعي / إملائي</option>
-                          <option value="grading_key">خلل في نموذج الإجابة</option>
+                          <option value="scientific">{isEn ? 'Scientific / Math error' : 'خطأ علمي / رياضي'}</option>
+                          <option value="pedagogical">{isEn ? 'Pedagogical note' : 'ملاحظة تربوية / أسلوب عرض'}</option>
+                          <option value="typo">{isEn ? 'Typo / Spelling' : 'خطأ مطبعي / إملائي'}</option>
+                          <option value="grading_key">{isEn ? 'Answer key defect' : 'خلل في نموذج الإجابة'}</option>
                         </select>
                       </div>
                     )}
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الملاحظات والتوجيهات</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        {isEn ? 'Notes & Guidance' : 'الملاحظات والتوجيهات'}
+                      </label>
                       <textarea
                         rows={3}
                         value={reviewNotes}
                         onChange={(e) => setReviewNotes(e.target.value)}
-                        placeholder="أدخل تفاصيل الخطأ أو توصية التعديل..."
+                        placeholder={isEn ? 'Enter issue details or revision suggestions...' : 'أدخل تفاصيل الخطأ أو توصية التعديل...'}
                         className="w-full p-3 rounded-lg border border-slate-300 text-base sm:text-sm"
                         required={reviewDecision !== 'approved'}
                       />
                     </div>
                     <div className="flex items-center gap-2">
                       <Button type="submit" disabled={submittingReview} className="flex-1 min-h-[44px]">
-                        {submittingReview ? 'جاري الحفظ...' : 'حفظ القرار'}
+                        {submittingReview ? (isEn ? 'Saving...' : 'جاري الحفظ...') : (isEn ? 'Save Decision' : 'حفظ القرار')}
                       </Button>
                       <Button type="button" variant="outline" onClick={() => setReviewTarget(null)} className="min-h-[44px]">
-                        إلغاء
+                        {isEn ? 'Cancel' : 'إلغاء'}
                       </Button>
                     </div>
                   </form>
@@ -604,26 +679,26 @@ export function SupervisorDashboard() {
               <CardHeader className="pb-3">
                 <CardTitle className="text-base font-cairo flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600" />
-                  سجل الأخطاء والملاحظات ({curriculum.reviews?.length || 0})
+                  {isEn ? `Issues & Notes Log (${curriculum.reviews?.length || 0})` : `سجل الأخطاء والملاحظات (${curriculum.reviews?.length || 0})`}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3 max-h-96 overflow-y-auto">
                 {(curriculum.reviews || []).length === 0 ? (
-                  <p className="text-xs text-slate-500">لا توجد مراجعات مسجلة بعد.</p>
+                  <p className="text-xs text-slate-500">{isEn ? 'No reviews recorded yet.' : 'لا توجد مراجعات مسجلة بعد.'}</p>
                 ) : (
                   curriculum.reviews.map((r: any) => (
                     <div key={r.id} className="p-3 rounded-xl border border-slate-200 text-xs space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-slate-900">{r.targetTitle}</span>
                         <span className={r.resolved ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}>
-                          {r.resolved ? 'معالج/معتمد' : 'مفتوح'}
+                          {r.resolved ? (isEn ? 'Resolved' : 'معالج/معتمد') : (isEn ? 'Open' : 'مفتوح')}
                         </span>
                       </div>
                       {r.notes && <p className="text-slate-600">{r.notes}</p>}
                       {!r.resolved && (
                         <Button size="sm" variant="outline" onClick={() => handleResolveReview(r.id)} className="w-full mt-1 gap-1">
                           <Check className="w-3.5 h-3.5" />
-                          تعليم كمعالج
+                          {isEn ? 'Mark as Resolved' : 'تعليم كمعالج'}
                         </Button>
                       )}
                     </div>
@@ -641,21 +716,25 @@ export function SupervisorDashboard() {
           <div className="lg:col-span-2 space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg font-cairo">مراقبة أداء الأساتذة ضمن النطاق ({teachers.length})</CardTitle>
+                <CardTitle className="text-lg font-cairo">
+                  {isEn ? `Teacher Performance in Scope (${teachers.length})` : `مراقبة أداء الأساتذة ضمن النطاق (${teachers.length})`}
+                </CardTitle>
               </CardHeader>
               <CardContent>
                 {teachers.length === 0 ? (
-                  <p className="text-sm text-slate-500 text-center py-6">لا يوجد أساتذة مسجلون ضمن نطاقك.</p>
+                  <p className="text-sm text-slate-500 text-center py-6">
+                    {isEn ? 'No teachers assigned within your scope.' : 'لا يوجد أساتذة مسجلون ضمن نطاقك.'}
+                  </p>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-right">
+                    <table className="w-full text-sm text-start">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                         <tr>
-                          <th className="p-3 font-bold">الأستاذ</th>
-                          <th className="p-3 font-bold">الأوراق المصححة</th>
-                          <th className="p-3 font-bold">متوسط زمن التصحيح</th>
-                          <th className="p-3 font-bold">الامتحانات المنشأة</th>
-                          <th className="p-3 font-bold">توصيات مرسلة</th>
+                          <th className="p-3 font-bold">{isEn ? 'Teacher' : 'الأستاذ'}</th>
+                          <th className="p-3 font-bold">{isEn ? 'Graded Papers' : 'الأوراق المصححة'}</th>
+                          <th className="p-3 font-bold">{isEn ? 'Avg. Turnaround' : 'متوسط زمن التصحيح'}</th>
+                          <th className="p-3 font-bold">{isEn ? 'Exams Created' : 'الامتحانات المنشأة'}</th>
+                          <th className="p-3 font-bold">{isEn ? 'Advice Sent' : 'توصيات مرسلة'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -667,7 +746,9 @@ export function SupervisorDashboard() {
                             </td>
                             <td className="p-3 tabular-nums font-bold">{t.gradedPapersCount}</td>
                             <td className="p-3 tabular-nums">
-                              {t.avgTurnaroundHours !== null ? `${t.avgTurnaroundHours} ساعة` : '—'}
+                              {t.avgTurnaroundHours !== null
+                                ? `${t.avgTurnaroundHours} ${isEn ? 'hrs' : 'ساعة'}`
+                                : '—'}
                             </td>
                             <td className="p-3 tabular-nums">{t.examsCreatedCount}</td>
                             <td className="p-3 tabular-nums">{t.recommendationsCount}</td>
@@ -682,18 +763,22 @@ export function SupervisorDashboard() {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-base font-cairo">التوصيات التربوية الصادرة ({recommendations.length})</CardTitle>
+                <CardTitle className="text-base font-cairo">
+                  {isEn ? `Issued Recommendations (${recommendations.length})` : `التوصيات التربوية الصادرة (${recommendations.length})`}
+                </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2.5">
                 {recommendations.length === 0 ? (
-                  <p className="text-sm text-slate-500 text-center py-4">لم تصدر توصيات تربوية بعد.</p>
+                  <p className="text-sm text-slate-500 text-center py-4">
+                    {isEn ? 'No recommendations issued yet.' : 'لم تصدر توصيات تربوية بعد.'}
+                  </p>
                 ) : (
                   recommendations.map((rec) => (
                     <div key={rec.id} className="p-3.5 rounded-xl border border-slate-200 text-sm">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-slate-900">{rec.title}</span>
                         <span className="text-xs text-slate-500">
-                          إلى ({rec.targetType === 'teacher' ? 'أستاذ' : 'طالب'}): {rec.targetName}
+                          {isEn ? 'To' : 'إلى'} ({rec.targetType === 'teacher' ? (isEn ? 'Teacher' : 'أستاذ') : (isEn ? 'Student' : 'طالب')}): {rec.targetName}
                         </span>
                       </div>
                       <p className="text-slate-600 text-xs mt-1">{rec.message}</p>
@@ -709,13 +794,15 @@ export function SupervisorDashboard() {
             <CardHeader>
               <CardTitle className="text-base font-cairo flex items-center gap-2">
                 <MessageSquarePlus className="w-5 h-5 text-primary-600" />
-                إرسال توصية تربوية
+                {isEn ? 'Send Recommendation' : 'إرسال توصية تربوية'}
               </CardTitle>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSendRecommendation} className="space-y-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">الفئة المستهدفة</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Target Group' : 'الفئة المستهدفة'}
+                  </label>
                   <select
                     value={recTargetType}
                     onChange={(e) => {
@@ -724,19 +811,21 @@ export function SupervisorDashboard() {
                     }}
                     className="w-full min-h-[44px] h-11 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white"
                   >
-                    <option value="teacher">أستاذ المادة</option>
-                    <option value="student">طالب ضمن النطاق</option>
+                    <option value="teacher">{isEn ? 'Subject Teacher' : 'أستاذ المادة'}</option>
+                    <option value="student">{isEn ? 'Student in Scope' : 'طالب ضمن النطاق'}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">المستلم</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Recipient' : 'المستلم'}
+                  </label>
                   <select
                     value={recTargetId}
                     onChange={(e) => setRecTargetId(e.target.value)}
                     className="w-full min-h-[44px] h-11 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white"
                     required
                   >
-                    <option value="">اختر المستلم...</option>
+                    <option value="">{isEn ? 'Select recipient...' : 'اختر المستلم...'}</option>
                     {recTargetType === 'teacher'
                       ? teachers.map((t) => (
                           <option key={t.uid} value={t.uid}>
@@ -751,20 +840,22 @@ export function SupervisorDashboard() {
                   </select>
                 </div>
                 <Input
-                  label="عنوان التوصية"
+                  label={isEn ? 'Title' : 'عنوان التوصية'}
                   value={recTitle}
                   onChange={(e) => setRecTitle(e.target.value)}
-                  placeholder="مثال: خطة تقوية في التكامل المحدد"
+                  placeholder={isEn ? 'e.g. Reinforcement plan for definite integrals' : 'مثال: خطة تقوية في التكامل المحدد'}
                   required
                 />
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">نص التوصية</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {isEn ? 'Message' : 'نص التوصية'}
+                  </label>
                   <textarea
                     rows={4}
                     value={recMessage}
                     onChange={(e) => setRecMessage(e.target.value)}
                     className="w-full p-3 rounded-lg border border-slate-300 text-base sm:text-sm"
-                    placeholder="التفاصيل والخطوات المقترحة..."
+                    placeholder={isEn ? 'Details and recommended steps...' : 'التفاصيل والخطوات المقترحة...'}
                     required
                   />
                 </div>
@@ -776,11 +867,13 @@ export function SupervisorDashboard() {
                       onChange={(e) => setRecNotifyParent(e.target.checked)}
                       className="w-4 h-4"
                     />
-                    إرسال نسخة إشعار لولي الأمر المرتبط
+                    {isEn ? 'Send copy notification to linked parent' : 'إرسال نسخة إشعار لولي الأمر المرتبط'}
                   </label>
                 )}
                 <Button type="submit" disabled={sendingRec} className="w-full min-h-[44px]">
-                  {sendingRec ? 'جاري الإرسال...' : 'إرسال التوصية وإشعار المستلم'}
+                  {sendingRec
+                    ? isEn ? 'Sending...' : 'جاري الإرسال...'
+                    : isEn ? 'Send & Notify Recipient' : 'إرسال التوصية وإشعار المستلم'}
                 </Button>
               </form>
             </CardContent>
@@ -792,22 +885,32 @@ export function SupervisorDashboard() {
       {activeTab === 'reports' && overview && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg font-cairo">سجل المراجعات والاعتمادات والحوكمة (Audit Trail)</CardTitle>
-            <CardDescription>توثيق كافة عمليات التصحيح والاعتماد وتعديل الصلاحيات والمراجعات الإشرافية</CardDescription>
+            <CardTitle className="text-lg font-cairo">
+              {isEn ? 'Governance & Audit Trail' : 'سجل المراجعات والاعتمادات والحوكمة (Audit Trail)'}
+            </CardTitle>
+            <CardDescription>
+              {isEn
+                ? 'Records of grading, approvals, permission updates, and supervisory reviews'
+                : 'توثيق كافة عمليات التصحيح والاعتماد وتعديل الصلاحيات والمراجعات الإشرافية'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             {(overview.auditLogs || []).length === 0 ? (
-              <p className="text-sm text-slate-500 text-center py-8">لا توجد سجلات تدقيق حالياً.</p>
+              <p className="text-sm text-slate-500 text-center py-8">
+                {isEn ? 'No audit logs yet.' : 'لا توجد سجلات تدقيق حالياً.'}
+              </p>
             ) : (
               overview.auditLogs.map((log: any) => (
                 <div key={log.id} className="p-3 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                   <div>
                     <span className="font-bold text-slate-900">{log.action}</span>{' '}
-                    <span className="text-slate-600">• بواسطة: {log.actorName} ({log.actorRole})</span>
+                    <span className="text-slate-600">
+                      • {isEn ? 'By:' : 'بواسطة:'} {log.actorName} ({log.actorRole})
+                    </span>
                   </div>
                   <span className="text-slate-400 flex items-center gap-1 tabular-nums">
                     <Clock className="w-3.5 h-3.5" />
-                    {log.createdAt ? new Date(log.createdAt).toLocaleString('ar-IQ') : '—'}
+                    {log.createdAt ? new Date(log.createdAt).toLocaleString(dateLocale) : '—'}
                   </span>
                 </div>
               ))
@@ -821,12 +924,16 @@ export function SupervisorDashboard() {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3.5 sm:p-4 pb-safe">
           <Card className="w-full max-w-2xl bg-white max-h-[85vh] overflow-y-auto">
             <CardHeader className="flex flex-row items-center justify-between border-b border-slate-100 pb-3">
-              <CardTitle className="text-base sm:text-lg font-cairo truncate pr-2">
-                {inspectLoading ? 'جاري التحميل...' : `ملف الطالب: ${inspectedStudent?.student?.fullName}`}
+              <CardTitle className="text-base sm:text-lg font-cairo truncate pe-2">
+                {inspectLoading
+                  ? isEn ? 'Loading...' : 'جاري التحميل...'
+                  : isEn
+                    ? `Student Profile: ${inspectedStudent?.student?.fullName}`
+                    : `ملف الطالب: ${inspectedStudent?.student?.fullName}`}
               </CardTitle>
               <button
                 onClick={() => setInspectedStudent(null)}
-                aria-label="إغلاق"
+                aria-label={isEn ? 'Close' : 'إغلاق'}
                 className="w-11 h-11 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -841,20 +948,20 @@ export function SupervisorDashboard() {
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
                     <div className="p-3 rounded-xl bg-slate-50">
-                      <p className="text-slate-500">المدرسة</p>
+                      <p className="text-slate-500">{isEn ? 'School' : 'المدرسة'}</p>
                       <p className="font-bold mt-1">{inspectedStudent.student.schoolName || '—'}</p>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50">
-                      <p className="text-slate-500">عدد الامتحانات</p>
+                      <p className="text-slate-500">{isEn ? 'Exams Taken' : 'عدد الامتحانات'}</p>
                       <p className="font-bold mt-1 tabular-nums">{inspectedStudent.attempts.length}</p>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50">
-                      <p className="text-slate-500">الأخطاء المسجلة</p>
+                      <p className="text-slate-500">{isEn ? 'Recorded Mistakes' : 'الأخطاء المسجلة'}</p>
                       <p className="font-bold mt-1 tabular-nums">{inspectedStudent.mistakes.length}</p>
                     </div>
                   </div>
                   <div>
-                    <p className="font-bold text-slate-800 mb-2">موضوعات الإتقان:</p>
+                    <p className="font-bold text-slate-800 mb-2">{isEn ? 'Mastery Topics:' : 'موضوعات الإتقان:'}</p>
                     <div className="space-y-1.5">
                       {inspectedStudent.mastery.map((m: any) => (
                         <div key={m.id} className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 text-xs">
