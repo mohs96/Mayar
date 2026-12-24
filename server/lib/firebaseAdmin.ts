@@ -1,12 +1,38 @@
-import { initializeApp, getApps, applicationDefault, cert, type ServiceAccount } from 'firebase-admin/app';
+import { initializeApp, getApps, applicationDefault, cert, type App, type ServiceAccount } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import fallbackConfig from '../../firebase-applet-config.json';
+
+export type FirebaseCredentialSource = 'service_account_json' | 'split_env' | 'adc' | 'none';
+
+export interface FirebaseAdminDiagnostics {
+  credentialSource: FirebaseCredentialSource;
+  hasServiceAccountJsonEnv: boolean;
+  serviceAccountJsonParsed: boolean;
+  hasSplitClientEmailEnv: boolean;
+  hasSplitPrivateKeyEnv: boolean;
+  splitEnvParsed: boolean;
+  hasGoogleApplicationCredentialsEnv: boolean;
+  projectId: string | null;
+  projectIdMatchesConfig: boolean;
+  databaseId: string;
+  authInitialized: boolean;
+  dbInitialized: boolean;
+  preferRest: boolean;
+  initErrorCode: string | null;
+}
 
 let db: FirebaseFirestore.Firestore | null = null;
 let auth: ReturnType<typeof getAuth> | null = null;
 let isInitialized = false;
 let initError = '';
+let initErrorCode: string | null = null;
+let credentialSource: FirebaseCredentialSource = 'none';
+let resolvedProjectId: string | null = null;
+let resolvedDatabaseId = '(default)';
+let serviceAccountJsonParsed = false;
+let splitEnvParsed = false;
+let preferRestEnabled = false;
 
 export function stripOuterQuotes(value: string): string {
   let result = String(value || '').trim();
@@ -23,9 +49,9 @@ export function stripOuterQuotes(value: string): string {
 export function normalizePrivateKey(rawKey: unknown): string {
   if (typeof rawKey !== 'string') return '';
   return stripOuterQuotes(rawKey)
-    .replace(/\\r\\n/g, '\n')
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '')
+    .replace(/\\+r\\+n/g, '\n')
+    .replace(/\\+n/g, '\n')
+    .replace(/\\+r/g, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .trim();
@@ -153,38 +179,98 @@ function parseServiceAccountFromSplitEnv(): ServiceAccount | null {
   };
 }
 
+const hasServiceAccountJsonEnv = Boolean(String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim());
+const hasSplitClientEmailEnv = Boolean(String(process.env.FIREBASE_CLIENT_EMAIL || '').trim());
+const hasSplitPrivateKeyEnv = Boolean(String(process.env.FIREBASE_PRIVATE_KEY || '').trim());
+const hasGoogleApplicationCredentialsEnv = Boolean(
+  String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim()
+);
+const isVercelRuntime = Boolean(String(process.env.VERCEL || '').trim());
+const configProjectId = String(fallbackConfig.projectId || '').trim();
+
 try {
+  const projectId = stripOuterQuotes(
+    String(
+      process.env.FIREBASE_PROJECT_ID ||
+        process.env.VITE_FIREBASE_PROJECT_ID ||
+        configProjectId ||
+        ''
+    )
+  );
+
+  const jsonServiceAccount = parseServiceAccountFromJsonEnv();
+  serviceAccountJsonParsed = Boolean(jsonServiceAccount);
+  const splitServiceAccount = jsonServiceAccount ? null : parseServiceAccountFromSplitEnv();
+  splitEnvParsed = Boolean(splitServiceAccount);
+
+  let firebaseApp: App;
+
   if (getApps().length === 0) {
-    const projectId = stripOuterQuotes(
-      String(
-        process.env.FIREBASE_PROJECT_ID ||
-          process.env.VITE_FIREBASE_PROJECT_ID ||
-          fallbackConfig.projectId ||
-          ''
-      )
-    );
-
-    const jsonServiceAccount = parseServiceAccountFromJsonEnv();
-    const splitServiceAccount = jsonServiceAccount ? null : parseServiceAccountFromSplitEnv();
-
     if (jsonServiceAccount) {
-      initializeApp({
+      resolvedProjectId = jsonServiceAccount.projectId || projectId || null;
+      firebaseApp = initializeApp({
         credential: cert(jsonServiceAccount),
-        projectId: jsonServiceAccount.projectId || projectId || undefined,
+        projectId: resolvedProjectId || undefined,
       });
+      credentialSource = 'service_account_json';
     } else if (splitServiceAccount) {
-      initializeApp({
+      resolvedProjectId = splitServiceAccount.projectId || projectId || null;
+      firebaseApp = initializeApp({
         credential: cert(splitServiceAccount),
-        projectId: splitServiceAccount.projectId || projectId || undefined,
+        projectId: resolvedProjectId || undefined,
       });
+      credentialSource = 'split_env';
+    } else if (isVercelRuntime && !hasGoogleApplicationCredentialsEnv) {
+      // On Vercel there is no GCE metadata server; avoid silent applicationDefault() fallback
+      // that makes /api/health falsely report ready while every Firestore call fails at runtime.
+      // Still initialize with projectId so stateless verifyIdToken() continues to work.
+      resolvedProjectId = projectId || null;
+      firebaseApp = initializeApp({
+        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      });
+      credentialSource = 'none';
+      initErrorCode = hasServiceAccountJsonEnv
+        ? 'INVALID_SERVICE_ACCOUNT_JSON'
+        : hasSplitClientEmailEnv || hasSplitPrivateKeyEnv
+          ? 'INVALID_SPLIT_SERVICE_ACCOUNT'
+          : 'CREDENTIALS_MISSING';
+      initError =
+        initErrorCode === 'INVALID_SERVICE_ACCOUNT_JSON'
+          ? 'FIREBASE_SERVICE_ACCOUNT_JSON is set but could not be parsed as valid service-account JSON'
+          : initErrorCode === 'INVALID_SPLIT_SERVICE_ACCOUNT'
+            ? 'Split Firebase service-account env vars are incomplete or invalid'
+            : 'Firebase Admin service-account credentials are not configured on Vercel';
+      console.error(
+        '[FirebaseAdmin] Missing usable service-account credentials on Vercel:',
+        JSON.stringify({
+          initErrorCode,
+          hasServiceAccountJsonEnv,
+          serviceAccountJsonParsed,
+          hasSplitClientEmailEnv,
+          hasSplitPrivateKeyEnv,
+          splitEnvParsed,
+          projectId: resolvedProjectId,
+        })
+      );
     } else {
-      initializeApp({
+      resolvedProjectId = projectId || null;
+      firebaseApp = initializeApp({
         credential: applicationDefault(),
-        ...(projectId ? { projectId } : {}),
+        ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
       });
+      credentialSource = 'adc';
     }
     isInitialized = true;
   } else {
+    firebaseApp = getApps()[0];
+    resolvedProjectId = firebaseApp.options.projectId || projectId || null;
+    credentialSource = jsonServiceAccount
+      ? 'service_account_json'
+      : splitServiceAccount
+        ? 'split_env'
+        : hasGoogleApplicationCredentialsEnv || !isVercelRuntime
+          ? 'adc'
+          : 'none';
     isInitialized = true;
   }
 
@@ -194,17 +280,34 @@ try {
     );
     const configDbId = String((fallbackConfig as any).firestoreDatabaseId || '').trim();
     const candidateDbId = envDbId && !envDbId.startsWith('G-') ? envDbId : configDbId;
-    const targetDbId = candidateDbId && !candidateDbId.startsWith('G-') ? candidateDbId : '(default)';
-    db = targetDbId === '(default)' ? getFirestore() : getFirestore(targetDbId);
-    try {
-      db.settings({ ignoreUndefinedProperties: true });
-    } catch {
-      // Ignore if settings already applied on hot reload
+    resolvedDatabaseId = candidateDbId && !candidateDbId.startsWith('G-') ? candidateDbId : '(default)';
+
+    auth = getAuth(firebaseApp);
+
+    if (credentialSource !== 'none') {
+      db =
+        resolvedDatabaseId === '(default)'
+          ? getFirestore(firebaseApp)
+          : getFirestore(firebaseApp, resolvedDatabaseId);
+      preferRestEnabled = isVercelRuntime;
+      try {
+        db.settings({
+          ignoreUndefinedProperties: true,
+          ...(preferRestEnabled ? { preferRest: true } : {}),
+        });
+      } catch {
+        // Ignore if settings already applied on hot reload
+      }
+      console.log(
+        `Firebase Admin SDK initialized successfully (source: ${credentialSource}, project: ${resolvedProjectId || 'unknown'}, database: ${resolvedDatabaseId}, preferRest: ${preferRestEnabled}).`
+      );
     }
-    auth = getAuth();
-    console.log(`Firebase Admin SDK initialized successfully (database: ${targetDbId}).`);
   }
 } catch (error: any) {
+  credentialSource = 'none';
+  db = null;
+  auth = null;
+  initErrorCode = 'INIT_FAILED';
   initError = error?.message || String(error || 'Failed to initialize Firebase Admin SDK');
   console.warn('Firebase Admin SDK could not be initialized:', initError);
   console.warn(
@@ -215,3 +318,19 @@ try {
 export const adminDb = db;
 export const adminAuth = auth;
 export const getAdminInitError = () => initError;
+export const getAdminDiagnostics = (): FirebaseAdminDiagnostics => ({
+  credentialSource,
+  hasServiceAccountJsonEnv,
+  serviceAccountJsonParsed,
+  hasSplitClientEmailEnv,
+  hasSplitPrivateKeyEnv,
+  splitEnvParsed,
+  hasGoogleApplicationCredentialsEnv,
+  projectId: resolvedProjectId,
+  projectIdMatchesConfig: Boolean(resolvedProjectId && configProjectId && resolvedProjectId === configProjectId),
+  databaseId: resolvedDatabaseId,
+  authInitialized: Boolean(auth),
+  dbInitialized: Boolean(db),
+  preferRest: preferRestEnabled,
+  initErrorCode,
+});

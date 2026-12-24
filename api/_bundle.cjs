@@ -66,6 +66,13 @@ var db = null;
 var auth = null;
 var isInitialized = false;
 var initError = "";
+var initErrorCode = null;
+var credentialSource = "none";
+var resolvedProjectId = null;
+var resolvedDatabaseId = "(default)";
+var serviceAccountJsonParsed = false;
+var splitEnvParsed = false;
+var preferRestEnabled = false;
 function stripOuterQuotes(value) {
   let result = String(value || "").trim();
   while (result.length >= 2 && (result.startsWith('"') && result.endsWith('"') || result.startsWith("'") && result.endsWith("'"))) {
@@ -75,7 +82,7 @@ function stripOuterQuotes(value) {
 }
 function normalizePrivateKey(rawKey) {
   if (typeof rawKey !== "string") return "";
-  return stripOuterQuotes(rawKey).replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  return stripOuterQuotes(rawKey).replace(/\\+r\\+n/g, "\n").replace(/\\+n/g, "\n").replace(/\\+r/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
 }
 function escapeLiteralNewlinesInJsonStrings(input) {
   let out = "";
@@ -181,33 +188,73 @@ function parseServiceAccountFromSplitEnv() {
     privateKey
   };
 }
+var hasServiceAccountJsonEnv = Boolean(String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim());
+var hasSplitClientEmailEnv = Boolean(String(process.env.FIREBASE_CLIENT_EMAIL || "").trim());
+var hasSplitPrivateKeyEnv = Boolean(String(process.env.FIREBASE_PRIVATE_KEY || "").trim());
+var hasGoogleApplicationCredentialsEnv = Boolean(
+  String(process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim()
+);
+var isVercelRuntime = Boolean(String(process.env.VERCEL || "").trim());
+var configProjectId = String(firebase_applet_config_default.projectId || "").trim();
 try {
+  const projectId = stripOuterQuotes(
+    String(
+      process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || configProjectId || ""
+    )
+  );
+  const jsonServiceAccount = parseServiceAccountFromJsonEnv();
+  serviceAccountJsonParsed = Boolean(jsonServiceAccount);
+  const splitServiceAccount = jsonServiceAccount ? null : parseServiceAccountFromSplitEnv();
+  splitEnvParsed = Boolean(splitServiceAccount);
+  let firebaseApp;
   if ((0, import_app.getApps)().length === 0) {
-    const projectId = stripOuterQuotes(
-      String(
-        process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId || ""
-      )
-    );
-    const jsonServiceAccount = parseServiceAccountFromJsonEnv();
-    const splitServiceAccount = jsonServiceAccount ? null : parseServiceAccountFromSplitEnv();
     if (jsonServiceAccount) {
-      (0, import_app.initializeApp)({
+      resolvedProjectId = jsonServiceAccount.projectId || projectId || null;
+      firebaseApp = (0, import_app.initializeApp)({
         credential: (0, import_app.cert)(jsonServiceAccount),
-        projectId: jsonServiceAccount.projectId || projectId || void 0
+        projectId: resolvedProjectId || void 0
       });
+      credentialSource = "service_account_json";
     } else if (splitServiceAccount) {
-      (0, import_app.initializeApp)({
+      resolvedProjectId = splitServiceAccount.projectId || projectId || null;
+      firebaseApp = (0, import_app.initializeApp)({
         credential: (0, import_app.cert)(splitServiceAccount),
-        projectId: splitServiceAccount.projectId || projectId || void 0
+        projectId: resolvedProjectId || void 0
       });
+      credentialSource = "split_env";
+    } else if (isVercelRuntime && !hasGoogleApplicationCredentialsEnv) {
+      resolvedProjectId = projectId || null;
+      firebaseApp = (0, import_app.initializeApp)({
+        ...resolvedProjectId ? { projectId: resolvedProjectId } : {}
+      });
+      credentialSource = "none";
+      initErrorCode = hasServiceAccountJsonEnv ? "INVALID_SERVICE_ACCOUNT_JSON" : hasSplitClientEmailEnv || hasSplitPrivateKeyEnv ? "INVALID_SPLIT_SERVICE_ACCOUNT" : "CREDENTIALS_MISSING";
+      initError = initErrorCode === "INVALID_SERVICE_ACCOUNT_JSON" ? "FIREBASE_SERVICE_ACCOUNT_JSON is set but could not be parsed as valid service-account JSON" : initErrorCode === "INVALID_SPLIT_SERVICE_ACCOUNT" ? "Split Firebase service-account env vars are incomplete or invalid" : "Firebase Admin service-account credentials are not configured on Vercel";
+      console.error(
+        "[FirebaseAdmin] Missing usable service-account credentials on Vercel:",
+        JSON.stringify({
+          initErrorCode,
+          hasServiceAccountJsonEnv,
+          serviceAccountJsonParsed,
+          hasSplitClientEmailEnv,
+          hasSplitPrivateKeyEnv,
+          splitEnvParsed,
+          projectId: resolvedProjectId
+        })
+      );
     } else {
-      (0, import_app.initializeApp)({
+      resolvedProjectId = projectId || null;
+      firebaseApp = (0, import_app.initializeApp)({
         credential: (0, import_app.applicationDefault)(),
-        ...projectId ? { projectId } : {}
+        ...resolvedProjectId ? { projectId: resolvedProjectId } : {}
       });
+      credentialSource = "adc";
     }
     isInitialized = true;
   } else {
+    firebaseApp = (0, import_app.getApps)()[0];
+    resolvedProjectId = firebaseApp.options.projectId || projectId || null;
+    credentialSource = jsonServiceAccount ? "service_account_json" : splitServiceAccount ? "split_env" : hasGoogleApplicationCredentialsEnv || !isVercelRuntime ? "adc" : "none";
     isInitialized = true;
   }
   if (isInitialized) {
@@ -216,16 +263,28 @@ try {
     );
     const configDbId = String(firebase_applet_config_default.firestoreDatabaseId || "").trim();
     const candidateDbId = envDbId && !envDbId.startsWith("G-") ? envDbId : configDbId;
-    const targetDbId = candidateDbId && !candidateDbId.startsWith("G-") ? candidateDbId : "(default)";
-    db = targetDbId === "(default)" ? (0, import_firestore.getFirestore)() : (0, import_firestore.getFirestore)(targetDbId);
-    try {
-      db.settings({ ignoreUndefinedProperties: true });
-    } catch {
+    resolvedDatabaseId = candidateDbId && !candidateDbId.startsWith("G-") ? candidateDbId : "(default)";
+    auth = (0, import_auth.getAuth)(firebaseApp);
+    if (credentialSource !== "none") {
+      db = resolvedDatabaseId === "(default)" ? (0, import_firestore.getFirestore)(firebaseApp) : (0, import_firestore.getFirestore)(firebaseApp, resolvedDatabaseId);
+      preferRestEnabled = isVercelRuntime;
+      try {
+        db.settings({
+          ignoreUndefinedProperties: true,
+          ...preferRestEnabled ? { preferRest: true } : {}
+        });
+      } catch {
+      }
+      console.log(
+        `Firebase Admin SDK initialized successfully (source: ${credentialSource}, project: ${resolvedProjectId || "unknown"}, database: ${resolvedDatabaseId}, preferRest: ${preferRestEnabled}).`
+      );
     }
-    auth = (0, import_auth.getAuth)();
-    console.log(`Firebase Admin SDK initialized successfully (database: ${targetDbId}).`);
   }
 } catch (error) {
+  credentialSource = "none";
+  db = null;
+  auth = null;
+  initErrorCode = "INIT_FAILED";
   initError = error?.message || String(error || "Failed to initialize Firebase Admin SDK");
   console.warn("Firebase Admin SDK could not be initialized:", initError);
   console.warn(
@@ -235,6 +294,22 @@ try {
 var adminDb = db;
 var adminAuth = auth;
 var getAdminInitError = () => initError;
+var getAdminDiagnostics = () => ({
+  credentialSource,
+  hasServiceAccountJsonEnv,
+  serviceAccountJsonParsed,
+  hasSplitClientEmailEnv,
+  hasSplitPrivateKeyEnv,
+  splitEnvParsed,
+  hasGoogleApplicationCredentialsEnv,
+  projectId: resolvedProjectId,
+  projectIdMatchesConfig: Boolean(resolvedProjectId && configProjectId && resolvedProjectId === configProjectId),
+  databaseId: resolvedDatabaseId,
+  authInitialized: Boolean(auth),
+  dbInitialized: Boolean(db),
+  preferRest: preferRestEnabled,
+  initErrorCode
+});
 
 // server/lib/superAdmin.ts
 function getSuperAdminEmails() {
@@ -407,16 +482,17 @@ async function generateStructuredWithGemini(options) {
 async function authenticateFirebaseUser(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Missing authentication token" });
+    return res.status(401).json({ error: "Missing authentication token", code: "MISSING_TOKEN" });
   }
   const token = authHeader.split("Bearer ")[1]?.trim();
   if (!token) {
-    return res.status(401).json({ error: "Missing authentication token" });
+    return res.status(401).json({ error: "Missing authentication token", code: "MISSING_TOKEN" });
   }
   if (!adminAuth) {
     console.error("[AuthMiddleware] Firebase Admin Auth uninitialized:", getAdminInitError());
     return res.status(503).json({
-      error: "Authentication service is temporarily unavailable"
+      error: "Authentication service is temporarily unavailable",
+      code: "ADMIN_AUTH_UNCONFIGURED"
     });
   }
   try {
@@ -426,17 +502,21 @@ async function authenticateFirebaseUser(req, res, next) {
   } catch (error) {
     console.warn("[AuthMiddleware] Invalid ID token:", error?.code || error?.message);
     return res.status(401).json({
-      error: "Invalid or expired authentication token"
+      error: "Invalid or expired authentication token",
+      code: "INVALID_TOKEN"
     });
   }
 }
 function requireRoles(allowedRoles) {
   return async (req, res, next) => {
     if (!req.user || !req.user.uid) {
-      return res.status(401).json({ error: "Unauthenticated" });
+      return res.status(401).json({ error: "Unauthenticated", code: "UNAUTHENTICATED" });
     }
     if (!adminDb) {
-      return res.status(503).json({ error: "Database service unavailable" });
+      return res.status(503).json({
+        error: "Database service unavailable",
+        code: "ADMIN_DB_UNCONFIGURED"
+      });
     }
     try {
       const verifiedUid = req.user.uid;
@@ -453,21 +533,24 @@ function requireRoles(allowedRoles) {
       }
       if (!roleDoc.exists) {
         return res.status(403).json({
-          error: "Forbidden: No role assigned to this account"
+          error: "Forbidden: No role assigned to this account",
+          code: "ROLE_NOT_FOUND"
         });
       }
       const role = roleDoc.data()?.role;
       if (!role || !allowedRoles.includes(role)) {
         return res.status(403).json({
-          error: "Forbidden: Insufficient permissions for this resource"
+          error: "Forbidden: Insufficient permissions for this resource",
+          code: "INSUFFICIENT_ROLE"
         });
       }
       req.userRole = role;
       next();
     } catch (error) {
-      console.error("[AuthMiddleware] Failed to verify user role:", error);
+      console.error("[AuthMiddleware] Failed to verify user role:", error?.code || error?.name || "Error");
       return res.status(500).json({
-        error: "Failed to verify user role"
+        error: "Failed to verify user role",
+        code: "ROLE_LOOKUP_FAILED"
       });
     }
   };
@@ -9142,6 +9225,7 @@ function securityHeadersMiddleware(req, res, next) {
     "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), interest-cohort=()"
   );
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
   const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
   if (isHttps) {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
@@ -9346,17 +9430,82 @@ function normalizeGenderToken(raw) {
   if (s === "female" || s === "f" || s === "\u0623\u0646\u062B\u0649" || s === "\u0627\u0646\u062B\u0649" || s === "\u0637\u0627\u0644\u0628\u0629") return "female";
   return void 0;
 }
+function classifyAuthLookupError(error) {
+  const rawCode = error?.code;
+  const msg = String(error?.message || "").toLowerCase();
+  if (msg.includes("could not load the default credentials") || msg.includes("could not refresh access token") || msg.includes("invalid_grant") || msg.includes("invalid jwt") || rawCode === 16 || rawCode === "UNAUTHENTICATED") {
+    return {
+      status: 503,
+      code: "FIREBASE_CREDENTIALS_ERROR",
+      message: "Firebase Admin credentials are missing or invalid [FIREBASE_CREDENTIALS_ERROR]"
+    };
+  }
+  if (rawCode === 7 || rawCode === "PERMISSION_DENIED" || msg.includes("permission_denied")) {
+    return {
+      status: 503,
+      code: "FIRESTORE_PERMISSION_DENIED",
+      message: "Server service account lacks Firestore permission [FIRESTORE_PERMISSION_DENIED]"
+    };
+  }
+  if (rawCode === 5 || rawCode === "NOT_FOUND" || msg.includes("does not exist")) {
+    return {
+      status: 503,
+      code: "FIRESTORE_DATABASE_NOT_FOUND",
+      message: "Configured Firestore database was not found [FIRESTORE_DATABASE_NOT_FOUND]"
+    };
+  }
+  if (rawCode === 8 || rawCode === "RESOURCE_EXHAUSTED" || msg.includes("quota exceeded")) {
+    return {
+      status: 503,
+      code: "FIRESTORE_QUOTA_EXCEEDED",
+      message: "Firestore quota exceeded [FIRESTORE_QUOTA_EXCEEDED]"
+    };
+  }
+  if (rawCode === 14 || rawCode === "UNAVAILABLE" || rawCode === 4 || rawCode === "DEADLINE_EXCEEDED") {
+    return {
+      status: 503,
+      code: "FIRESTORE_UNAVAILABLE",
+      message: "Firestore service is temporarily unavailable [FIRESTORE_UNAVAILABLE]"
+    };
+  }
+  return {
+    status: 500,
+    code: "AUTH_LOOKUP_FAILED",
+    message: "Internal server error during authentication lookup [AUTH_LOOKUP_FAILED]"
+  };
+}
 authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: "Database service unavailable" });
+    const diag = getAdminDiagnostics();
+    const code = diag.initErrorCode || "ADMIN_DB_UNCONFIGURED";
+    console.error(
+      "[AuthMe] adminDb unavailable:",
+      JSON.stringify({
+        code,
+        credentialSource: diag.credentialSource,
+        hasServiceAccountJsonEnv: diag.hasServiceAccountJsonEnv,
+        serviceAccountJsonParsed: diag.serviceAccountJsonParsed,
+        hasSplitEnv: diag.hasSplitClientEmailEnv && diag.hasSplitPrivateKeyEnv,
+        splitEnvParsed: diag.splitEnvParsed,
+        projectId: diag.projectId,
+        databaseId: diag.databaseId
+      })
+    );
+    return res.status(503).json({
+      code,
+      error: `Database service unavailable [${code}]`
+    });
   }
+  let stage = "init";
   try {
     const verifiedUid = req.user.uid;
     const verifiedEmail = req.user.email || "";
+    stage = "userRoles.get";
     let roleDoc = await adminDb.collection("userRoles").doc(verifiedUid).get();
     if (!roleDoc.exists) {
       const isVerifiedOwner = isSuperAdminEmail(verifiedEmail, req.user.email_verified);
       const assignedRole = isVerifiedOwner ? "super_admin" : "student";
+      stage = "userRoles.set";
       await adminDb.collection("userRoles").doc(verifiedUid).set(
         {
           role: assignedRole,
@@ -9366,6 +9515,7 @@ authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
         },
         { merge: true }
       );
+      stage = "userRoles.reget";
       roleDoc = await adminDb.collection("userRoles").doc(verifiedUid).get();
     }
     const roleData = roleDoc.data();
@@ -9374,7 +9524,8 @@ authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
     if (!role || !validRoles.includes(role)) {
       return res.status(403).json({
         authenticated: false,
-        error: "Invalid role assigned to this account",
+        code: !role ? "ROLE_NOT_FOUND" : "INVALID_ROLE",
+        error: !role ? "No role assigned to this account" : "Invalid role assigned to this account",
         uid: verifiedUid
       });
     }
@@ -9428,6 +9579,7 @@ authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
     }
     let profile = null;
     if (role === "student") {
+      stage = "students.get";
       const studentDoc = await adminDb.collection("students").doc(verifiedUid).get();
       if (studentDoc.exists) {
         const data = studentDoc.data() || {};
@@ -9516,9 +9668,24 @@ authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
       profile
     });
   } catch (error) {
-    console.error("Error in /api/auth/me:", error);
-    return res.status(500).json({
-      error: "Internal server error during authentication lookup"
+    const classified = classifyAuthLookupError(error);
+    const diag = getAdminDiagnostics();
+    console.error(
+      "[AuthMe] authentication lookup failed:",
+      JSON.stringify({
+        stage,
+        classifiedCode: classified.code,
+        rawCode: error?.code ?? null,
+        errorName: error?.name || "Error",
+        credentialSource: diag.credentialSource,
+        projectId: diag.projectId,
+        databaseId: diag.databaseId,
+        preferRest: diag.preferRest
+      })
+    );
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message
     });
   }
 });
@@ -9537,7 +9704,7 @@ authRouter.get(
 );
 authRouter.post("/activate-code", codeActivationLimiter, authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: "Database service unavailable" });
+    return res.status(503).json({ error: "Database service unavailable", code: "ADMIN_DB_UNCONFIGURED" });
   }
   const body = req.body || {};
   const rawCode = normalizeCodeToken(body.code);
@@ -9764,7 +9931,7 @@ authRouter.post("/activate-code", codeActivationLimiter, authenticateFirebaseUse
 });
 authRouter.get("/notifications", authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: "Database service unavailable" });
+    return res.status(503).json({ error: "Database service unavailable", code: "ADMIN_DB_UNCONFIGURED" });
   }
   try {
     const uid = req.user.uid;
@@ -9821,7 +9988,7 @@ authRouter.get("/notifications", authenticateFirebaseUser, async (req, res) => {
 });
 authRouter.patch("/me/preferences", authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: "Database service unavailable" });
+    return res.status(503).json({ error: "Database service unavailable", code: "ADMIN_DB_UNCONFIGURED" });
   }
   const gender = normalizeGenderToken(req.body?.gender);
   const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim().slice(0, 120) : "";
@@ -19509,11 +19676,27 @@ function createApp() {
   app2.use("/api/drive-pdf", aiEndpointLimiter, drivePdfRouter);
   app2.use("/api/supabase", supabaseRouter);
   app2.get("/api/health", (_req, res) => {
+    const adminDiag = getAdminDiagnostics();
     res.json({
       status: "ok",
       message: "API is running",
-      firebaseAdminReady: Boolean(adminAuth && adminDb),
-      hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || "").trim())
+      firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== "none"),
+      hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || "").trim()),
+      nodeVersion: process.version,
+      firebase: {
+        credentialSource: adminDiag.credentialSource,
+        hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
+        serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
+        hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
+        splitEnvParsed: adminDiag.splitEnvParsed,
+        projectId: adminDiag.projectId,
+        projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
+        databaseId: adminDiag.databaseId,
+        authReady: adminDiag.authInitialized,
+        dbReady: adminDiag.dbInitialized,
+        preferRest: adminDiag.preferRest,
+        ...adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}
+      }
     });
   });
   app2.get("/api/live-translate/options", authenticatePlatformUser, (_req, res) => {
@@ -19585,10 +19768,14 @@ function createApp() {
       const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
       const isJsonSyntaxError = err?.type === "entity.parse.failed" || err instanceof SyntaxError && status === 400;
       if (isJsonSyntaxError) {
-        return res.status(400).json({ error: "\u0635\u064A\u063A\u0629 \u0628\u064A\u0627\u0646\u0627\u062A JSON \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629." });
+        return res.status(400).json({
+          error: "\u0635\u064A\u063A\u0629 \u0628\u064A\u0627\u0646\u0627\u062A JSON \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629.",
+          code: "JSON_SYNTAX_ERROR"
+        });
       }
       return res.status(status).json({
-        error: status >= 500 ? "\u062D\u062F\u062B \u062E\u0637\u0623 \u062F\u0627\u062E\u0644\u064A \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645\u060C \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0644\u0627\u062D\u0642\u0627\u064B." : err?.message || "\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D"
+        error: status >= 500 ? "\u062D\u062F\u062B \u062E\u0637\u0623 \u062F\u0627\u062E\u0644\u064A \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645\u060C \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0644\u0627\u062D\u0642\u0627\u064B." : err?.message || "\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D",
+        code: status >= 500 ? "INTERNAL_SERVER_ERROR" : "BAD_REQUEST"
       });
     }
     next(err);

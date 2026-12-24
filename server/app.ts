@@ -25,7 +25,7 @@ import {
 } from './live/liveTranslateConstants';
 import { authenticateFirebaseUser, requireRoles } from './middleware/auth';
 import { authenticatePlatformUser } from './middleware/platformAuth';
-import { adminAuth, adminDb } from './lib/firebaseAdmin';
+import { adminAuth, adminDb, getAdminDiagnostics } from './lib/firebaseAdmin';
 import { extractGoogleAccessToken } from './lib/driveClient';
 import {
   aiEndpointLimiter,
@@ -97,11 +97,27 @@ export function createApp(): express.Express {
 
   // API Routes
   app.get('/api/health', (_req, res) => {
+    const adminDiag = getAdminDiagnostics();
     res.json({
       status: 'ok',
       message: 'API is running',
-      firebaseAdminReady: Boolean(adminAuth && adminDb),
+      firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== 'none'),
       hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || '').trim()),
+      nodeVersion: process.version,
+      firebase: {
+        credentialSource: adminDiag.credentialSource,
+        hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
+        serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
+        hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
+        splitEnvParsed: adminDiag.splitEnvParsed,
+        projectId: adminDiag.projectId,
+        projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
+        databaseId: adminDiag.databaseId,
+        authReady: adminDiag.authInitialized,
+        dbReady: adminDiag.dbInitialized,
+        preferRest: adminDiag.preferRest,
+        ...(adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}),
+      },
     });
   });
 
@@ -189,13 +205,17 @@ export function createApp(): express.Express {
       const isJsonSyntaxError =
         err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400);
       if (isJsonSyntaxError) {
-        return res.status(400).json({ error: 'صيغة بيانات JSON المرسلة غير صالحة.' });
+        return res.status(400).json({
+          error: 'صيغة بيانات JSON المرسلة غير صالحة.',
+          code: 'JSON_SYNTAX_ERROR',
+        });
       }
       return res.status(status).json({
         error:
           status >= 500
             ? 'حدث خطأ داخلي في الخادم، يرجى المحاولة لاحقاً.'
             : err?.message || 'طلب غير صالح',
+        code: status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
       });
     }
     next(err);

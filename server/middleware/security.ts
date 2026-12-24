@@ -62,6 +62,7 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
     'camera=(), microphone=(self), geolocation=(), payment=(), usb=(), interest-cohort=()'
   );
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   if (isHttps) {

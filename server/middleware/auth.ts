@@ -19,18 +19,19 @@ export async function authenticateFirebaseUser(
 ) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Missing authentication token' });
+    return res.status(401).json({ error: 'Missing authentication token', code: 'MISSING_TOKEN' });
   }
 
   const token = authHeader.split('Bearer ')[1]?.trim();
   if (!token) {
-    return res.status(401).json({ error: 'Missing authentication token' });
+    return res.status(401).json({ error: 'Missing authentication token', code: 'MISSING_TOKEN' });
   }
 
   if (!adminAuth) {
     console.error('[AuthMiddleware] Firebase Admin Auth uninitialized:', getAdminInitError());
     return res.status(503).json({
       error: 'Authentication service is temporarily unavailable',
+      code: 'ADMIN_AUTH_UNCONFIGURED',
     });
   }
 
@@ -42,6 +43,7 @@ export async function authenticateFirebaseUser(
     console.warn('[AuthMiddleware] Invalid ID token:', error?.code || error?.message);
     return res.status(401).json({
       error: 'Invalid or expired authentication token',
+      code: 'INVALID_TOKEN',
     });
   }
 }
@@ -53,11 +55,14 @@ export async function authenticateFirebaseUser(
 export function requireRoles(allowedRoles: string[]) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user || !req.user.uid) {
-      return res.status(401).json({ error: 'Unauthenticated' });
+      return res.status(401).json({ error: 'Unauthenticated', code: 'UNAUTHENTICATED' });
     }
 
     if (!adminDb) {
-      return res.status(503).json({ error: 'Database service unavailable' });
+      return res.status(503).json({
+        error: 'Database service unavailable',
+        code: 'ADMIN_DB_UNCONFIGURED',
+      });
     }
 
     try {
@@ -79,6 +84,7 @@ export function requireRoles(allowedRoles: string[]) {
       if (!roleDoc.exists) {
         return res.status(403).json({
           error: 'Forbidden: No role assigned to this account',
+          code: 'ROLE_NOT_FOUND',
         });
       }
 
@@ -86,15 +92,17 @@ export function requireRoles(allowedRoles: string[]) {
       if (!role || !allowedRoles.includes(role)) {
         return res.status(403).json({
           error: 'Forbidden: Insufficient permissions for this resource',
+          code: 'INSUFFICIENT_ROLE',
         });
       }
 
       req.userRole = role;
       next();
     } catch (error: any) {
-      console.error('[AuthMiddleware] Failed to verify user role:', error);
+      console.error('[AuthMiddleware] Failed to verify user role:', error?.code || error?.name || 'Error');
       return res.status(500).json({
         error: 'Failed to verify user role',
+        code: 'ROLE_LOOKUP_FAILED',
       });
     }
   };

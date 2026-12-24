@@ -2,13 +2,15 @@ import React, { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
-import { LogIn, UserPlus, KeyRound, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { LogIn, UserPlus, KeyRound, AlertCircle, CheckCircle2, RefreshCw, LogOut } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   sendPasswordResetEmail,
   signInWithPopup,
+  signInWithRedirect,
+  signOut,
   GoogleAuthProvider,
   updateProfile,
   setPersistence,
@@ -17,8 +19,25 @@ import {
 } from 'firebase/auth';
 import { auth } from '../../firebase/config';
 import { useAuthStore } from '../../store/authStore';
-import { PENDING_GENDER_STORAGE_KEY, applyStudentGenderTheme, useAuth } from '../../contexts/AuthContext';
+import {
+  PENDING_GENDER_STORAGE_KEY,
+  applyStudentGenderTheme,
+  formatFirebaseGoogleError,
+  useAuth,
+} from '../../contexts/AuthContext';
 import { StudentGender } from '../../types';
+
+function shouldUseDirectRedirect(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  // Never force top-level redirect inside an embedded iframe (e.g., preview environment)
+  try {
+    if (window.self !== window.top) return false;
+  } catch {
+    return false;
+  }
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Snapchat|TikTok|Bytedance|Twitter|WhatsApp|Telegram|;\s*wv\)/i.test(ua);
+}
 
 export function Login() {
   const [mode, setMode] = useState<'signin' | 'register'>('signin');
@@ -46,7 +65,7 @@ export function Login() {
 
   const navigate = useNavigate();
   const { refreshUser } = useAuth();
-  const { user, isAuthenticated, authError, setAuthError } = useAuthStore();
+  const { user, isAuthenticated, authError, setAuthError, logout } = useAuthStore();
 
   React.useEffect(() => {
     if (isAuthenticated && user) {
@@ -169,6 +188,38 @@ export function Login() {
     }
   };
 
+  const handleRetryVerification = async () => {
+    setError('');
+    setSuccessMessage('');
+    setIsCredentialError(false);
+    setAuthError(null);
+    setIsLoading(true);
+    try {
+      const ok = await refreshUser();
+      syncAuthErrorAfterRefresh(ok);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSignOutReset = async () => {
+    setIsLoading(true);
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem(PENDING_GENDER_STORAGE_KEY);
+      }
+      await signOut(auth);
+    } catch {
+      // Proceed to clear local UI state even if remote sign-out fails
+    } finally {
+      logout();
+      setError('');
+      setSuccessMessage('');
+      setIsCredentialError(false);
+      setIsLoading(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setError('');
     setSuccessMessage('');
@@ -176,30 +227,43 @@ export function Login() {
     setAuthError(null);
     setIsLoading(true);
 
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
     try {
       if (mode === 'register' && (gender === 'male' || gender === 'female')) {
         window.sessionStorage.setItem(PENDING_GENDER_STORAGE_KEY, gender);
         applyStudentGenderTheme('student', gender);
       }
       await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
+
+      if (shouldUseDirectRedirect()) {
+        await signInWithRedirect(auth, provider);
+        return;
+      }
+
       await signInWithPopup(auth, provider);
       const ok = await refreshUser();
       syncAuthErrorAfterRefresh(ok);
     } catch (err: any) {
-      console.warn('Google Sign-in error:', err.code || err.message);
-      if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
-        setError('تم إغلاق نافذة تسجيل الدخول.');
-      } else if (err.code === 'auth/popup-blocked') {
-        setError('قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة ثم المحاولة مجدداً.');
-      } else if (err.code === 'auth/account-exists-with-different-credential') {
-        setError('هذا البريد الإلكتروني مسجل بطريقة دخول أخرى. يرجى تسجيل الدخول بالبريد وكلمة المرور.');
-      } else if (err.code === 'auth/unauthorized-domain') {
-        setError('هذا النطاق غير مصرح له بتسجيل الدخول عبر Google في إعدادات Firebase الحالية.');
-      } else {
-        setError('تعذر تسجيل الدخول بواسطة Google. يرجى المحاولة مرة أخرى أو استخدام البريد الإلكتروني وكلمة المرور.');
+      const code = String(err?.code || '');
+      console.warn('Google Sign-in error:', code || err?.message);
+
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirectErr: any) {
+          console.warn('Google Sign-in redirect fallback error:', redirectErr?.code || redirectErr?.message);
+          setError(formatFirebaseGoogleError(redirectErr));
+          return;
+        }
       }
+
+      setError(formatFirebaseGoogleError(err));
     } finally {
       setIsLoading(false);
     }
@@ -289,6 +353,30 @@ export function Login() {
                 <div className="flex-1 font-medium">{error}</div>
               </div>
               
+              {/* Recovery actions when Firebase user is signed in but backend verification failed */}
+              {Boolean(auth.currentUser) && !isAuthenticated && (
+                <div className="pt-2.5 border-t border-red-200/60 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={handleRetryVerification}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-primary-700 hover:bg-primary-50 bg-white px-3 py-1.5 rounded-lg border border-red-200 shadow-xs disabled:opacity-60"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={handleSignOutReset}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 bg-white px-3 py-1.5 rounded-lg border border-slate-200 shadow-xs disabled:opacity-60"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>تسجيل الخروج</span>
+                  </button>
+                </div>
+              )}
+
               {/* Switch to registration prompt for invalid-credential */}
               {isCredentialError && mode === 'signin' && (
                 <div className="pt-2.5 border-t border-red-200/60 flex items-center justify-between gap-2">

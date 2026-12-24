@@ -1,6 +1,6 @@
 import express from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
-import { adminAuth, adminDb } from '../lib/firebaseAdmin';
+import { adminAuth, adminDb, getAdminDiagnostics } from '../lib/firebaseAdmin';
 import { isSuperAdminEmail } from '../lib/superAdmin';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { codeActivationLimiter } from '../middleware/security';
@@ -42,6 +42,63 @@ function normalizeGenderToken(raw: unknown): 'male' | 'female' | undefined {
   return undefined;
 }
 
+function classifyAuthLookupError(error: any): {
+  status: number;
+  code: string;
+  message: string;
+} {
+  const rawCode = error?.code;
+  const msg = String(error?.message || '').toLowerCase();
+
+  if (
+    msg.includes('could not load the default credentials') ||
+    msg.includes('could not refresh access token') ||
+    msg.includes('invalid_grant') ||
+    msg.includes('invalid jwt') ||
+    rawCode === 16 ||
+    rawCode === 'UNAUTHENTICATED'
+  ) {
+    return {
+      status: 503,
+      code: 'FIREBASE_CREDENTIALS_ERROR',
+      message: 'Firebase Admin credentials are missing or invalid [FIREBASE_CREDENTIALS_ERROR]',
+    };
+  }
+  if (rawCode === 7 || rawCode === 'PERMISSION_DENIED' || msg.includes('permission_denied')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_PERMISSION_DENIED',
+      message: 'Server service account lacks Firestore permission [FIRESTORE_PERMISSION_DENIED]',
+    };
+  }
+  if (rawCode === 5 || rawCode === 'NOT_FOUND' || msg.includes('does not exist')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_DATABASE_NOT_FOUND',
+      message: 'Configured Firestore database was not found [FIRESTORE_DATABASE_NOT_FOUND]',
+    };
+  }
+  if (rawCode === 8 || rawCode === 'RESOURCE_EXHAUSTED' || msg.includes('quota exceeded')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_QUOTA_EXCEEDED',
+      message: 'Firestore quota exceeded [FIRESTORE_QUOTA_EXCEEDED]',
+    };
+  }
+  if (rawCode === 14 || rawCode === 'UNAVAILABLE' || rawCode === 4 || rawCode === 'DEADLINE_EXCEEDED') {
+    return {
+      status: 503,
+      code: 'FIRESTORE_UNAVAILABLE',
+      message: 'Firestore service is temporarily unavailable [FIRESTORE_UNAVAILABLE]',
+    };
+  }
+  return {
+    status: 500,
+    code: 'AUTH_LOOKUP_FAILED',
+    message: 'Internal server error during authentication lookup [AUTH_LOOKUP_FAILED]',
+  };
+}
+
 /**
  * GET /api/auth/me
  * Authoritative session & role lookup endpoint.
@@ -50,13 +107,33 @@ function normalizeGenderToken(raw: unknown): 'male' | 'female' | undefined {
  */
 authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: 'Database service unavailable' });
+    const diag = getAdminDiagnostics();
+    const code = diag.initErrorCode || 'ADMIN_DB_UNCONFIGURED';
+    console.error(
+      '[AuthMe] adminDb unavailable:',
+      JSON.stringify({
+        code,
+        credentialSource: diag.credentialSource,
+        hasServiceAccountJsonEnv: diag.hasServiceAccountJsonEnv,
+        serviceAccountJsonParsed: diag.serviceAccountJsonParsed,
+        hasSplitEnv: diag.hasSplitClientEmailEnv && diag.hasSplitPrivateKeyEnv,
+        splitEnvParsed: diag.splitEnvParsed,
+        projectId: diag.projectId,
+        databaseId: diag.databaseId,
+      })
+    );
+    return res.status(503).json({
+      code,
+      error: `Database service unavailable [${code}]`,
+    });
   }
 
+  let stage = 'init';
   try {
     const verifiedUid = req.user.uid;
     const verifiedEmail = req.user.email || '';
 
+    stage = 'userRoles.get';
     let roleDoc = await adminDb.collection('userRoles').doc(verifiedUid).get();
 
     // Auto-provision role strictly:
@@ -66,6 +143,7 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
       const isVerifiedOwner = isSuperAdminEmail(verifiedEmail, req.user.email_verified);
       const assignedRole = isVerifiedOwner ? 'super_admin' : 'student';
 
+      stage = 'userRoles.set';
       await adminDb.collection('userRoles').doc(verifiedUid).set(
         {
           role: assignedRole,
@@ -75,6 +153,7 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
         },
         { merge: true }
       );
+      stage = 'userRoles.reget';
       roleDoc = await adminDb.collection('userRoles').doc(verifiedUid).get();
     }
 
@@ -85,7 +164,8 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
     if (!role || !validRoles.includes(role)) {
       return res.status(403).json({
         authenticated: false,
-        error: 'Invalid role assigned to this account',
+        code: !role ? 'ROLE_NOT_FOUND' : 'INVALID_ROLE',
+        error: !role ? 'No role assigned to this account' : 'Invalid role assigned to this account',
         uid: verifiedUid,
       });
     }
@@ -143,6 +223,7 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
     let profile: any = null;
 
     if (role === 'student') {
+      stage = 'students.get';
       const studentDoc = await adminDb.collection('students').doc(verifiedUid).get();
       if (studentDoc.exists) {
         const data = studentDoc.data() || {};
@@ -234,9 +315,24 @@ authRouter.get('/me', authenticateFirebaseUser, async (req: AuthenticatedRequest
       profile,
     });
   } catch (error: any) {
-    console.error('Error in /api/auth/me:', error);
-    return res.status(500).json({
-      error: 'Internal server error during authentication lookup',
+    const classified = classifyAuthLookupError(error);
+    const diag = getAdminDiagnostics();
+    console.error(
+      '[AuthMe] authentication lookup failed:',
+      JSON.stringify({
+        stage,
+        classifiedCode: classified.code,
+        rawCode: error?.code ?? null,
+        errorName: error?.name || 'Error',
+        credentialSource: diag.credentialSource,
+        projectId: diag.projectId,
+        databaseId: diag.databaseId,
+        preferRest: diag.preferRest,
+      })
+    );
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message,
     });
   }
 });
@@ -268,7 +364,7 @@ authRouter.get(
  */
 authRouter.post('/activate-code', codeActivationLimiter, authenticateFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: 'Database service unavailable' });
+    return res.status(503).json({ error: 'Database service unavailable', code: 'ADMIN_DB_UNCONFIGURED' });
   }
 
   const body = req.body || {};
@@ -534,7 +630,7 @@ authRouter.post('/activate-code', codeActivationLimiter, authenticateFirebaseUse
  */
 authRouter.get('/notifications', authenticateFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: 'Database service unavailable' });
+    return res.status(503).json({ error: 'Database service unavailable', code: 'ADMIN_DB_UNCONFIGURED' });
   }
 
   try {
@@ -611,7 +707,7 @@ authRouter.get('/notifications', authenticateFirebaseUser, async (req: Authentic
  */
 authRouter.patch('/me/preferences', authenticateFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!adminDb) {
-    return res.status(503).json({ error: 'Database service unavailable' });
+    return res.status(503).json({ error: 'Database service unavailable', code: 'ADMIN_DB_UNCONFIGURED' });
   }
 
   const gender = normalizeGenderToken(req.body?.gender);
