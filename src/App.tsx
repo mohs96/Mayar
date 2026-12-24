@@ -110,6 +110,8 @@ export default function App() {
               {/* Public Routes */}
               <Route path="/" element={<Home />} />
               <Route path="/login" element={<Login />} />
+              <Route path="/login/parent" element={<Login />} />
+              <Route path="/login/staff" element={<Login />} />
               <Route path="/activate" element={<Activate />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
 

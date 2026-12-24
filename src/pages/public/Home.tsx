@@ -1,165 +1,309 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowLeft,
-  AlertCircle,
-  BookOpen,
-  Check,
-  Compass,
-  FileText,
+  ChevronLeft,
+  ChevronRight,
   KeyRound,
-  Layers,
-  ShieldAlert,
+  Sparkles,
+  BookOpenCheck,
+  FileCheck2,
+  ShieldCheck,
+  Printer,
+  TrendingUp,
 } from 'lucide-react';
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
-import { auth } from '../../firebase/config';
-import { Button, cn } from '../../components/ui/Button';
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
-import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
-import { useTranslation } from '../../i18n';
 import { useAuthStore } from '../../store/authStore';
-import heroVisual from '../../assets/images/hero_math_editorial_1797090328263.jpg';
-import aiStudioVisual from '../../assets/images/ai_topic_studio_1797090328731.jpg';
-import geometryArtVisual from '../../assets/images/curriculum_geometry_art_1797090329457.jpg';
 
-interface CurriculumPreviewTopic {
-  id: string;
-  chapterLabel: string;
-  topicTitle: string;
-  summary: string;
-  simpleExplanation: string;
-  mathExpression: string;
-  recipeSteps: string[];
-  trapWarning: string;
+interface SolutionStep {
+  title: string;
+  mathLatex: string;
+  note: string;
 }
 
-const CURRICULUM_TOPICS_BY_LANG: Record<'ar' | 'en', CurriculumPreviewTopic[]> = {
-  ar: [
-    {
-      id: 'complex',
-      chapterLabel: 'الفصل الأول',
-      topicTitle: 'نتيجة مبرهنة ديموافر والجذور التربيعية والتكعيبية',
-      summary:
-        'تحويل العدد المركب إلى الصيغة القطبية أولاً ثم توزيع الأس الكسري لاستخراج جميع الجذور بدقة دون فقدان أي جذر.',
-      simpleExplanation:
-        'تخيّل العدد المركب نقطة تدور حول المركز بزاوية $\\theta$ وتبعد مسافة $r$. عند أخذ الجذر النوني، فإننا نقسم المسافة $r$ كقوة كسرية، ثم نوزّع الدوران بالتساوي على $n$ مواقع متناظرة بإضافة $2\\pi k$ لكل دورة جديدة.',
-      mathExpression:
-        'z^{\\frac{1}{n}} = r^{\\frac{1}{n}} \\left[ \\cos\\left(\\frac{\\theta + 2\\pi k}{n}\\right) + i \\sin\\left(\\frac{\\theta + 2\\pi k}{n}\\right) \\right], \\quad k \\in \\{0, 1, \\dots, n-1\\}',
-      recipeSteps: [
-        'اكتب العدد المركب بالصيغة العادية $a + bi$ وتأكد من الربع الذي تقع فيه الزاوية.',
-        'احسب المقياس $r = \\sqrt{a^2 + b^2}$ وسعة العدد الأساسية $\\theta$.',
-        'عوّض قيم $k$ من $0$ حتى $n-1$ لتحصل على جميع الجذور المطلوبة.',
-      ],
-      trapWarning:
-        'الخطأ الأكثر تكراراً هو تحديد السعة $\\theta$ في الربع الأول دائماً دون فحص إشارة الجزء الحقيقي والتخيلي معاً.',
+interface MinisterialTopic {
+  id: 'demoivre' | 'conics' | 'rates' | 'integration';
+  tabLabel: string;
+  chapterMeta: string;
+  questionMarkdown: string;
+  trap: {
+    title: string;
+    wrongLatex: string;
+    wrongReason: string;
+    correctRule: string;
+  };
+  steps: SolutionStep[];
+  socratic: {
+    studentAttempt: string;
+    aiQuestion: string;
+    followUpPrompt: string;
+    secondHint: string;
+  };
+}
+
+const MINISTERIAL_TOPICS: MinisterialTopic[] = [
+  {
+    id: 'demoivre',
+    tabLabel: 'ديموافر',
+    chapterMeta: 'الفصل الأول · الأعداد المركبة · وزاري 2023 · الدور الأول',
+    questionMarkdown:
+      'جد الجذور التكعيبية للعدد المركب $z = -8i$ باستخدام نتيجة مبرهنة ديموافر.',
+    trap: {
+      title: 'خطأ شائع في تحديد السعة الأساسية وتكرار الزاوية',
+      wrongLatex: '\\theta = \\frac{\\pi}{2} \\quad \\text{أو} \\quad \\cos\\!\\left(\\frac{\\theta}{3}\\right) \\text{ فقط}',
+      wrongReason:
+        'يفترض الطالب أن العدد $z = -8i$ يقع في الربع الأول أو على المحور التخيلي الموجب، أو ينسى إضافة الدورة $2\\pi k$ قبل القسمة على $3$ فيخسر جذرين كاملين من درجة السؤال.',
+      correctRule:
+        'بما أن الجزء الحقيقي صفر والجزء التخيلي سالب ($-8i$)، فإن السعة الأساسية تقع على المحور التخيلي السالب $\\theta = \\frac{3\\pi}{2}$، وتُضاف $2\\pi k$ لكل $k \\in \\{0, 1, 2\\}$.',
     },
-    {
-      id: 'related-rates',
-      chapterLabel: 'الفصل الثالث',
-      topicTitle: 'المعدلات المرتبطة بالزمن في التفاضل',
-      summary:
-        'ربط المتغيرات الهندسية في لحظة زمنية محددة ثم اشتقاق العلاقة ضمنياً بالنسبة إلى الزمن $t$.',
-      simpleExplanation:
-        'أي شكل يتمدد أو ينكمش بمرور الوقت (مثل خزان يُملأ بالماء أو ظل شخص يتحرك) تتحكم به علاقة هندسية ثابتة. نرسم الشكل أولاً، ونعوض فقط الثوابت الحقيقية، ثم نشتق كل متغير بالنسبة للزمن $\\frac{d}{dt}$.',
-      mathExpression:
-        'V = \\frac{1}{3} \\pi r^2 h \\implies \\frac{dV}{dt} = \\frac{\\pi}{3} \\left( 2rh\\frac{dr}{dt} + r^2\\frac{dh}{dt} \\right)',
-      recipeSteps: [
-        'ارسم شكلاً توضيحياً وحدد الثوابت والمتغيرات التي تتغير مع الزمن.',
-        'اكتب العلاقة الرئيسية (فيثاغورس، تشابه المثلثات، أو الحجم) وقلّل عدد المتغيرات.',
-        'اشتق بالنسبة للزمن $t$، وبعد الاشتقاق فقط عوّض القيم اللحظية.',
-      ],
-      trapWarning:
-        'تعويض القيم المتغيرة اللحظية قبل الاشتقاق يجعل مشتقتها صفراً ويفسد المعادلة الزمنية بأكملها.',
+    steps: [
+      {
+        title: 'حساب المقياس والسعة الأساسية',
+        mathLatex: 'z = 0 - 8i \\implies r = \\sqrt{0^2 + (-8)^2} = 8, \\quad \\theta = \\frac{3\\pi}{2}',
+        note: 'العدد يقع على المحور الصادي السالب، لذا الزاوية القياسية ثلاث أرباع الدورة.',
+      },
+      {
+        title: 'تطبيق صيغة نتيجة ديموافر للجذور التكعيبية',
+        mathLatex:
+          'z^{\\frac{1}{3}} = 8^{\\frac{1}{3}}\\left[\\cos\\!\\left(\\frac{\\frac{3\\pi}{2} + 2\\pi k}{3}\\right) + i\\sin\\!\\left(\\frac{\\frac{3\\pi}{2} + 2\\pi k}{3}\\right)\\right]',
+        note: 'نأخذ الجذر التكعيبي للمقياس ($2$) ونجهز الزاوية لقيم $k = 0, 1, 2$.',
+      },
+      {
+        title: 'التعويض عند $k = 0$ و $k = 1$',
+        mathLatex:
+          'z_1 = 2\\left(\\cos\\frac{\\pi}{2} + i\\sin\\frac{\\pi}{2}\\right) = 2i, \\quad z_2 = 2\\left(\\cos\\frac{7\\pi}{6} + i\\sin\\frac{7\\pi}{6}\\right) = -\\sqrt{3} - i',
+        note: 'انتبه لإشارة الزاوية $\\frac{7\\pi}{6}$ في الربع الثالث: كلا الجيب وجيب التمام سالبان.',
+      },
+      {
+        title: 'التعويض عند $k = 2$ ومجموعة الجذور',
+        mathLatex:
+          'z_3 = 2\\left(\\cos\\frac{11\\pi}{6} + i\\sin\\frac{11\\pi}{6}\\right) = \\sqrt{3} - i',
+        note: 'مجموعة الحل النهائية تتكون من ثلاثة جذور متناظرة على دائرة نصف قطرها $2$.',
+      },
+    ],
+    socratic: {
+      studentAttempt: 'كتبتُ $r = 8$، لكن هل أختار الزاوية $\\frac{\\pi}{2}$ أم $\\frac{3\\pi}{2}$؟',
+      aiQuestion:
+        'تخيّل النقطة $(0, -8)$ على المستوى الديكارتي. عندما تتجه من المحور السيني الموجب عكس عقارب الساعة حتى تصل إلى المحور الصادي السالب، كم زاوية قائمة قد قطعت؟',
+      followUpPrompt: 'أحتاج تلميحاً إضافياً لتوزيع الزاوية',
+      secondHint:
+        'بعد أن تثبّت الزاوية الأساسية، تذكّر أن الجذر التكعيبي يعني ٣ مواضع متساوية البُعد حول الدائرة الكاملة. ما المقدار الذي نضيفه قبل القسمة على $3$ كي لا نكتفي بجذر واحد؟',
     },
-    {
-      id: 'integration',
-      chapterLabel: 'الفصل الرابع',
-      topicTitle: 'التكامل المحدد وحساب المساحة بين المنحنيات',
-      summary:
-        'تحديد نقاط التقاطع التي تجزئ الفترة وحساب القيمة المطلقة للتكامل على كل فترة جزئية.',
-      simpleExplanation:
-        'التكامل المحدد يقيس المساحة الصافية بين الدالة ومحور السينات؛ إذا نزلت الدالة تحت المحور تصبح النتيجة سالبة، لذا نبحث عن جذور الدالة داخل الفترة لنفصل الأجزاء السالبة عن الموجبة ونجمع القيم المطلقة.',
-      mathExpression:
-        'A = \\left| \\int_{a}^{c} f(x)\\,dx \\right| + \\left| \\int_{c}^{b} f(x)\\,dx \\right|, \\quad f(c) = 0',
-      recipeSteps: [
-        'نجعل $f(x) = 0$ أو $f(x) - g(x) = 0$ لإيجاد نقاط التقاطع.',
-        'نختبر انتماء نقاط التقاطع إلى داخل الفترة المفتوحة $(a, b)$ لتجزئتها.',
-        'نحسب كل تكامل على حدة ونأخذ القيمة المطلقة قبل الجمع النهائي.',
-      ],
-      trapWarning:
-        'نسيان تجزئة الفترة عند نقطة تقع داخل $(a, b)$ يؤدي إلى إلغاء المساحة السالبة للمساحة الموجبة جزئياً أو كلياً.',
+  },
+  {
+    id: 'conics',
+    tabLabel: 'القطوع المخروطية',
+    chapterMeta: 'الفصل الثاني · القطوع المخروطية · وزاري 2022 · الدور الثاني',
+    questionMarkdown:
+      'جد معادلة القطع الزائد الذي بؤرتاه هما بؤرتا القطع الناقص $\\frac{x^2}{25} + \\frac{y^2}{9} = 1$، وطول محوره الحقيقي $6$ وحدات.',
+    trap: {
+      title: 'الخلط بين العلاقة الجوهرية في الناقص والزائد',
+      wrongLatex: 'b_h^2 = c_h^2 + a_h^2 = 16 + 9 = 25',
+      wrongReason:
+        'ينقل الطالب إشارة العلاقة من القطع الناقص خطأً إلى القطع الزائد، فيجمع $c^2 + a^2$ بدلاً من طرح $c^2 - a^2$ لإيجاد $b^2$.',
+      correctRule:
+        'في القطع الزائد دائماً البؤرة أبعد من الرأس ($c > a$)، لذا نستخدم $c^2 = a^2 + b^2 \\implies b^2 = c^2 - a^2$.',
     },
-  ],
-  en: [
-    {
-      id: 'complex',
-      chapterLabel: 'Chapter 1',
-      topicTitle: "De Moivre's Theorem & Complex Roots",
-      summary:
-        'Convert the complex number to polar form first, then apply the fractional exponent to extract every root accurately.',
-      simpleExplanation:
-        'Picture a complex number as a point at distance $r$ from the origin rotated by angle $\\theta$. Taking the $n$-th root raises $r$ to $1/n$ and distributes the rotation evenly across $n$ symmetric positions by adding $2\\pi k$ for each turn.',
-      mathExpression:
-        'z^{\\frac{1}{n}} = r^{\\frac{1}{n}} \\left[ \\cos\\left(\\frac{\\theta + 2\\pi k}{n}\\right) + i \\sin\\left(\\frac{\\theta + 2\\pi k}{n}\\right) \\right], \\quad k \\in \\{0, 1, \\dots, n-1\\}',
-      recipeSteps: [
-        'Write the complex number in standard form $a + bi$ and verify its quadrant.',
-        'Compute the modulus $r = \\sqrt{a^2 + b^2}$ and principal argument $\\theta$.',
-        'Substitute $k = 0, 1, \\dots, n-1$ to obtain all $n$ distinct roots.',
-      ],
-      trapWarning:
-        'The most frequent mistake is assuming $\\theta$ lies in Quadrant I without checking the signs of both the real and imaginary parts.',
+    steps: [
+      {
+        title: 'استخراج بؤرتي القطع الناقص',
+        mathLatex: 'a_e^2 = 25, \\; b_e^2 = 9 \\implies c_e^2 = 25 - 9 = 16 \\implies c = 4',
+        note: 'المقام الأكبر تحت $x^2$، لذا البؤرتان تقعان على محور السينات $(\\pm 4, 0)$.',
+      },
+      {
+        title: 'نقل المعلومة الرابطة إلى القطع الزائد',
+        mathLatex: 'c_h = c_e = 4 \\implies c_h^2 = 16 \\quad (\\text{على محور السينات})',
+        note: 'عبارة «بؤرتاه هما بؤرتا الناقص» تنقل قيمة $c$ وموقع المحور معاً.',
+      },
+      {
+        title: 'إيجاد $a_h^2$ و $b_h^2$ للقطع الزائد',
+        mathLatex: '2a_h = 6 \\implies a_h = 3 \\implies a_h^2 = 9 \\implies b_h^2 = 16 - 9 = 7',
+        note: 'تحقق سريعاً: هل $c_h^2 = a_h^2 + b_h^2$؟ نعم، $16 = 9 + 7$.',
+      },
+      {
+        title: 'كتابة المعادلة القياسية',
+        mathLatex: '\\frac{x^2}{9} - \\frac{y^2}{7} = 1',
+        note: 'في القطع الزائد السيني يبدأ الطرح بـ $\\frac{x^2}{a^2}$ دائماً.',
+      },
+    ],
+    socratic: {
+      studentAttempt: 'استخرجتُ $c = 4$ و $a = 3$، الآن كيف أجد $b^2$ دون أن أخطئ في الإشارة؟',
+      aiQuestion:
+        'فكّر هندسياً: في القطع الزائد، أيهما أبعد عن نقطة الأصل؛ الرأس $a$ أم البؤرة $c$؟ وما العلاقة التي تجعل الأطول هو مجموع مربعَي الآخرين؟',
+      followUpPrompt: 'أحتاج تلميحاً إضافياً للمعادلة القياسية',
+      secondHint:
+        'بعد أن تتأكد من قيمة $b^2$، اسأل نفسك: إذا كانت البؤرتان على محور السينات، فأي حدٍّ يحمل الإشارة الموجبة في معادلة القطع الزائد: $x^2$ أم $y^2$؟',
     },
-    {
-      id: 'related-rates',
-      chapterLabel: 'Chapter 3',
-      topicTitle: 'Related Rates in Differentiation',
-      summary:
-        'Connect geometric variables at a given instant, then differentiate the governing equation implicitly with respect to time $t$.',
-      simpleExplanation:
-        'Any shape that expands or shrinks over time (like a filling tank or a moving shadow) obeys a fixed geometric relation. Sketch the shape first, plug in only true constants, then differentiate every variable with respect to $\\frac{d}{dt}$.',
-      mathExpression:
-        'V = \\frac{1}{3} \\pi r^2 h \\implies \\frac{dV}{dt} = \\frac{\\pi}{3} \\left( 2rh\\frac{dr}{dt} + r^2\\frac{dh}{dt} \\right)',
-      recipeSteps: [
-        'Sketch a diagram and separate true constants from time-varying quantities.',
-        'Write the primary relation (Pythagoras, similar triangles, or volume) and reduce variables.',
-        'Differentiate with respect to $t$, and only afterwards substitute instantaneous values.',
-      ],
-      trapWarning:
-        'Substituting instantaneous changing values before differentiating turns their derivatives into zero and breaks the entire equation.',
+  },
+  {
+    id: 'rates',
+    tabLabel: 'المعدلات الزمنية',
+    chapterMeta: 'الفصل الثالث · التفاضل · وزاري 2024 · الدور الأول',
+    questionMarkdown:
+      'سلّم طوله $10\\,\\text{m}$ يستند طرفه الأسفل على أرض أفقية والعلوي على حائط رأسي. فإذا انزلق الطرف الأسفل مبتعداً بسرعة $2\\,\\text{m/s}$، جد معدل انزلاق الطرف العلوي عندما يكون البعد الأسفل $x = 6\\,\\text{m}$.',
+    trap: {
+      title: 'تعويض القيم اللحظية قبل الاشتقاق الزمني',
+      wrongLatex: '6^2 + y^2 = 100 \\implies \\frac{d}{dt}(36 + y^2) = 0',
+      wrongReason:
+        'يعوّض الطالب $x = 6$ داخل علاقة فيثاغورس قبل أن يشتقها، فيعامل $x$ كأنه ثابت وتختفي سرعته $\\frac{dx}{dt}$ تماماً من المعادلة.',
+      correctRule:
+        'لا يُعوَّض في العلاقة قبل الاشتقاق سوى الثابت الحقيقي (هنا طول السلّم $10$). أما $x$ و $y$ فهما متغيران لا يُعوّضان إلا بعد الاشتقاق بالنسبة إلى $t$.',
     },
-    {
-      id: 'integration',
-      chapterLabel: 'Chapter 4',
-      topicTitle: 'Definite Integrals & Area Between Curves',
-      summary:
-        'Find intersection points that partition the interval and sum the absolute values of the integral over each sub-interval.',
-      simpleExplanation:
-        'A definite integral measures signed area between a curve and the $x$-axis. Whenever the curve drops below the axis, its contribution is negative—so we find interior roots to split positive and negative regions before summing absolute values.',
-      mathExpression:
-        'A = \\left| \\int_{a}^{c} f(x)\\,dx \\right| + \\left| \\int_{c}^{b} f(x)\\,dx \\right|, \\quad f(c) = 0',
-      recipeSteps: [
-        'Solve $f(x) = 0$ or $f(x) - g(x) = 0$ to find intersection points.',
-        'Check which roots lie strictly inside the open interval $(a, b)$ to partition it.',
-        'Evaluate each sub-integral separately and take absolute values before adding.',
-      ],
-      trapWarning:
-        'Forgetting to split the interval at an interior root causes negative area to cancel out positive area partially or completely.',
+    steps: [
+      {
+        title: 'بناء العلاقة الهندسية الأساسية',
+        mathLatex: 'x^2 + y^2 = 10^2 = 100',
+        note: 'طول السلّم ثابت دائم، بينما تتغير المسافتان $x$ و $y$ بمرور الزمن.',
+      },
+      {
+        title: 'الاشتقاق الضمني بالنسبة إلى الزمن $t$',
+        mathLatex: '2x\\frac{dx}{dt} + 2y\\frac{dy}{dt} = 0 \\implies x\\frac{dx}{dt} + y\\frac{dy}{dt} = 0',
+        note: 'قسمنا الطرفين على $2$ لتبسيط الحساب وتقليل احتمال الخطأ العددي.',
+      },
+      {
+        title: 'إيجاد القيمة اللحظية للمتغير $y$ عند $x = 6$',
+        mathLatex: '6^2 + y^2 = 100 \\implies y^2 = 64 \\implies y = 8\\,\\text{m}',
+        note: 'بعد الاشتقاق فقط نستخدم علاقة اللحظة لحساب البعد الرأسي.',
+      },
+      {
+        title: 'التعويض وحساب معدل الانزلاق',
+        mathLatex:
+          '6(2) + 8\\frac{dy}{dt} = 0 \\implies \\frac{dy}{dt} = -\\frac{12}{8} = -\\frac{3}{2}\\,\\text{m/s}',
+        note: 'الإشارة السالبة تؤكد أن الارتفاع يتناقص، أي معدل الانزلاق $1.5\\,\\text{m/s}$ نحو الأسفل.',
+      },
+    ],
+    socratic: {
+      studentAttempt: 'لديّ طول السلّم $10$ و $x = 6$، هل أضع الرقمين معاً الآن في فيثاغورس؟',
+      aiQuestion:
+        'سؤال جوهري: إذا كان الطرف الأسفل ينزلق، فهل تبقى المسافة $x = 6$ ثابتة بعد ثانية واحدة أم تتغير؟ وما الذي يبقى ثابتاً طوال الحركة؟',
+      followUpPrompt: 'أحتاج تلميحاً عن إشارة الناتج',
+      secondHint:
+        'عندما يبتعد الطرف الأسفل عن الحائط، فإن الطرف العلوي ينخفض. فهل تتوقع أن تكون إشارة $\\frac{dy}{dt}$ موجبة أم سالبة؟',
     },
-  ],
-};
+  },
+  {
+    id: 'integration',
+    tabLabel: 'التكامل',
+    chapterMeta: 'الفصل الرابع · التكامل · وزاري 2023 · الدور الثاني',
+    questionMarkdown:
+      'جد المساحة المحددة بمنحني الدالة $f(x) = x^2 - 4$ ومحور السينات على الفترة $[0, 3]$.',
+    trap: {
+      title: 'إهمال تجزئة الفترة عند نقطة التقاطع الداخلية',
+      wrongLatex: 'A = \\int_0^3 (x^2 - 4)\\,dx = \\left[\\frac{x^3}{3} - 4x\\right]_0^3 = -3',
+      wrongReason:
+        'يحسب الطالب التكامل مباشرةً من $0$ إلى $3$ فيطرح التكامل السالب من الموجب ويحصل على مساحة سالبة غير منطقية.',
+      correctRule:
+        'لإيجاد المساحة الهندسية، نُصفّر الدالة أولاً، ثم نجزئ الفترة عند كل جذر يقع داخل الفترة المفتوحة $(a, b)$ ونأخذ القيمة المطلقة لكل جزء قبل الجمع.',
+    },
+    steps: [
+      {
+        title: 'إيجاد تقاطعات المنحني مع محور السينات',
+        mathLatex: 'x^2 - 4 = 0 \\implies x = \\pm 2',
+        note: 'الجذر $x = 2$ يقع داخل $(0, 3)$ فيجزئ الفترة، أما $x = -2$ فيُهمل.',
+      },
+      {
+        title: 'تجزئة التكامل إلى فترتين مع القيمة المطلقة',
+        mathLatex:
+          'A = \\left|\\int_0^2 (x^2 - 4)\\,dx\\right| + \\left|\\int_2^3 (x^2 - 4)\\,dx\\right|',
+        note: 'الدالة سالبة على $(0, 2)$ وموجبة على $(2, 3)$.',
+      },
+      {
+        title: 'حساب قيمة التكامل على كل فترة جزئية',
+        mathLatex:
+          'A_1 = \\left[\\frac{x^3}{3} - 4x\\right]_0^2 = -\\frac{16}{3}, \\quad A_2 = \\left[\\frac{x^3}{3} - 4x\\right]_2^3 = \\frac{7}{3}',
+        note: 'لاحظ أن $A_1$ سالب لأنه يقع تحت محور السينات.',
+      },
+      {
+        title: 'جمع القيم المطلقة للمساحة الكلية',
+        mathLatex:
+          'A = \\left|-\\frac{16}{3}\\right| + \\left|\\frac{7}{3}\\right| = \\frac{23}{3}\\;\\text{unit}^2',
+        note: 'المساحة الهندسية دائماً كمية موجبة ولا تُختزل بالإشارة.',
+      },
+    ],
+    socratic: {
+      studentAttempt: 'لماذا لا أستطيع حساب التكامل دفعة واحدة من $0$ إلى $3$؟',
+      aiQuestion:
+        'جرّب اختبار إشارة $f(x) = x^2 - 4$ عند $x = 1$ ثم عند $x = 2.5$. إذا كان جزء من المنحني تحت محور السينات وآخر فوقه، ماذا يفعل التكامل الواحد بينهما؟',
+      followUpPrompt: 'أحتاج تلميحاً عن خطوة البدء',
+      secondHint:
+        'قبل كتابة علامة التكامل، ما المعادلة التي تحلها لتكتشف النقطة الدقيقة التي يعبر عندها المنحني محور السينات؟ وتأكد أي حلٍّ ينتمي إلى $(0, 3)$.',
+    },
+  },
+];
+
+const CHAPTER_BLUEPRINT_PREVIEW = [
+  { name: 'الأعداد المركبة', percent: 84, label: 'متقن' },
+  { name: 'القطوع المخروطية', percent: 72, label: 'متقدم' },
+  { name: 'التفاضل والمعدلات', percent: 58, label: 'قيد التثبيت' },
+  { name: 'التكامل والمساحات', percent: 91, label: 'جاهز للوزاري' },
+];
+
+const PARENT_WEEKLY_RHYTHM = [
+  { day: 'السبت', minutes: 95, status: 'مكتمل' },
+  { day: 'الأحد', minutes: 80, status: 'مكتمل' },
+  { day: 'الإثنين', minutes: 110, status: 'مكتمل' },
+  { day: 'الثلاثاء', minutes: 65, status: 'مكتمل' },
+  { day: 'الأربعاء', minutes: 45, status: 'خفيف' },
+  { day: 'الخميس', minutes: 105, status: 'مكتمل' },
+];
+
+function BrandMark({ size = 'md' }: { size?: 'sm' | 'md' }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const dim = size === 'sm' ? 'w-8 h-8' : 'w-9 h-9';
+
+  return (
+    <span className="inline-flex items-center gap-2.5 shrink-0">
+      {!imgFailed ? (
+        <img
+          src="/logo.png"
+          alt="شعار مِعيار"
+          onError={() => setImgFailed(true)}
+          className={`${dim} rounded-lg object-contain shrink-0`}
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <span
+          className={`${dim} rounded-lg bg-[#4D3C82] border border-[#8B85C9]/40 flex items-center justify-center shrink-0`}
+          aria-hidden="true"
+        >
+          <svg
+            viewBox="0 0 32 32"
+            fill="none"
+            className="w-5 h-5"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M6 24V10L16 19L26 10V24"
+              stroke="#FFFFFF"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <circle cx="16" cy="9" r="2.2" fill="#F0B775" />
+          </svg>
+        </span>
+      )}
+      <span className="font-cairo font-black text-lg sm:text-xl tracking-tight text-[#1E1B3A] whitespace-nowrap shrink-0">
+        مِعيار
+      </span>
+    </span>
+  );
+}
 
 export function Home() {
   const { user, isAuthenticated } = useAuthStore();
-  const { t, language } = useTranslation();
-  const navigate = useNavigate();
-  const [signingInGoogle, setSigningInGoogle] = useState(false);
-  const [googleError, setGoogleError] = useState('');
 
-  const topics = CURRICULUM_TOPICS_BY_LANG[language];
-  const [activeTopicId, setActiveTopicId] = useState<string>(topics[0].id);
-  const [activePreviewMode, setActivePreviewMode] = useState<'simple' | 'math' | 'trap'>('simple');
+  const [activeTopicId, setActiveTopicId] = useState<MinisterialTopic['id']>('demoivre');
+  const [activeLensMode, setActiveLensMode] = useState<'trap' | 'steps' | 'socratic'>('trap');
+  const [stepIndex, setStepIndex] = useState(0);
+  const [showSecondHint, setShowSecondHint] = useState(false);
+  const [perspective, setPerspective] = useState<'student' | 'parent'>('student');
 
-  const activeTopic = topics.find((item) => item.id === activeTopicId) || topics[0];
+  const activeTopic =
+    MINISTERIAL_TOPICS.find((t) => t.id === activeTopicId) || MINISTERIAL_TOPICS[0];
+  const currentStep = activeTopic.steps[stepIndex] || activeTopic.steps[0];
 
   const dashboardPath =
     user?.role === 'student'
@@ -170,522 +314,861 @@ export function Home() {
       ? '/supervisor'
       : '/admin';
 
-  const handleQuickGoogleSignIn = async () => {
-    setGoogleError('');
-    setSigningInGoogle(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
-      navigate('/login');
-    } catch (err: any) {
-      if (
-        err?.code === 'auth/popup-closed-by-user' ||
-        err?.code === 'auth/cancelled-popup-request'
-      ) {
-        setGoogleError(t('home.googleCancelled'));
-      } else if (err?.code === 'auth/popup-blocked') {
-        setGoogleError(t('home.googleBlocked'));
-      } else {
-        setGoogleError(t('home.googleFailed'));
-      }
-      setSigningInGoogle(false);
+  const handleTopicChange = (id: MinisterialTopic['id']) => {
+    setActiveTopicId(id);
+    setStepIndex(0);
+    setShowSecondHint(false);
+  };
+
+  const handleModeChange = (mode: 'trap' | 'steps' | 'socratic') => {
+    setActiveLensMode(mode);
+    if (mode !== 'socratic') {
+      setShowSecondHint(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF9F6] text-[#0B1120] font-tajawal selection:bg-[#C59B3B]/25 overflow-x-hidden">
-      {/* 3-Zone Top Bar */}
-      <header className="sticky top-0 z-50 bg-[#FAF9F6]/92 backdrop-blur-md border-b border-stone-200/90 pt-safe">
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-3 sm:gap-8">
-          <Link to="/" className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            <div className="w-9 h-9 rounded-lg bg-[#0B1120] border border-[#C59B3B]/50 flex items-center justify-center text-[#E8C872] font-cairo font-black text-base">
-              {t('common.brandMonogram')}
-            </div>
-            <span className="text-lg sm:text-xl font-black font-cairo tracking-tight text-[#0B1120] whitespace-nowrap shrink-0">
-              {t('common.brandName')}
-            </span>
-          </Link>
+    <MotionConfig reducedMotion="user">
+      <div
+        dir="rtl"
+        className="min-h-screen bg-[#F8F7FC] text-[#1E1B3A] font-tajawal selection:bg-[#F0B775]/30 overflow-x-clip"
+      >
+        {/* Minimalist Floating Architectural Header */}
+        <header className="sticky top-0 z-50 bg-[#F8F7FC]/88 backdrop-blur-md border-b border-[#8B85C9]/20 pt-safe">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-4 sm:gap-8">
+            <Link to="/" className="shrink-0 focus-visible:outline-[#4D3C82] rounded-lg">
+              <BrandMark />
+            </Link>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-bold text-stone-600">
-            <a href="#curriculum" className="hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.navCurriculum')}
-            </a>
-            <a href="#student-experience" className="hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.navExperience')}
-            </a>
-            <a href="#practice-diagnostics" className="hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.navDiagnostics')}
-            </a>
-            <a href="#onboarding" className="hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.navOnboarding')}
-            </a>
-          </nav>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <LanguageSwitcher />
-            {!isAuthenticated ? (
-              <>
-                <Link
-                  to="/login"
-                  className="min-h-[44px] inline-flex items-center text-sm font-bold text-stone-700 hover:text-[#0B1120] px-2.5 py-2 transition-colors whitespace-nowrap shrink-0"
-                >
-                  {t('home.navLogin')}
-                </Link>
-                <Link to="/activate">
-                  <Button className="min-h-[44px] h-11 bg-[#0B1120] hover:bg-slate-800 text-[#FAF9F6] border border-[#0B1120] rounded-lg px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0">
-                    {t('home.navActivate')}
-                  </Button>
-                </Link>
-              </>
-            ) : (
-              <Link to={dashboardPath} className="flex items-center gap-2.5 shrink-0">
-                {user?.photoURL && (
-                  <img
-                    src={user.photoURL}
-                    alt={user.fullName}
-                    className="w-9 h-9 rounded-lg border border-stone-300 object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                )}
-                <Button className="min-h-[44px] h-11 bg-[#0B1120] hover:bg-slate-800 text-[#FAF9F6] rounded-lg px-4 py-2 text-sm font-bold whitespace-nowrap shrink-0">
-                  {t('home.navDashboard')}
-                </Button>
-              </Link>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* Split Editorial Hero */}
-      <section className="border-b border-stone-200/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-20">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-            <div className="lg:col-span-6 space-y-7">
-              <div className="border-b border-stone-300 pb-3 text-xs font-bold text-[#8E6B1E] tracking-wide">
-                {t('home.heroEyebrow')}
-              </div>
-
-              <h1
-                className="text-3xl sm:text-5xl lg:text-[3.25rem] font-black font-cairo text-[#0B1120] leading-[1.2]"
-                style={{ textWrap: 'balance' }}
+            <nav className="hidden md:flex items-center gap-8 text-sm font-bold text-[#4E4A6E]">
+              <a
+                href="#live-lab"
+                className="hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0 py-1 border-b border-transparent hover:border-[#8B85C9]"
               >
-                {t('home.heroHeadline')}
-              </h1>
+                المختبر الحي
+              </a>
+              <a
+                href="#perspectives"
+                className="hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0 py-1 border-b border-transparent hover:border-[#8B85C9]"
+              >
+                للطالب وولي الأمر
+              </a>
+            </nav>
 
-              <p className="text-base sm:text-lg text-stone-600 leading-relaxed max-w-xl">
-                {t('home.heroDescription')}
-              </p>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-1">
-                {!isAuthenticated ? (
-                  <>
-                    <Link to="/activate" className="w-full sm:w-auto">
-                      <Button
-                        size="lg"
-                        className="w-full sm:w-auto bg-[#0B1120] hover:bg-slate-800 text-[#FAF9F6] rounded-lg px-6 py-3.5 text-base font-bold gap-2.5 whitespace-nowrap shrink-0"
-                      >
-                        <KeyRound className="w-4 h-4 text-[#E8C872]" />
-                        {t('home.heroActivateCta')}
-                        <ArrowLeft className="w-4 h-4 ltr:rotate-180" />
-                      </Button>
-                    </Link>
-
-                    <Button
-                      size="lg"
-                      variant="outline"
-                      onClick={handleQuickGoogleSignIn}
-                      disabled={signingInGoogle}
-                      className="w-full sm:w-auto rounded-lg border-stone-300 bg-white hover:bg-stone-50 text-[#0B1120] px-5 py-3.5 text-base font-bold gap-2.5 whitespace-nowrap shrink-0"
-                    >
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                        <path
-                          fill="#4285F4"
-                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                        />
-                      </svg>
-                      <span>{signingInGoogle ? t('home.heroGoogleLoading') : t('home.heroGoogleCta')}</span>
-                    </Button>
-                  </>
-                ) : (
-                  <Link to={dashboardPath} className="w-full sm:w-auto">
-                    <Button
-                      size="lg"
-                      className="w-full sm:w-auto bg-[#0B1120] hover:bg-slate-800 text-[#FAF9F6] rounded-lg px-7 py-3.5 text-base font-bold gap-2.5 whitespace-nowrap shrink-0"
-                    >
-                      {t('home.heroDashboardCta')}
-                      <ArrowLeft className="w-4 h-4 text-[#E8C872] ltr:rotate-180" />
-                    </Button>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {!isAuthenticated ? (
+                <>
+                  <Link
+                    to="/login"
+                    className="min-h-[44px] inline-flex items-center px-3 py-2 text-sm font-bold text-[#4E4A6E] hover:text-[#1E1B3A] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    دخول
                   </Link>
-                )}
-              </div>
-
-              {googleError && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{googleError}</span>
-                </div>
+                  <Link
+                    to="/activate"
+                    className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[#4D3C82] hover:bg-[#3A2C66] text-white px-4 sm:px-5 py-2.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    تفعيل الاشتراك
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  to={dashboardPath}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#4D3C82] hover:bg-[#3A2C66] text-white px-4 sm:px-5 py-2.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>الدخول إلى مساحتك</span>
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                </Link>
               )}
-
-              <div className="grid grid-cols-3 gap-4 pt-5 border-t border-stone-200 text-xs">
-                <div>
-                  <div className="font-black font-cairo text-[#0B1120] text-sm">{t('home.pillar1Title')}</div>
-                  <div className="text-stone-500 mt-0.5">{t('home.pillar1Sub')}</div>
-                </div>
-                <div>
-                  <div className="font-black font-cairo text-[#0B1120] text-sm">{t('home.pillar2Title')}</div>
-                  <div className="text-stone-500 mt-0.5">{t('home.pillar2Sub')}</div>
-                </div>
-                <div>
-                  <div className="font-black font-cairo text-[#0B1120] text-sm">{t('home.pillar3Title')}</div>
-                  <div className="text-stone-500 mt-0.5">{t('home.pillar3Sub')}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="lg:col-span-6">
-              <div className="relative rounded-2xl overflow-hidden border border-stone-300 bg-[#0B1120] shadow-xl">
-                <img
-                  src={heroVisual}
-                  alt={t('home.heroVisualAlt')}
-                  className="w-full aspect-16/10 object-cover"
-                  referrerPolicy="no-referrer"
-                />
-                <div className="px-5 py-3.5 bg-[#0B1120] border-t border-slate-800 flex items-center justify-between text-xs text-stone-300">
-                  <span className="font-bold text-[#E8C872]">{t('home.heroVisualBrand')}</span>
-                  <span>{t('home.heroVisualGrade')}</span>
-                </div>
-              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </header>
 
-      {/* Interactive Topic-by-Topic Curriculum Workbench */}
-      <section id="curriculum" className="py-16 lg:py-24 border-b border-stone-200/80 scroll-mt-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-          <div className="max-w-2xl space-y-3">
-            <div className="text-xs font-bold text-[#8E6B1E] tracking-wide">
-              {t('home.workbenchEyebrow')}
-            </div>
-            <h2 className="text-2xl sm:text-4xl font-black font-cairo text-[#0B1120]">
-              {t('home.workbenchTitle')}
-            </h2>
-            <p className="text-sm sm:text-base text-stone-600 leading-relaxed">
-              {t('home.workbenchDesc')}
-            </p>
-          </div>
+        {/* Hero Section — Interactive Live Math Sandbox */}
+        <section
+          id="live-lab"
+          className="relative scroll-mt-20 border-b border-[#8B85C9]/20 overflow-hidden"
+        >
+          {/* Architectural Cartesian Blueprint Grid & Faint Golden-Ratio Arc */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(139, 133, 201, 0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(139, 133, 201, 0.12) 1px, transparent 1px)',
+              backgroundSize: '48px 48px',
+            }}
+          />
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -left-24 w-[620px] h-[620px] opacity-[0.18] hidden sm:block"
+            viewBox="0 0 600 600"
+            fill="none"
+          >
+            <circle cx="300" cy="300" r="240" stroke="#8B85C9" strokeWidth="1" />
+            <circle cx="300" cy="300" r="148" stroke="#8B85C9" strokeWidth="0.9" strokeDasharray="4 6" />
+            <path d="M 60 300 H 540 M 300 60 V 540" stroke="#8B85C9" strokeWidth="0.9" />
+            <path d="M 300 300 A 148 148 0 0 1 448 152" stroke="#F0B775" strokeWidth="1.4" />
+            <path d="M 152 448 Q 300 152 448 300" stroke="#4D3C82" strokeWidth="1" strokeOpacity="0.65" />
+          </svg>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Topic Selector Column */}
-            <div className="lg:col-span-4 space-y-2.5">
-              {topics.map((item) => {
-                const selected = item.id === activeTopic.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTopicId(item.id)}
-                    className={cn(
-                      'w-full text-start p-4 rounded-xl border transition-all space-y-1.5',
-                      selected
-                        ? 'bg-[#0B1120] text-[#FAF9F6] border-[#0B1120]'
-                        : 'bg-white text-[#0B1120] border-stone-200 hover:border-stone-400'
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        'text-[11px] font-bold',
-                        selected ? 'text-[#E8C872]' : 'text-[#8E6B1E]'
-                      )}
+          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+              {/* Right Editorial Statement (RTL Start) */}
+              <div className="lg:col-span-5 space-y-6 lg:pt-6">
+                <p className="text-xs sm:text-sm font-bold text-[#4D3C82]">
+                  رياضيات السادس الإعدادي العلمي · المنهج العراقي
+                </p>
+
+                <h1
+                  className="font-cairo font-black text-[#1E1B3A] leading-[1.22] tracking-tight"
+                  style={{ fontSize: 'clamp(2rem, 3.6vw, 3.15rem)', textWrap: 'balance' }}
+                >
+                  الرياضيات لا تُحفظ.
+                  <br />
+                  تُفكَّك بدقة، وتُحسم في الامتحان.
+                </h1>
+
+                <p className="text-base sm:text-[1.0625rem] text-[#4E4A6E] leading-[1.8] max-w-xl">
+                  منصة معمارية تكشف لك الفخاخ الوزارية قبل أن تقع فيها، وتُشرّح كل مسألة خطوة بخطوة، وتوجّهك سقراطياً حتى تصل إلى الـ ١٠٠ بثقة هادئة.
+                </p>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
+                  {!isAuthenticated ? (
+                    <>
+                      <Link
+                        to="/activate"
+                        className="min-h-[48px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#4D3C82] hover:bg-[#3A2C66] text-white px-6 py-3 text-base font-bold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <KeyRound className="w-4 h-4 text-[#F0B775] shrink-0" />
+                        <span>فعّل كود اشتراكك</span>
+                      </Link>
+                      <Link
+                        to="/login"
+                        className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-[#F3F1FA] text-[#1E1B3A] border border-[#8B85C9]/45 px-6 py-3 text-base font-bold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span>دخول الطالب</span>
+                        <ArrowLeft className="w-4 h-4 shrink-0" />
+                      </Link>
+                    </>
+                  ) : (
+                    <Link
+                      to={dashboardPath}
+                      className="min-h-[48px] inline-flex items-center justify-center gap-2.5 rounded-xl bg-[#4D3C82] hover:bg-[#3A2C66] text-white px-7 py-3 text-base font-bold transition-colors whitespace-nowrap shrink-0"
                     >
-                      {item.chapterLabel}
-                    </div>
-                    <div className="text-sm font-black font-cairo leading-snug">
-                      {item.topicTitle}
-                    </div>
-                    <div
-                      className={cn(
-                        'text-xs leading-relaxed line-clamp-2',
-                        selected ? 'text-stone-300' : 'text-stone-500'
-                      )}
-                    >
-                      {item.summary}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Interactive Math Explanation Panel */}
-            <div className="lg:col-span-8 bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-xs">
-              <div className="p-5 sm:p-6 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-stone-50/70">
-                <div>
-                  <div className="text-xs font-bold text-[#8E6B1E]">{activeTopic.chapterLabel}</div>
-                  <h3 className="text-lg sm:text-xl font-black font-cairo text-[#0B1120] mt-0.5">
-                    {activeTopic.topicTitle}
-                  </h3>
+                      <span>الدخول إلى مساحتك</span>
+                      <ArrowLeft className="w-4 h-4 text-[#F0B775] shrink-0" />
+                    </Link>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1 bg-stone-200/70 p-1 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setActivePreviewMode('simple')}
-                    className={cn(
-                      'px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0',
-                      activePreviewMode === 'simple'
-                        ? 'bg-[#0B1120] text-[#FAF9F6]'
-                        : 'text-stone-700 hover:text-[#0B1120]'
-                    )}
-                  >
-                    {t('home.tabSimple')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivePreviewMode('math')}
-                    className={cn(
-                      'px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0',
-                      activePreviewMode === 'math'
-                        ? 'bg-[#0B1120] text-[#FAF9F6]'
-                        : 'text-stone-700 hover:text-[#0B1120]'
-                    )}
-                  >
-                    {t('home.tabMath')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivePreviewMode('trap')}
-                    className={cn(
-                      'px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0',
-                      activePreviewMode === 'trap'
-                        ? 'bg-[#0B1120] text-[#FAF9F6]'
-                        : 'text-stone-700 hover:text-[#0B1120]'
-                    )}
-                  >
-                    {t('home.tabTrap')}
-                  </button>
+                <div className="pt-5 border-t border-[#8B85C9]/25 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-[#5E597D]">
+                  <span>الفصول الستة كاملة</span>
+                  <span aria-hidden="true" className="text-[#8B85C9]">·</span>
+                  <span>أرشيف وزاري مصنّف</span>
+                  <span aria-hidden="true" className="text-[#8B85C9]">·</span>
+                  <span>توجيه سقراطي ذكي</span>
                 </div>
               </div>
 
-              <div className="p-6 sm:p-8 space-y-6">
-                {activePreviewMode === 'simple' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2 text-xs font-bold text-[#8E6B1E]">
-                      <Compass className="w-4 h-4" />
-                      {t('home.simpleHeader')}
+              {/* Left Interactive Miyar Lens (Live Math Sandbox) */}
+              <div className="lg:col-span-7">
+                <div className="bg-white rounded-2xl border border-[#DDD9EE] shadow-[0_18px_48px_-20px_rgba(77,60,130,0.18)] overflow-hidden">
+                  {/* Console Header & Topic Switcher */}
+                  <div className="px-4 sm:px-6 pt-5 pb-4 bg-[#FBFAFE] border-b border-[#E7E3F3] space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-cairo font-bold text-sm text-[#1E1B3A]">
+                        المختبر المعماري الحي
+                      </span>
+                      <span className="text-xs text-[#645F85] truncate">
+                        {activeTopic.chapterMeta}
+                      </span>
                     </div>
-                    <div className="text-sm sm:text-base text-stone-800 leading-relaxed bg-[#FAF9F6] border border-stone-200 rounded-xl p-5">
-                      <MathMarkdown content={activeTopic.simpleExplanation} />
+
+                    <div
+                      className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+                      role="tablist"
+                      aria-label="اختيار موضوع وزاري"
+                    >
+                      {MINISTERIAL_TOPICS.map((topic) => {
+                        const isSelected = topic.id === activeTopic.id;
+                        return (
+                          <button
+                            key={topic.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isSelected}
+                            onClick={() => handleTopicChange(topic.id)}
+                            className={`relative min-h-[40px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#4D3C82] text-white'
+                                : 'bg-white text-[#4E4A6E] border border-[#DDD9EE] hover:border-[#8B85C9] hover:text-[#1E1B3A]'
+                            }`}
+                          >
+                            {topic.tabLabel}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-                )}
 
-                {activePreviewMode === 'math' && (
-                  <div className="space-y-5">
-                    <div className="bg-[#0B1120] text-[#FAF9F6] rounded-xl p-5 overflow-x-auto border border-slate-800">
-                      <MathMarkdown
-                        mathOnlyDisplay
-                        content={activeTopic.mathExpression}
-                        className="text-white"
-                      />
+                  {/* Problem Statement */}
+                  <div className="px-4 sm:px-6 py-5 border-b border-[#ECE9F6]">
+                    <div className="text-xs font-bold text-[#645F85] mb-2">نص السؤال الوزاري</div>
+                    <AnimatePresence mode="wait">
+                      <motion.div
+                        key={activeTopic.id}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                        className="text-sm sm:text-base font-medium text-[#1E1B3A] leading-relaxed"
+                      >
+                        <MathMarkdown content={activeTopic.questionMarkdown} />
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
+
+                  {/* 3 Interactive Mode Pills */}
+                  <div className="px-4 sm:px-6 py-3.5 bg-[#F8F7FC] border-b border-[#E7E3F3]">
+                    <div
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                      role="tablist"
+                      aria-label="وضع التحليل التفاعلي"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeLensMode === 'trap'}
+                        onClick={() => handleModeChange('trap')}
+                        className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeLensMode === 'trap'
+                            ? 'bg-[#F0B775] text-[#1E1B3A]'
+                            : 'bg-white text-[#4E4A6E] border border-[#DDD9EE] hover:border-[#F0B775]'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>كشف الفخ الوزاري</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeLensMode === 'steps'}
+                        onClick={() => handleModeChange('steps')}
+                        className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeLensMode === 'steps'
+                            ? 'bg-[#4D3C82] text-white'
+                            : 'bg-white text-[#4E4A6E] border border-[#DDD9EE] hover:border-[#8B85C9]'
+                        }`}
+                      >
+                        <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>تشريح الحل خطوة بخطوة</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeLensMode === 'socratic'}
+                        onClick={() => handleModeChange('socratic')}
+                        className={`min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeLensMode === 'socratic'
+                            ? 'bg-[#1E1B3A] text-white'
+                            : 'bg-white text-[#4E4A6E] border border-[#DDD9EE] hover:border-[#8B85C9]'
+                        }`}
+                      >
+                        <Sparkles
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            activeLensMode === 'socratic' ? 'text-[#F0B775]' : 'text-[#C28430]'
+                          }`}
+                        />
+                        <span>توجيه المعلم الذكي</span>
+                      </button>
                     </div>
-                    <div className="space-y-2.5">
-                      <div className="text-xs font-bold text-stone-700">
-                        {t('home.mathStepsHeader')}
-                      </div>
-                      <div className="space-y-2">
-                        {activeTopic.recipeSteps.map((step, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-start gap-3 p-3 rounded-xl bg-[#FAF9F6] border border-stone-200 text-xs sm:text-sm text-stone-800"
-                          >
-                            <span className="w-6 h-6 rounded-md bg-[#0B1120] text-[#E8C872] font-mono font-bold text-xs flex items-center justify-center shrink-0">
-                              {idx + 1}
+                  </div>
+
+                  {/* Dynamic Lens Output Panel */}
+                  <div className="px-4 sm:px-6 py-6 min-h-[250px] flex flex-col justify-between">
+                    <AnimatePresence mode="wait">
+                      {activeLensMode === 'trap' && (
+                        <motion.div
+                          key={`${activeTopic.id}-trap`}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -8 }}
+                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                          className="space-y-4"
+                        >
+                          <div className="rounded-xl bg-[#FDF5EA] border border-[#F0B775] p-4 sm:p-5 space-y-3">
+                            <div className="flex items-center gap-2 text-[#5B3507] font-cairo font-bold text-sm">
+                              <AlertTriangle className="w-4 h-4 text-[#B46914] shrink-0" />
+                              <span>{activeTopic.trap.title}</span>
+                            </div>
+                            <div className="rounded-lg bg-white/85 border border-[#F0B775]/55 px-3 py-2 overflow-x-auto miyar-math-card-box">
+                              <MathMarkdown
+                                mathOnlyDisplay
+                                content={activeTopic.trap.wrongLatex}
+                                className="text-[#5B3507] [&_.katex]:text-[#5B3507] [&_.katex-display]:text-[#5B3507]"
+                              />
+                            </div>
+                            <p className="text-sm text-[#4A2D08] leading-relaxed">
+                              <MathMarkdown inline content={activeTopic.trap.wrongReason} />
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-[#F8F7FC] border border-[#DDD9EE] p-4 text-sm text-[#1E1B3A] leading-relaxed">
+                            <span className="font-bold text-[#4D3C82]">القاعدة الصحيحة: </span>
+                            <MathMarkdown inline content={activeTopic.trap.correctRule} />
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeLensMode === 'steps' && (
+                        <motion.div
+                          key={`${activeTopic.id}-steps`}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -8 }}
+                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                          className="space-y-5"
+                        >
+                          {/* Step Indicator Header */}
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-xs font-bold text-[#4D3C82] tabular-nums">
+                              الخطوة {stepIndex + 1} من {activeTopic.steps.length}
                             </span>
-                            <MathMarkdown inline content={step} />
+                            <div className="flex items-center gap-1.5" aria-label="خطوات الحل">
+                              {activeTopic.steps.map((_, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => setStepIndex(idx)}
+                                  aria-label={`الانتقال إلى الخطوة ${idx + 1}`}
+                                  className={`h-2 rounded-full transition-all cursor-pointer ${
+                                    idx === stepIndex
+                                      ? 'w-7 bg-[#4D3C82]'
+                                      : idx < stepIndex
+                                      ? 'w-3 bg-[#8B85C9]'
+                                      : 'w-3 bg-[#DDD9EE] hover:bg-[#8B85C9]/60'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Current Step Content */}
+                          <AnimatePresence mode="wait">
+                            <motion.div
+                              key={`${activeTopic.id}-step-${stepIndex}`}
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -6 }}
+                              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                              className="space-y-3"
+                            >
+                              <h3 className="font-cairo font-bold text-base text-[#1E1B3A]">
+                                {stepIndex + 1}. {currentStep.title}
+                              </h3>
+                              <div className="rounded-xl bg-[#1E1B3A] text-white px-4 py-4 overflow-x-auto miyar-math-card-box border border-[#322D5B]">
+                                <MathMarkdown
+                                  mathOnlyDisplay
+                                  content={currentStep.mathLatex}
+                                  className="text-white [&_.katex]:text-white [&_.katex-display]:text-white"
+                                />
+                              </div>
+                              <p className="text-sm text-[#4E4A6E] leading-relaxed">
+                                <MathMarkdown inline content={currentStep.note} />
+                              </p>
+                            </motion.div>
+                          </AnimatePresence>
+
+                          {/* Prev / Next Controls */}
+                          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#ECE9F6]">
+                            <button
+                              type="button"
+                              onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
+                              disabled={stepIndex === 0}
+                              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold border border-[#DDD9EE] text-[#1E1B3A] hover:bg-[#F3F1FA] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                            >
+                              <ChevronRight className="w-4 h-4" />
+                              <span>الخطوة السابقة</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStepIndex((i) =>
+                                  Math.min(activeTopic.steps.length - 1, i + 1)
+                                )
+                              }
+                              disabled={stepIndex === activeTopic.steps.length - 1}
+                              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-[#4D3C82] text-white hover:bg-[#3A2C66] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                            >
+                              <span>الخطوة التالية</span>
+                              <ChevronLeft className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeLensMode === 'socratic' && (
+                        <motion.div
+                          key={`${activeTopic.id}-socratic`}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -8 }}
+                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                          className="space-y-4"
+                        >
+                          <div className="rounded-xl bg-[#F3F1FA] px-4 py-3 text-sm text-[#353057] ms-auto max-w-[92%]">
+                            <div className="text-xs font-bold text-[#645F85] mb-1">
+                              سؤال الطالب
+                            </div>
+                            <MathMarkdown inline content={activeTopic.socratic.studentAttempt} />
+                          </div>
+
+                          <div className="rounded-xl bg-[#1E1B3A] text-[#F8F7FC] p-4 sm:p-5 space-y-2 me-auto max-w-[96%]">
+                            <div className="flex items-center gap-2 text-xs font-bold text-[#F0B775]">
+                              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                              <span>توجيه المعلم الذكي (دون كشف الجواب)</span>
+                            </div>
+                            <p className="text-sm leading-relaxed text-[#ECE9F6] [&_.katex]:text-[#F0B775]">
+                              <MathMarkdown inline content={activeTopic.socratic.aiQuestion} />
+                            </p>
+                          </div>
+
+                          {!showSecondHint ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowSecondHint(true)}
+                              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold text-[#4D3C82] border border-[#8B85C9]/45 hover:bg-[#F3F1FA] transition-colors cursor-pointer"
+                            >
+                              <span>{activeTopic.socratic.followUpPrompt}</span>
+                              <ArrowLeft className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <motion.div
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                              className="rounded-xl bg-[#FDF5EA] border border-[#F0B775]/80 p-4 text-sm text-[#4A2D08] leading-relaxed"
+                            >
+                              <span className="font-bold text-[#5B3507]">تلميح ثانٍ: </span>
+                              <MathMarkdown inline content={activeTopic.socratic.secondHint} />
+                            </motion.div>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Role-Isolated Perspective Switcher — Student Lens / Parent Lens */}
+        <section
+          id="perspectives"
+          className="scroll-mt-20 py-16 sm:py-24 border-b border-[#8B85C9]/20 bg-white"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+              <div className="space-y-2.5 max-w-xl">
+                <h2
+                  className="font-cairo font-black text-[#1E1B3A] leading-snug"
+                  style={{ fontSize: 'clamp(1.75rem, 3vw, 2.5rem)', textWrap: 'balance' }}
+                >
+                  زاوية واحدة تناسبك
+                </h2>
+                <p className="text-sm sm:text-base text-[#5E597D] leading-relaxed">
+                  مساحة مصمّمة بدقة للطالب في يومياته الدراسية، ومنصة هادئة واضحة لولي الأمر للمتابعة دون تشويش.
+                </p>
+              </div>
+
+              {/* Clean Segmented Switcher (2 public roles only) */}
+              <div
+                className="inline-flex items-center p-1 rounded-xl bg-[#F3F1FA] border border-[#E2DDF1] self-start md:self-auto"
+                role="tablist"
+                aria-label="اختيار زاوية العرض"
+              >
+                {([
+                  { id: 'student', label: 'عدسة الطالب' },
+                  { id: 'parent', label: 'عدسة ولي الأمر' },
+                ] as const).map((tab) => {
+                  const active = perspective === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setPerspective(tab.id)}
+                      className={`relative min-h-[42px] px-5 py-2 rounded-lg text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active ? 'text-white' : 'text-[#4E4A6E] hover:text-[#1E1B3A]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="perspective-pill"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-lg bg-[#4D3C82]"
+                        />
+                      )}
+                      <span className="relative z-10">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <AnimatePresence mode="wait">
+              {perspective === 'student' ? (
+                <motion.div
+                  key="student-lens"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="grid grid-cols-1 md:grid-cols-12 gap-5"
+                >
+                  {/* 01. Ministerial Bank (Wide Dark Iris Anchor) */}
+                  <div className="md:col-span-7 rounded-2xl bg-[#4D3C82] text-white p-6 sm:p-8 flex flex-col justify-between gap-8 relative overflow-hidden">
+                    <svg
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -bottom-16 -left-16 w-64 h-64 opacity-20"
+                      viewBox="0 0 240 240"
+                      fill="none"
+                    >
+                      <circle cx="120" cy="120" r="95" stroke="#8B85C9" strokeWidth="1" />
+                      <path d="M25 120 H215 M120 25 V215" stroke="#8B85C9" strokeWidth="0.9" />
+                      <path d="M40 180 Q 120 40 200 110" stroke="#F0B775" strokeWidth="1.5" />
+                    </svg>
+                    <div className="relative space-y-3 max-w-lg">
+                      <div className="text-xs font-bold text-[#F0B775]">
+                        01. بنك الوزاريات بالتصنيف الدقيق
+                      </div>
+                      <h3 className="font-cairo font-black text-xl sm:text-2xl leading-snug">
+                        كل سؤال وزاري مربوط بالفصل والموضوع والدور ومستوى الصعوبة
+                      </h3>
+                      <p className="text-sm text-[#E4E0F5] leading-relaxed">
+                        ابحث عن نمط الأسئلة المتكررة في ديموافر أو القطوع أو التكامل، ودرّب نفسك بالترتيب الصحيح قبل الامتحان النهائي.
+                      </p>
+                    </div>
+                    <div className="relative flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#DCD7F0] border-t border-white/15 pt-4">
+                      <span>الأدوار الأول والثاني والثالث</span>
+                      <span aria-hidden="true">·</span>
+                      <span>فرز حسب الفصل والموضوع</span>
+                      <span aria-hidden="true">·</span>
+                      <span>حلول نموذجية مفصّلة</span>
+                    </div>
+                  </div>
+
+                  {/* 02. Socratic AI Tutor */}
+                  <div className="md:col-span-5 rounded-2xl bg-[#FFFFFF] border border-[#DDD9EE] p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="space-y-3">
+                      <div className="inline-flex items-center gap-2 text-xs font-bold text-[#4D3C82]">
+                        <Sparkles className="w-4 h-4 text-[#D98E34]" />
+                        <span>02. المعلم الذكي السقراطي</span>
+                      </div>
+                      <h3 className="font-cairo font-black text-xl text-[#1E1B3A] leading-snug">
+                        يسألك السؤال الصحيح بدلاً من تلقينك الجواب الجاهز
+                      </h3>
+                      <p className="text-sm text-[#5E597D] leading-relaxed">
+                        عندما تتعثر في خطوة جبرية أو تفاضلية، يكتشف موضع التردد ويعطيك تلميحاً متدرجاً يُرسّخ الفهم في ذاكرتك.
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-[#FDF5EA] border border-[#F0B775]/65 px-4 py-3 text-xs text-[#4A2D08] leading-relaxed">
+                      «تحقق من إشارة المشتقة قبل أن تعوّض القيمة اللحظية»
+                    </div>
+                  </div>
+
+                  {/* 03. Automatic Mistake Notebook */}
+                  <div className="md:col-span-5 rounded-2xl bg-[#F3F1FA] border border-[#E2DDF1] p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="space-y-3">
+                      <div className="text-xs font-bold text-[#4D3C82]">
+                        03. دفتر الأخطاء التلقائي
+                      </div>
+                      <h3 className="font-cairo font-black text-xl text-[#1E1B3A] leading-snug">
+                        كل خطأ إشارة أو قانون يتحول إلى مراجعة ذكية
+                      </h3>
+                      <p className="text-sm text-[#5E597D] leading-relaxed">
+                        تُحفظ عثراتك تلقائياً وتُصنّف إلى مفاهيمية، جبرية، أو حسابية، حتى لا يتكرر الخطأ نفسه يوم الامتحان.
+                      </p>
+                    </div>
+                    <div className="text-xs text-[#4E4A6E] flex flex-wrap gap-x-3 gap-y-1 border-t border-[#D8D2EC] pt-4">
+                      <span>خطأ إشارة</span>
+                      <span aria-hidden="true">·</span>
+                      <span>اختيار قانون</span>
+                      <span aria-hidden="true">·</span>
+                      <span>ثابت التكامل</span>
+                    </div>
+                  </div>
+
+                  {/* 04. Roadmap to 100 */}
+                  <div className="md:col-span-7 rounded-2xl bg-white border border-[#DDD9EE] p-6 sm:p-8 space-y-6">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-2 max-w-md">
+                        <div className="text-xs font-bold text-[#4D3C82]">
+                          04. خطة الجاهزية للـ 100
+                        </div>
+                        <h3 className="font-cairo font-black text-xl sm:text-2xl text-[#1E1B3A] leading-snug">
+                          خارطة تقدم واضحة عبر فصول المنهج الستة
+                        </h3>
+                      </div>
+                      <span className="text-xs text-[#645F85]">نموذج توضيحي لمؤشر الإتقان</span>
+                    </div>
+
+                    <div className="space-y-3.5">
+                      {CHAPTER_BLUEPRINT_PREVIEW.map((ch) => (
+                        <div key={ch.name} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs sm:text-sm">
+                            <span className="font-bold text-[#1E1B3A]">{ch.name}</span>
+                            <span className="text-[#5E597D] tabular-nums">
+                              {ch.label} · {ch.percent}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-[#EFEBF7] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                ch.percent >= 80
+                                  ? 'bg-[#4D3C82]'
+                                  : ch.percent >= 65
+                                  ? 'bg-[#8B85C9]'
+                                  : 'bg-[#F0B775]'
+                              }`}
+                              style={{ width: `${ch.percent}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="parent-lens"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch"
+                >
+                  {/* Narrative Column */}
+                  <div className="lg:col-span-5 flex flex-col justify-between gap-8 rounded-2xl bg-[#F8F7FC] border border-[#DDD9EE] p-6 sm:p-8">
+                    <div className="space-y-5">
+                      <div className="text-xs font-bold text-[#4D3C82]">
+                        بوابة ولي الأمر · متابعة هادئة وآمنة
+                      </div>
+                      <h3 className="font-cairo font-black text-2xl text-[#1E1B3A] leading-snug">
+                        اطمئن على التزام ابنك أو ابنتك بالأرقام الواضحة لا بالتخمين
+                      </h3>
+                      <p className="text-sm text-[#4E4A6E] leading-relaxed">
+                        تمنحك البوابة رؤية تنفيذية موثوقة لمستوى الإتقان الفعلي واستمرارية الدراسة طوال العام دون أن تقتحم خصوصية الطالب.
+                      </p>
+
+                      <ul className="space-y-3.5 text-sm text-[#1E1B3A] pt-1">
+                        <li className="flex items-start gap-3">
+                          <ShieldCheck className="w-4 h-4 text-[#4D3C82] shrink-0 mt-1" />
+                          <span>
+                            ربط آمن وموافقة الطالب عبر رمز دعوة مخصّص{' '}
+                            <span
+                              dir="ltr"
+                              className="inline-block font-mono text-xs font-bold text-[#4D3C82]"
+                            >
+                              (MYR-••••)
+                            </span>
+                            .
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                          <TrendingUp className="w-4 h-4 text-[#4D3C82] shrink-0 mt-1" />
+                          <span>قراءة دقيقة لنسب الإتقان وانتظام المذاكرة الأسبوعي.</span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                          <AlertTriangle className="w-4 h-4 text-[#C28430] shrink-0 mt-1" />
+                          <span>تنبيهات مبكرة عند تراجع فصل محدد قبل موعد الامتحانات.</span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                          <Printer className="w-4 h-4 text-[#4D3C82] shrink-0 mt-1" />
+                          <span>تقارير تقدم مرتّبة وقابلة للطباعة للمراجعة الأسرية.</span>
+                        </li>
+                      </ul>
+                    </div>
+
+                    <Link
+                      to="/login/parent"
+                      className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#4D3C82] hover:bg-[#3A2C66] text-white px-6 py-3 text-sm font-bold transition-colors whitespace-nowrap shrink-0 self-start"
+                    >
+                      <span>دخول بوابة ولي الأمر</span>
+                      <ArrowLeft className="w-4 h-4" />
+                    </Link>
+                  </div>
+
+                  {/* Executive Preview Column */}
+                  <div className="lg:col-span-7 rounded-2xl bg-white border border-[#DDD9EE] p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="flex items-center justify-between gap-3 border-b border-[#ECE9F6] pb-4">
+                      <div>
+                        <h4 className="font-cairo font-bold text-base text-[#1E1B3A]">
+                          معاينة تقرير المتابعة الأسبوعي
+                        </h4>
+                        <p className="text-xs text-[#645F85] mt-0.5">
+                          بيانات توضيحية لآلية عرض الأداء داخل البوابة
+                        </p>
+                      </div>
+                      <FileCheck2 className="w-5 h-5 text-[#8B85C9] shrink-0" />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-4 border-b border-[#ECE9F6] pb-5">
+                      <div>
+                        <div className="text-xs text-[#645F85]">انتظام الأسبوع</div>
+                        <div className="font-cairo font-black text-xl sm:text-2xl text-[#1E1B3A] tabular-nums mt-1">
+                          6 / 7 أيام
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[#645F85]">المتوسط الفصلي</div>
+                        <div className="font-cairo font-black text-xl sm:text-2xl text-[#4D3C82] tabular-nums mt-1">
+                          84%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[#645F85]">تنبيه مبكر</div>
+                        <div className="font-cairo font-black text-sm sm:text-base text-[#8A5412] mt-1.5">
+                          فصل واحد للمراجعة
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="text-xs font-bold text-[#4E4A6E]">
+                        إيقاع الدراسة خلال الأيام الماضية (دقائق)
+                      </div>
+                      <div className="grid grid-cols-6 gap-2 sm:gap-3 items-end h-28 pt-2">
+                        {PARENT_WEEKLY_RHYTHM.map((item) => (
+                          <div
+                            key={item.day}
+                            className="flex flex-col items-center gap-1.5 h-full justify-end"
+                          >
+                            <span className="text-[11px] font-bold text-[#4E4A6E] tabular-nums">
+                              {item.minutes}
+                            </span>
+                            <div
+                              className={`w-full rounded-t-md transition-all ${
+                                item.minutes >= 80 ? 'bg-[#4D3C82]' : 'bg-[#8B85C9]/70'
+                              }`}
+                              style={{ height: `${Math.round((item.minutes / 120) * 100)}%` }}
+                            />
+                            <span className="text-[11px] text-[#645F85] whitespace-nowrap">
+                              {item.day}
+                            </span>
                           </div>
                         ))}
                       </div>
                     </div>
-                  </div>
-                )}
 
-                {activePreviewMode === 'trap' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2 text-xs font-bold text-rose-800">
-                      <ShieldAlert className="w-4 h-4" />
-                      {t('home.trapHeader')}
-                    </div>
-                    <div className="p-5 rounded-xl bg-rose-50/70 border border-rose-200 text-sm sm:text-base text-rose-950 leading-relaxed">
-                      <MathMarkdown content={activeTopic.trapWarning} />
+                    <div className="rounded-xl bg-[#FDF5EA] border border-[#F0B775]/75 p-4 text-xs sm:text-sm text-[#4A2D08] leading-relaxed">
+                      <span className="font-bold text-[#5B3507]">تنبيه توضيحي: </span>
+                      يحتاج موضوع «المعدلات المرتبطة بالزمن» في الفصل الثالث إلى جلسة تثبيت قصيرة قبل اختبار الوحدة القادم.
                     </div>
                   </div>
-                )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </section>
 
-                <div className="pt-4 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500">
-                  <span>{t('home.workbenchFooterNote')}</span>
+        {/* Architectural Closing Band */}
+        <section className="relative bg-[#4D3C82] text-white overflow-hidden">
+          <div className="h-[2px] w-full bg-[#F0B775]" aria-hidden="true" />
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-20 -right-20 w-[440px] h-[440px] opacity-15"
+            viewBox="0 0 400 400"
+            fill="none"
+          >
+            <circle cx="200" cy="200" r="170" stroke="#F0B775" strokeWidth="1" />
+            <circle cx="200" cy="200" r="105" stroke="#8B85C9" strokeWidth="1" />
+            <path d="M 30 200 H 370 M 200 30 V 370" stroke="#8B85C9" strokeWidth="0.9" />
+          </svg>
+
+          <div className="relative max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 text-center space-y-6">
+            <h2
+              className="font-cairo font-black leading-snug text-white"
+              style={{ fontSize: 'clamp(1.75rem, 3.2vw, 2.65rem)', textWrap: 'balance' }}
+            >
+              ابدأ طريقك نحو الفهم الحقيقي والدرجة الكاملة
+            </h2>
+            <p className="text-sm sm:text-base text-[#E2DCF6] max-w-2xl mx-auto leading-relaxed">
+              فعّل كود الاشتراك الخاص بك للوصول الفوري إلى بنك الوزاريات، المختبر التفاعلي، والمعلم الذكي السقراطي.
+            </p>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3.5 pt-2">
+              {!isAuthenticated ? (
+                <>
                   <Link
                     to="/activate"
-                    className="font-bold text-[#0B1120] hover:text-[#8E6B1E] inline-flex items-center gap-1"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#F0B775] hover:bg-[#e8a85e] text-[#1E1B3A] px-7 py-3 text-base font-black transition-colors whitespace-nowrap shrink-0"
                   >
-                    {t('home.workbenchFooterCta')}
-                    <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+                    <KeyRound className="w-4 h-4 shrink-0" />
+                    <span>فعّل كود اشتراكك</span>
                   </Link>
-                </div>
-              </div>
+                  <Link
+                    to="/login"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-transparent hover:bg-white/10 text-white border border-white/35 px-7 py-3 text-base font-bold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <span>دخول الطالب</span>
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  to={dashboardPath}
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#F0B775] hover:bg-[#e8a85e] text-[#1E1B3A] px-8 py-3 text-base font-black transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>الدخول إلى مساحتك</span>
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                </Link>
+              )}
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Student-Only 2-Pillar Experience Showcase */}
-      <section id="student-experience" className="py-16 lg:py-24 bg-white border-b border-stone-200/80 scroll-mt-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-6">
-              <div className="rounded-2xl overflow-hidden border border-stone-200 bg-stone-100">
-                <img
-                  src={aiStudioVisual}
-                  alt={t('home.exp1VisualAlt')}
-                  className="w-full aspect-4/3 object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
+        {/* Minimal Dignified Footer */}
+        <footer className="bg-[#F8F7FC] border-t border-[#8B85C9]/20 py-9">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-5 text-xs">
+            <div className="flex items-center gap-3">
+              <Link to="/" className="shrink-0">
+                <BrandMark size="sm" />
+              </Link>
+              <span className="text-[#8B85C9]" aria-hidden="true">|</span>
+              <span className="text-[#5E597D]">منصة رياضيات السادس الإعدادي العلمي</span>
             </div>
-            <div className="lg:col-span-6 space-y-5">
-              <div className="text-xs font-bold text-[#8E6B1E]">
-                {t('home.exp1Eyebrow')}
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-black font-cairo text-[#0B1120]">
-                {t('home.exp1Title')}
-              </h2>
-              <p className="text-sm sm:text-base text-stone-600 leading-relaxed">
-                {t('home.exp1Desc')}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs font-bold text-[#0B1120]">
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-[#FAF9F6] border border-stone-200">
-                  <BookOpen className="w-4 h-4 text-[#8E6B1E] shrink-0" />
-                  {t('home.exp1Bullet1')}
-                </div>
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-[#FAF9F6] border border-stone-200">
-                  <FileText className="w-4 h-4 text-[#8E6B1E] shrink-0" />
-                  {t('home.exp1Bullet2')}
-                </div>
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-[#FAF9F6] border border-stone-200">
-                  <Layers className="w-4 h-4 text-[#8E6B1E] shrink-0" />
-                  {t('home.exp1Bullet3')}
-                </div>
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-[#FAF9F6] border border-stone-200">
-                  <Check className="w-4 h-4 text-[#8E6B1E] shrink-0" />
-                  {t('home.exp1Bullet4')}
-                </div>
-              </div>
-            </div>
-          </div>
 
-          <div id="practice-diagnostics" className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center scroll-mt-24">
-            <div className="lg:col-span-6 lg:order-2">
-              <div className="rounded-2xl overflow-hidden border border-stone-200 bg-[#0B1120]">
-                <img
-                  src={geometryArtVisual}
-                  alt={t('home.exp2VisualAlt')}
-                  className="w-full aspect-4/3 object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              </div>
-            </div>
-            <div className="lg:col-span-6 lg:order-1 space-y-5">
-              <div className="text-xs font-bold text-[#8E6B1E]">
-                {t('home.exp2Eyebrow')}
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-black font-cairo text-[#0B1120]">
-                {t('home.exp2Title')}
-              </h2>
-              <p className="text-sm sm:text-base text-stone-600 leading-relaxed">
-                {t('home.exp2Desc')}
-              </p>
-              <div className="space-y-2.5 text-sm text-stone-700 pt-1">
-                <div className="flex items-start gap-2.5">
-                  <Check className="w-4 h-4 text-[#8E6B1E] shrink-0 mt-1" />
-                  <span>{t('home.exp2Bullet1')}</span>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <Check className="w-4 h-4 text-[#8E6B1E] shrink-0 mt-1" />
-                  <span>{t('home.exp2Bullet2')}</span>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <Check className="w-4 h-4 text-[#8E6B1E] shrink-0 mt-1" />
-                  <span>{t('home.exp2Bullet3')}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Onboarding Band */}
-      <section id="onboarding" className="bg-[#0B1120] text-[#FAF9F6] py-16 lg:py-20 scroll-mt-20">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
-          <h2 className="text-2xl sm:text-4xl font-black font-cairo leading-snug">
-            {t('home.onboardingTitle')}
-          </h2>
-          <p className="text-stone-300 text-sm sm:text-base max-w-2xl mx-auto leading-relaxed">
-            {t('home.onboardingDesc')}
-          </p>
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
-            <Link to="/activate" className="w-full sm:w-auto">
-              <Button
-                size="lg"
-                className="w-full sm:w-auto bg-[#E8C872] hover:bg-[#d9b65c] text-[#0B1120] font-black rounded-lg px-8 py-3.5 text-base gap-2 whitespace-nowrap shrink-0"
+            <nav className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 font-medium text-[#4E4A6E]">
+              <Link
+                to="/activate"
+                className="min-h-[40px] inline-flex items-center hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0"
               >
-                <KeyRound className="w-4 h-4" />
-                {t('home.onboardingActivateBtn')}
-              </Button>
-            </Link>
-            <Link to="/login" className="w-full sm:w-auto">
-              <Button
-                size="lg"
-                variant="outline"
-                className="w-full sm:w-auto border-slate-700 bg-transparent text-[#FAF9F6] hover:bg-slate-800 rounded-lg px-7 py-3.5 text-base font-bold whitespace-nowrap shrink-0"
+                تفعيل الاشتراك
+              </Link>
+              <Link
+                to="/login/parent"
+                className="min-h-[40px] inline-flex items-center hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0"
               >
-                {t('home.onboardingLoginBtn')}
-              </Button>
-            </Link>
+                بوابة ولي الأمر
+              </Link>
+              <Link
+                to="/privacy"
+                className="min-h-[40px] inline-flex items-center hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0"
+              >
+                سياسة الخصوصية
+              </Link>
+              <Link
+                to="/login/staff"
+                className="min-h-[40px] inline-flex items-center text-[#777294] hover:text-[#4D3C82] transition-colors whitespace-nowrap shrink-0"
+              >
+                بوابة الكوادر والإدارة
+              </Link>
+            </nav>
           </div>
-        </div>
-      </section>
-
-      {/* Clean Minimal Footer */}
-      <footer className="bg-[#FAF9F6] border-t border-stone-200 py-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500">
-          <div className="font-bold text-[#0B1120]">
-            {t('home.footerBrand')}
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-5 sm:gap-6 font-medium">
-            <Link to="/activate" className="min-h-[44px] inline-flex items-center hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.navActivate')}
-            </Link>
-            <Link to="/login" className="min-h-[44px] inline-flex items-center hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('auth.login')}
-            </Link>
-            <Link to="/privacy" className="min-h-[44px] inline-flex items-center hover:text-[#0B1120] transition-colors whitespace-nowrap shrink-0">
-              {t('home.footerPrivacy')}
-            </Link>
-          </div>
-        </div>
-      </footer>
-    </div>
+        </footer>
+      </div>
+    </MotionConfig>
   );
 }
