@@ -167,3 +167,47 @@ export interface CortexInsightsResponse {
   focusHotspots: FocusHotspotItem[];
   proposals: CortexUpgradeProposal[];
 }
+
+export type CortexQaMemoryStatus = 'auto_cached' | 'teacher_verified' | 'flagged' | 'disabled';
+
+export interface CortexQaMemoryEntry {
+  id: string;
+  canonicalHash: string;
+  mathSignature: string;
+  hasMathTokens: boolean;
+  originalQuestion: string;
+  normalizedQuestion: string;
+  answerMarkdown: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  skillId?: string;
+  language: 'ar' | 'en';
+  hitCount: number;
+  uniqueStudentsCount: number;
+  estimatedTokensSaved: number;
+  tokensPerGeneration: number;
+  status: CortexQaMemoryStatus;
+  needsCurriculumReview: boolean;
+  verifiedByName?: string;
+  escalatedProposalId?: string;
+  createdAt: string;
+  lastAskedAt: string;
+  updatedAt: string;
+}
+
+export interface CortexQaMemorySummary {
+  totalSaved: number;
+  totalHits: number;
+  repeatHits: number;
+  totalEstimatedTokensSaved: number;
+  savingsRatioPct: number;
+  teacherVerifiedCount: number;
+  needsReviewCount: number;
+}
+
+export interface CortexQaMemoryListResponse {
+  summary: CortexQaMemorySummary;
+  entries: CortexQaMemoryEntry[];
+}

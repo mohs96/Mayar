@@ -38,6 +38,7 @@ import { MathMarkdown } from '../../components/ui/MathMarkdown';
 import { useAuthStore } from '../../store/authStore';
 import { useTranslation } from '../../i18n';
 import { cortexAdminService } from '../../services/cortexAdminService';
+import { CortexQaMemoryTab } from '../../components/admin/CortexQaMemoryTab';
 import type {
   ChapterHeatmapCell,
   CortexInsightsResponse,
@@ -47,7 +48,7 @@ import type {
   SearchSignalItem,
 } from '../../types/cortex';
 
-type CortexTab = 'pulse' | 'bottlenecks' | 'search' | 'upgrades';
+type CortexTab = 'pulse' | 'bottlenecks' | 'search' | 'qa_memory' | 'upgrades';
 
 function getHeatmapTone(readiness: number, trackedProfiles: number): {
   bg: string;
@@ -422,6 +423,11 @@ export function AdminCortex() {
       label: isEn ? 'Search & Focus Intelligence' : 'رادار البحث والتركيز',
       icon: Search,
       badge: insights?.summary.unmetSearchGapsCount || 0,
+    },
+    {
+      id: 'qa_memory',
+      label: isEn ? 'Smart Q&A Memory' : 'ذاكرة الأسئلة الذكية',
+      icon: Database,
     },
     {
       id: 'upgrades',
@@ -1726,6 +1732,30 @@ export function AdminCortex() {
                 </section>
               )}
             </div>
+          )}
+
+          {/* ═════════════════ TAB 5: SMART Q&A MEMORY ═════════════════ */}
+          {activeTab === 'qa_memory' && (
+            <CortexQaMemoryTab
+              onFeedback={(fb) => setFeedback(fb)}
+              onProposalCreated={(proposal) => {
+                setInsights((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        summary: {
+                          ...prev.summary,
+                          pendingProposalsCount: prev.summary.pendingProposalsCount + 1,
+                        },
+                        proposals: [proposal, ...prev.proposals],
+                      }
+                    : prev
+                );
+                setExpandedProposalId(proposal.id);
+                setProposalFilter('all');
+                setActiveTab('upgrades');
+              }}
+            />
           )}
         </>
       )}

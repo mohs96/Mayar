@@ -24,6 +24,10 @@ import {
   StudentCognitiveProfile,
   formatCortexTutorContextBlock,
 } from '../../src/lib/cortex/neuralEngine';
+import {
+  lookupQaMemory,
+  storeQaMemoryAsync,
+} from '../services/qaMemoryService';
 
 export const aiTutorRouter = express.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -659,6 +663,7 @@ aiTutorRouter.post('/ask', async (req: AuthenticatedRequest, res) => {
     teachingMode = 'socratic',
     imageBase64,
     mimeType = 'image/png',
+    forceFresh = false,
   } = req.body || {};
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
@@ -688,6 +693,91 @@ aiTutorRouter.post('/ask', async (req: AuthenticatedRequest, res) => {
     }
 
     const lastUserMessage = String(messages[messages.length - 1]?.content || '');
+    const reqLang: AiLanguage = resolveRequestLanguage(req);
+
+    // ── Tier 1 & Tier 2: Math-Safe Semantic Q&A Memory Lookup (zero Gemini tokens on hit) ──
+    const cacheLookup = await lookupQaMemory({
+      question: lastUserMessage,
+      conversationHistoryLength: Math.max(0, messages.length - 1),
+      hasImageAttachment: Boolean(imageBase64 && typeof imageBase64 === 'string'),
+      forceFresh: Boolean(forceFresh),
+      chapterId: context.chapterId ? String(context.chapterId) : undefined,
+      lessonId: context.lessonId ? String(context.lessonId) : undefined,
+      chapterTitle: context.chapterTitle ? String(context.chapterTitle) : undefined,
+      lessonTitle: context.lessonTitle ? String(context.lessonTitle) : undefined,
+      language: reqLang,
+      studentId,
+    });
+
+    if (cacheLookup.hit && cacheLookup.entry) {
+      const cached = cacheLookup.entry;
+      const cachedStructured: Record<string, any> = {
+        ...(cached.structuredResponse || {}),
+        answer: cached.answerMarkdown,
+      };
+
+      // Still persist conversation messages so chat history stays seamless
+      if (adminDb && conversationId) {
+        try {
+          const convRef = adminDb.collection('aiConversations').doc(String(conversationId));
+          const convSnap = await convRef.get();
+          if (convSnap.exists && convSnap.data()!.studentId === studentId) {
+            const nowIso = new Date().toISOString();
+            const batch = adminDb.batch();
+            const userMsgRef = convRef.collection('messages').doc();
+            const aiMsgRef = convRef.collection('messages').doc();
+
+            batch.set(userMsgRef, {
+              role: 'user',
+              content: lastUserMessage,
+              hasImage: false,
+              context: context || {},
+              createdAt: FieldValue.serverTimestamp(),
+              createdAtIso: nowIso,
+            });
+            batch.set(aiMsgRef, {
+              role: 'ai',
+              content: cached.answerMarkdown,
+              structuredResponse: {
+                ...cachedStructured,
+                cacheHit: true,
+                matchTier: cacheLookup.matchTier,
+                qaMemoryId: cached.id,
+                qaMemoryStatus: cached.status,
+                ...(cached.verifiedByName ? { verifiedByName: cached.verifiedByName } : {}),
+              },
+              createdAt: FieldValue.serverTimestamp(),
+              createdAtIso: new Date(Date.now() + 1).toISOString(),
+            });
+            batch.update(convRef, {
+              updatedAt: FieldValue.serverTimestamp(),
+              lastMessageAt: FieldValue.serverTimestamp(),
+              updatedAtIso: nowIso,
+              lastMessageAtIso: nowIso,
+            });
+            await batch.commit();
+            cachedStructured.savedMessageId = aiMsgRef.id;
+          }
+        } catch {
+          // Non-fatal: still return the instant cached answer
+        }
+      }
+
+      return res.json({
+        ...cachedStructured,
+        cacheHit: true,
+        matchTier: cacheLookup.matchTier,
+        qaMemoryId: cached.id,
+        qaMemoryStatus: cached.status,
+        ...(cached.verifiedByName ? { verifiedByName: cached.verifiedByName } : {}),
+        quota: {
+          used: quotaCheck.used,
+          limit: quotaCheck.limit,
+          remaining: Math.max(0, quotaCheck.limit - quotaCheck.used),
+        },
+      });
+    }
+
     const eduContext: EducationalContextInput = {
       countryId: context.countryId || 'iq',
       countryName: context.countryName || 'العراق',
@@ -715,7 +805,6 @@ aiTutorRouter.post('/ask', async (req: AuthenticatedRequest, res) => {
       allowUnpublishedForStaff: staff && context.allowUnpublishedForStaff === true,
     };
 
-    const reqLang: AiLanguage = resolveRequestLanguage(req);
     const [{ sources, resolvedContext }, memory, cortexProfile] = await Promise.all([
       retrieveCurriculumSources(lastUserMessage, eduContext),
       getStudentLearningMemory(studentId),
@@ -1017,8 +1106,25 @@ ${sourcesText}`;
       tokensUsed,
     });
 
+    // Tier 3 async write-back: save standalone high-quality answer without delaying student response
+    void storeQaMemoryAsync({
+      question: lastUserMessage,
+      answerMarkdown: String(parsed.answer || ''),
+      structuredResponse: parsed,
+      chapterId: resolvedContext.chapterId ? String(resolvedContext.chapterId) : undefined,
+      chapterTitle: resolvedContext.chapterTitle ? String(resolvedContext.chapterTitle) : undefined,
+      lessonId: resolvedContext.lessonId ? String(resolvedContext.lessonId) : undefined,
+      lessonTitle: resolvedContext.lessonTitle ? String(resolvedContext.lessonTitle) : undefined,
+      language: reqLang,
+      tokensUsed,
+      conversationHistoryLength: Math.max(0, messages.length - 1),
+      hasImageAttachment: Boolean(imageBase64 && typeof imageBase64 === 'string'),
+      forceFresh: Boolean(forceFresh),
+    });
+
     return res.json({
       ...parsed,
+      cacheHit: false,
       modelUsed,
       retrievedSources: sources.map((s) => ({
         sourceId: s.sourceId,

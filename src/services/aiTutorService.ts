@@ -101,6 +101,11 @@ export interface TutorStructuredResponse {
     limit: number;
     remaining: number;
   };
+  cacheHit?: boolean;
+  matchTier?: 'exact' | 'semantic';
+  qaMemoryId?: string;
+  qaMemoryStatus?: 'auto_cached' | 'teacher_verified' | 'flagged' | 'disabled';
+  verifiedByName?: string;
 }
 
 export interface AiMessage {
@@ -230,6 +235,7 @@ export const aiTutorService = {
     teachingMode?: TeachingMode;
     imageBase64?: string;
     mimeType?: string;
+    forceFresh?: boolean;
   }): Promise<TutorStructuredResponse> {
     return apiRequest<TutorStructuredResponse>('/api/ai/tutor/ask', {
       method: 'POST',

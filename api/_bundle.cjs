@@ -39,8 +39,8 @@ var import_path2 = __toESM(require("path"), 1);
 
 // server/routes/aiTutor.ts
 var import_express = __toESM(require("express"), 1);
-var import_genai2 = require("@google/genai");
-var import_firestore2 = require("firebase-admin/firestore");
+var import_genai3 = require("@google/genai");
+var import_firestore3 = require("firebase-admin/firestore");
 
 // server/lib/firebaseAdmin.ts
 var import_app = require("firebase-admin/app");
@@ -1731,6 +1731,46 @@ function getDownstreamDependents(skillId) {
   }
   return result;
 }
+function extractChapterNumber(input) {
+  const combined = `${input.chapterId || ""} ${input.chapterTitle || ""} ${input.topic || ""}`.toLowerCase();
+  if (/الأول|الاول|ch[_-]?1|chapter[_-\s]?1|المركبة|complex/.test(combined)) return 1;
+  if (/الثاني|ch[_-]?2|chapter[_-\s]?2|القطوع|مخروطية|conic/.test(combined)) return 2;
+  if (/الثالث|ch[_-]?3|chapter[_-\s]?3|التفاضل|differentiat/.test(combined)) return 3;
+  if (/الرابع|ch[_-]?4|chapter[_-\s]?4|التكامل|integrat/.test(combined)) return 4;
+  if (/الخامس|ch[_-]?5|chapter[_-\s]?5|التفاضلية|differential equation/.test(combined)) return 5;
+  if (/السادس|ch[_-]?6|chapter[_-\s]?6|الفضائية|هندسة|solid geometry/.test(combined)) return 6;
+  return null;
+}
+function mapToSkillNodes(input) {
+  const haystack = [
+    input.lessonTitle || "",
+    input.topic || "",
+    input.chapterTitle || "",
+    ...input.tags || [],
+    input.text || ""
+  ].join(" ").toLowerCase();
+  const chapterNum = extractChapterNumber(input);
+  const scored = [];
+  for (const node of IRAQI_MATH_KNOWLEDGE_GRAPH) {
+    let score = 0;
+    if (chapterNum !== null && node.chapterNumber === chapterNum) {
+      score += 2;
+    }
+    for (const kw of node.keywords) {
+      const kwLower = kw.toLowerCase();
+      if (haystack.includes(kwLower)) {
+        score += kwLower.length >= 6 ? 5 : 3;
+      }
+    }
+    if (score > 0) {
+      scored.push({ node, score });
+    }
+  }
+  return scored.sort((a, b) => b.score - a.score || b.node.ministerialWeight - a.node.ministerialWeight).map((entry) => entry.node);
+}
+function inferPrimarySkillId(input) {
+  return mapToSkillNodes(input)[0]?.id;
+}
 
 // src/lib/cortex/neuralEngine.ts
 var CORTEX_PROFILE_VERSION = 2;
@@ -2225,6 +2265,1172 @@ function formatCortexTutorContextBlock(profile, language = "ar") {
   return lines.join("\n");
 }
 
+// server/services/qaMemoryService.ts
+var import_firestore2 = require("firebase-admin/firestore");
+
+// server/lib/mathSafeNormalizer.ts
+var import_crypto = __toESM(require("crypto"), 1);
+var ARABIC_INDIC_DIGIT_MAP = {
+  "\u0660": "0",
+  "\u0661": "1",
+  "\u0662": "2",
+  "\u0663": "3",
+  "\u0664": "4",
+  "\u0665": "5",
+  "\u0666": "6",
+  "\u0667": "7",
+  "\u0668": "8",
+  "\u0669": "9",
+  "\u06F0": "0",
+  "\u06F1": "1",
+  "\u06F2": "2",
+  "\u06F3": "3",
+  "\u06F4": "4",
+  "\u06F5": "5",
+  "\u06F6": "6",
+  "\u06F7": "7",
+  "\u06F8": "8",
+  "\u06F9": "9"
+};
+var INQUIRY_PREFIX_PATTERNS = [
+  /^(?:السلام عليكم|مرحبا|هلو|اهلا|يا استاذ|استاذ|لو سمحت|من فضلك)\s+/i,
+  /^(?:ممكن\s+تشرحلي|ممكن\s+تشرح\s+لي|ممكن\s+توضحلي|ممكن\s+توضح\s+لي|ممكن\s+تحل|ممكن\s+تساعدني\s+في|ممكن)\s+/i,
+  /^(?:اريد\s+افهم|اريد\s+اعرف|اريد\s+حل|أريد\s+فهم|أريد\s+معرفة)\s+/i,
+  /^(?:شلون\s+احل|شلون\s+نحل|شلون\s+اطلع|شلون\s+نطلع|شلون\s+استخدم|شلون\s+افهم|شلون)\s+/i,
+  /^(?:كيف\s+احل|كيف\s+نحل|كيف\s+اطلع|كيف\s+نطلع|كيف\s+استخدم|كيف\s+افهم|كيف\s+يمكن\s+حل|كيف\s+يمكن|كيف)\s+/i,
+  /^(?:اشرحلي|اشرح\s+لي|وضحلي|وضح\s+لي|علمني|فهمني|كلي|قول\s+لي|قل\s+لي)\s+/i,
+  /^(?:شنو\s+هو|شنو\s+هي|شنو\s+معني|شنو\s+الفرق\s+بين|شنو|ما\s+هو|ما\s+هي|ما\s+معني)\s+/i,
+  /^(?:can you explain|how do i solve|how to solve|please explain|explain to me|explain)\s+/i
+];
+var FOLLOW_UP_CUES = [
+  /الخطو[ةه]/,
+  /خطو[ةه]\s+(?:الأول|الاول|الثاني|الثالث|الأخير|الاخير|رقم|\d)/,
+  /عيد(?:\s+الشرح|\s+لي|\s+ها)?/,
+  /أعد/,
+  /ما\s*فهمت/,
+  /لم\s*افهم/,
+  /مثال\s*ثان[يٍ]/,
+  /سؤال\s*ثان[يٍ]/,
+  /ليش\s*هيج/,
+  /ليش\s*(?:صار|طلع|حطينا|قسمنا|ضربنا|غيرنا|سالب|موجب)/,
+  /صحح\s*حلي/,
+  /افحص\s*حلي/,
+  /شوف\s*حلي/,
+  /\bحلي\b/,
+  /\bكمل\b/,
+  /\bوبعدين\b/,
+  /\bهيج\b/,
+  /\bهذا\s+(?:الجزء|السطر|المثال)/,
+  /\bstep\s+\d/i,
+  /\bexplain\s+again\b/i,
+  /\bdon'?t\s+understand\b/i,
+  /\banother\s+example\b/i,
+  /\bmy\s+solution\b/i,
+  /\bcheck\s+my\b/i
+];
+var LATEX_CMD_RE = /\\(?:int|iint|oint|frac|dfrac|tfrac|sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|sqrt|cbrt|ln|log|exp|lim|sum|prod|infty|pi|theta|omega|alpha|beta|gamma|delta|Delta|phi|lambda|pm|mp|le|leq|ge|geq|ne|neq|approx|equiv|to|rightarrow|Rightarrow|leftrightarrow|cdot|times|div|overline|bar|hat|vec|partial|degree|perp|parallel)\b/g;
+var MATH_EXPR_CHUNK_RE = /\$[^$]+\$|\\(?:[a-zA-Z]+)(?:\{[^{}]*\}|\[[^[\]]*\])*|[a-zA-Z0-9سصعتنهبأجدم]+(?:\s*(?:\^|_|\+|-|\*|\/|=|<|>|≤|≥|≠)\s*[a-zA-Z0-9سصعتنهبأجدم()\\^{}]+)+/g;
+function normalizeDigitsAndSymbols(input) {
+  return String(input || "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_DIGIT_MAP[ch] ?? ch).replace(/[−–—]/g, "-").replace(/×/g, "*").replace(/÷/g, "/").replace(/²/g, "^2").replace(/³/g, "^3").replace(/√/g, "\\sqrt").replace(/π/g, "\\pi").replace(/θ/g, "\\theta").replace(/ω/g, "\\omega").replace(/∞/g, "\\infty").replace(/≤/g, "<=").replace(/≥/g, ">=").replace(/≠/g, "!=");
+}
+function normalizeArabicQuestion(text) {
+  let out = normalizeDigitsAndSymbols(text).toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g, "").replace(/[أإآٱ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/ؤ/g, "\u0648").replace(/ئ/g, "\u064A");
+  out = out.replace(/[؟?!.,،؛:"'«»`~]/g, " ").replace(/\s+/g, " ").trim();
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false;
+    for (const pattern of INQUIRY_PREFIX_PATTERNS) {
+      const next = out.replace(pattern, "").trim();
+      if (next !== out && next.length >= 4) {
+        out = next;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+function extractMathSignature(text) {
+  const clean = normalizeDigitsAndSymbols(text).replace(/[\u064B-\u065F\u0670\u0640]/g, "").trim();
+  if (!clean) {
+    return { signature: "", hasMathTokens: false, tokens: [] };
+  }
+  const exprTokens = [];
+  const rawExprs = clean.match(MATH_EXPR_CHUNK_RE) || [];
+  for (const raw of rawExprs) {
+    const compact = raw.replace(/\$/g, "").replace(/\s+/g, "").toLowerCase();
+    if (compact.length >= 1) {
+      exprTokens.push(compact);
+    }
+  }
+  const latexCmds = (clean.match(LATEX_CMD_RE) || []).map((c) => c.toLowerCase());
+  const numbers = clean.match(/\d+(?:\.\d+)?/g) || [];
+  const operators = clean.match(/<=|>=|!=|[+\-*/=<>^]/g) || [];
+  const singleVars = clean.match(/(?<![\p{L}\p{N}\\])[xyzwiabcrnk](?![\p{L}\p{N}])/gu)?.map((v) => v.toLowerCase()) || [];
+  const hasMathTokens = exprTokens.length > 0 || latexCmds.length > 0 || numbers.length > 0 || operators.length > 0 || singleVars.length > 0;
+  if (!hasMathTokens) {
+    return { signature: "", hasMathTokens: false, tokens: [] };
+  }
+  const sortedExprs = [...exprTokens].sort();
+  const sortedCmds = [...latexCmds].sort();
+  const sortedNums = [...numbers].sort();
+  const sortedOps = [...operators].sort();
+  const sortedVars = [...singleVars].sort();
+  const parts = [];
+  if (sortedExprs.length > 0) parts.push(`E:${sortedExprs.join(",")}`);
+  if (sortedCmds.length > 0) parts.push(`L:${sortedCmds.join(",")}`);
+  if (sortedNums.length > 0) parts.push(`N:${sortedNums.join(",")}`);
+  if (sortedOps.length > 0) parts.push(`O:${sortedOps.join(",")}`);
+  if (sortedVars.length > 0) parts.push(`V:${sortedVars.join(",")}`);
+  const uniqueTokens = Array.from(
+    /* @__PURE__ */ new Set([...sortedExprs, ...sortedCmds, ...sortedNums, ...sortedOps, ...sortedVars])
+  );
+  return {
+    signature: parts.join("|"),
+    hasMathTokens: true,
+    tokens: uniqueTokens
+  };
+}
+function shouldBypassCache(params) {
+  if (params.forceFresh) {
+    return { bypass: true, reason: "force_fresh" };
+  }
+  if (params.hasImageAttachment) {
+    return { bypass: true, reason: "image_attachment" };
+  }
+  const trimmed = String(params.message || "").trim();
+  if (trimmed.length < 4) {
+    return { bypass: true, reason: "too_short" };
+  }
+  if (params.conversationHistoryLength > 0) {
+    if (trimmed.length < 25) {
+      return { bypass: true, reason: "short_follow_up" };
+    }
+    const normalized = normalizeDigitsAndSymbols(trimmed).replace(/[\u064B-\u065F\u0670\u0640]/g, "").replace(/[أإآٱ]/g, "\u0627").replace(/ة/g, "\u0647");
+    for (const cue of FOLLOW_UP_CUES) {
+      if (cue.test(normalized)) {
+        return { bypass: true, reason: "contextual_follow_up" };
+      }
+    }
+  }
+  return { bypass: false };
+}
+function buildCanonicalHash(params) {
+  const scope = [
+    params.language || "ar",
+    params.chapterId || "_",
+    params.lessonId || "_",
+    params.normalizedQuestion,
+    params.mathSignature || "_"
+  ].join("::");
+  return import_crypto.default.createHash("sha256").update(scope).digest("hex");
+}
+function tokenizeQuestion(normalizedText) {
+  const words = normalizedText.split(/\s+/).map((w) => w.trim()).filter((w) => w.length >= 2);
+  return Array.from(new Set(words)).slice(0, 60);
+}
+function buildCharNgrams(text, n = 3) {
+  const compact = text.replace(/\s+/g, " ").trim();
+  const map = /* @__PURE__ */ new Map();
+  if (compact.length < n) {
+    if (compact) map.set(compact, 1);
+    return map;
+  }
+  for (let i = 0; i <= compact.length - n; i++) {
+    const gram = compact.slice(i, i + n);
+    map.set(gram, (map.get(gram) || 0) + 1);
+  }
+  return map;
+}
+function cosineFromMaps(a, b) {
+  if (a.size === 0 || b.size === 0) return 0;
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (const [k, va] of a.entries()) {
+    magA += va * va;
+    const vb = b.get(k);
+    if (vb) dot += va * vb;
+  }
+  for (const vb of b.values()) {
+    magB += vb * vb;
+  }
+  if (magA === 0 || magB === 0) return 0;
+  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
+}
+function cosineFromVectors(a, b) {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    magA += a[i] * a[i];
+    magB += b[i] * b[i];
+  }
+  if (magA === 0 || magB === 0) return 0;
+  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
+}
+function computeSemanticSimilarity(params) {
+  if (params.normA && params.normA === params.normB) return 1;
+  if (Array.isArray(params.embeddingA) && Array.isArray(params.embeddingB) && params.embeddingA.length > 0 && params.embeddingA.length === params.embeddingB.length) {
+    return cosineFromVectors(params.embeddingA, params.embeddingB);
+  }
+  const setA = new Set(params.tokensA);
+  const setB = new Set(params.tokensB);
+  let overlap = 0;
+  for (const t of setA) {
+    if (setB.has(t)) overlap += 1;
+  }
+  const dice = setA.size + setB.size > 0 ? 2 * overlap / (setA.size + setB.size) : 0;
+  const ngramCos = cosineFromMaps(buildCharNgrams(params.normA, 3), buildCharNgrams(params.normB, 3));
+  return Number((0.45 * dice + 0.55 * ngramCos).toFixed(4));
+}
+
+// server/services/cortexOptimizer.ts
+var import_genai2 = require("@google/genai");
+var CHAPTER_META = {
+  1: { ar: "\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629", en: "Complex Numbers" },
+  2: { ar: "\u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629", en: "Conic Sections" },
+  3: { ar: "\u0627\u0644\u062A\u0641\u0627\u0636\u0644", en: "Differentiation" },
+  4: { ar: "\u0627\u0644\u062A\u0643\u0627\u0645\u0644", en: "Integration" },
+  5: { ar: "\u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629", en: "Differential Equations" },
+  6: { ar: "\u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629", en: "Solid Geometry" }
+};
+var CHAPTER_NUMS = [1, 2, 3, 4, 5, 6];
+var proposalResponseSchema = {
+  type: import_genai2.Type.OBJECT,
+  properties: {
+    title: {
+      type: import_genai2.Type.STRING,
+      description: "\u0639\u0646\u0648\u0627\u0646 \u0639\u0631\u0628\u064A \u0645\u062E\u062A\u0635\u0631 \u0648\u0645\u0647\u0646\u064A \u0644\u0645\u0642\u062A\u0631\u062D \u0627\u0644\u062A\u0637\u0648\u064A\u0631"
+    },
+    diagnosis: {
+      type: import_genai2.Type.STRING,
+      description: "\u062A\u0634\u062E\u064A\u0635 \u0639\u0644\u0645\u064A \u062F\u0642\u064A\u0642 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u064A\u0648\u0636\u062D \u0633\u0628\u0628 \u062A\u0639\u062B\u0651\u0631 \u0627\u0644\u0637\u0644\u0627\u0628 \u0645\u0633\u062A\u0646\u062F\u0627\u064B \u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0641\u0639\u0644\u064A\u0629"
+    },
+    improvedExplanationPatch: {
+      type: import_genai2.Type.STRING,
+      description: "\u0634\u0631\u062D \u0628\u062F\u064A\u0644 \u0645\u0628\u0633\u0651\u0637 \u0645\u0639 \u062A\u0634\u0628\u064A\u0647 \u0628\u0635\u0631\u064A \u0648\u0627\u0633\u062A\u062E\u062F\u0627\u0645 KaTeX \u0628\u0635\u064A\u063A\u0629 $...$ \u0648 $$...$$"
+    },
+    ministerialTrapWarning: {
+      type: import_genai2.Type.OBJECT,
+      properties: {
+        trapTitle: { type: import_genai2.Type.STRING },
+        wrongApproachLatex: { type: import_genai2.Type.STRING },
+        rightApproachLatex: { type: import_genai2.Type.STRING },
+        goldenRule: { type: import_genai2.Type.STRING }
+      },
+      required: ["trapTitle", "wrongApproachLatex", "rightApproachLatex", "goldenRule"]
+    },
+    microDrillQuestions: {
+      type: import_genai2.Type.ARRAY,
+      items: {
+        type: import_genai2.Type.OBJECT,
+        properties: {
+          questionText: { type: import_genai2.Type.STRING },
+          options: {
+            type: import_genai2.Type.ARRAY,
+            items: { type: import_genai2.Type.STRING }
+          },
+          correctAnswer: { type: import_genai2.Type.STRING },
+          hint: { type: import_genai2.Type.STRING },
+          explanation: { type: import_genai2.Type.STRING }
+        },
+        required: ["questionText", "options", "correctAnswer", "hint", "explanation"]
+      }
+    }
+  },
+  required: [
+    "title",
+    "diagnosis",
+    "improvedExplanationPatch",
+    "ministerialTrapWarning",
+    "microDrillQuestions"
+  ]
+};
+function safeNum(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+function resolveEntityLabels(entityType, entityId, resolvedTitles, skillId) {
+  const node = skillId ? getSkillNode(skillId) : void 0;
+  const fallbackTitle = resolvedTitles.get(`${entityType}:${entityId}`) || (node ? node.titleAr : entityType === "lesson" ? `\u062F\u0631\u0633 (${entityId.slice(0, 12)})` : entityType === "exam" ? `\u0627\u0645\u062A\u062D\u0627\u0646 (${entityId.slice(0, 12)})` : `\u0633\u0624\u0627\u0644 (${entityId.slice(0, 12)})`);
+  return {
+    title: fallbackTitle,
+    chapterNumber: node?.chapterNumber,
+    chapterTitleAr: node?.chapterTitleAr,
+    chapterTitleEn: node?.chapterTitleEn,
+    skillTitleAr: node?.titleAr,
+    skillTitleEn: node?.titleEn
+  };
+}
+async function computeCollectiveInsights(options) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const [frictionSnap, searchSnap, profilesSnap, proposalsSnap] = await Promise.all([
+    adminDb.collection("cortex_content_friction").limit(200).get(),
+    adminDb.collection("cortex_search_signals").limit(200).get(),
+    adminDb.collection("cortex_student_profiles").limit(300).get(),
+    adminDb.collection("cortex_upgrade_proposals").limit(60).get()
+  ]);
+  const lessonIds = /* @__PURE__ */ new Set();
+  const questionIds = /* @__PURE__ */ new Set();
+  const examIds = /* @__PURE__ */ new Set();
+  const frictionRaw = frictionSnap.docs.map((d) => ({
+    id: d.id,
+    ...d.data()
+  }));
+  const sortedForLookup = [...frictionRaw].sort(
+    (a, b) => safeNum(b.confusionScore) - safeNum(a.confusionScore)
+  );
+  for (const row of sortedForLookup.slice(0, 25)) {
+    const eType = String(row.entityType || "");
+    const eId = String(row.entityId || "");
+    if (!eId) continue;
+    if (eType === "lesson" && lessonIds.size < 18) lessonIds.add(eId);
+    else if ((eType === "question" || eType === "ministerial") && questionIds.size < 10) questionIds.add(eId);
+    else if (eType === "exam" && examIds.size < 6) examIds.add(eId);
+  }
+  const resolvedTitles = /* @__PURE__ */ new Map();
+  const lookupRefs = [];
+  for (const id of lessonIds) {
+    lookupRefs.push({ key: `lesson:${id}`, ref: adminDb.collection("lessons").doc(id) });
+  }
+  for (const id of questionIds) {
+    lookupRefs.push({ key: `question:${id}`, ref: adminDb.collection("questions").doc(id) });
+    lookupRefs.push({ key: `ministerial:${id}`, ref: adminDb.collection("questions").doc(id) });
+  }
+  for (const id of examIds) {
+    lookupRefs.push({ key: `exam:${id}`, ref: adminDb.collection("exams").doc(id) });
+  }
+  if (lookupRefs.length > 0) {
+    try {
+      const uniqueRefsMap = /* @__PURE__ */ new Map();
+      for (const item of lookupRefs) {
+        uniqueRefsMap.set(item.ref.path, item.ref);
+      }
+      const uniqueRefs = Array.from(uniqueRefsMap.values());
+      const snaps = await adminDb.getAll(...uniqueRefs);
+      const pathTitleMap = /* @__PURE__ */ new Map();
+      for (const s of snaps) {
+        if (!s.exists) continue;
+        const data = s.data() || {};
+        const t = String(
+          data.title || data.topic || data.questionText || data.name || ""
+        ).replace(/\s+/g, " ").trim().slice(0, 90);
+        if (t) pathTitleMap.set(s.ref.path, t);
+      }
+      for (const item of lookupRefs) {
+        const found = pathTitleMap.get(item.ref.path);
+        if (found) resolvedTitles.set(item.key, found);
+      }
+    } catch {
+    }
+  }
+  const chapterFrictionCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+  const allFrictionItems = frictionRaw.map((row) => {
+    const entityType = ["lesson", "question", "ministerial", "exam"].includes(row.entityType) ? row.entityType : "lesson";
+    const entityId = String(row.entityId || row.id);
+    const skillId = typeof row.skillId === "string" ? row.skillId : void 0;
+    const labels = resolveEntityLabels(entityType, entityId, resolvedTitles, skillId);
+    if (labels.chapterNumber && chapterFrictionCounts[labels.chapterNumber] !== void 0) {
+      chapterFrictionCounts[labels.chapterNumber] += safeNum(row.confusionScore) > 0 ? 1 : 0;
+    }
+    const attempts = safeNum(row.attemptsCount);
+    const wrong = safeNum(row.wrongAttempts);
+    const rereads = safeNum(row.rereadEvents);
+    const dwellMs = safeNum(row.totalDwellMs);
+    const hesitationMs = safeNum(row.totalHesitationMs);
+    return {
+      docId: row.id,
+      entityType,
+      entityId,
+      title: labels.title,
+      skillId,
+      skillTitleAr: labels.skillTitleAr,
+      skillTitleEn: labels.skillTitleEn,
+      chapterNumber: labels.chapterNumber,
+      chapterTitleAr: labels.chapterTitleAr,
+      chapterTitleEn: labels.chapterTitleEn,
+      confusionScore: Math.round(safeNum(row.confusionScore)),
+      rereadEvents: rereads,
+      totalScrollBacks: safeNum(row.totalScrollBacks),
+      avgDwellSec: rereads > 0 ? Math.round(dwellMs / rereads / 1e3) : 0,
+      aiTutorEscalations: safeNum(row.aiTutorEscalations),
+      attemptsCount: attempts,
+      wrongAttempts: wrong,
+      wrongRatePct: attempts > 0 ? Math.round(wrong / attempts * 100) : 0,
+      hintUses: safeNum(row.hintUses),
+      avgHesitationSec: attempts > 0 ? Math.round(hesitationMs / attempts / 1e3) : 0,
+      examDropOffs: safeNum(row.examDropOffs),
+      totalActiveSeconds: safeNum(row.totalActiveSeconds),
+      updatedAt: String(row.updatedAt || "")
+    };
+  });
+  const bottlenecks = [...allFrictionItems].filter((i) => i.confusionScore > 0 || i.wrongAttempts > 0 || i.aiTutorEscalations > 0 || i.rereadEvents > 0).sort((a, b) => b.confusionScore - a.confusionScore || b.wrongRatePct - a.wrongRatePct).slice(0, 20);
+  const focusHotspots = [...allFrictionItems].filter((i) => i.totalActiveSeconds > 0 || i.attemptsCount > 0).sort((a, b) => b.totalActiveSeconds - a.totalActiveSeconds || b.attemptsCount - a.attemptsCount).slice(0, 12).map((i) => ({
+    docId: i.docId,
+    entityType: i.entityType,
+    entityId: i.entityId,
+    title: i.title,
+    chapterNumber: i.chapterNumber,
+    chapterTitleAr: i.chapterTitleAr,
+    chapterTitleEn: i.chapterTitleEn,
+    totalActiveSeconds: i.totalActiveSeconds,
+    rereadEvents: i.rereadEvents,
+    attemptsCount: i.attemptsCount
+  }));
+  const searchItems = searchSnap.docs.map((d) => {
+    const row = d.data() || {};
+    const totalSearches = safeNum(row.totalSearches);
+    const zeroResultCount = safeNum(row.zeroResultCount);
+    const clickCount = safeNum(row.clickCount);
+    const noClickCount = safeNum(row.noClickCount);
+    const hasSearchGap = Boolean(row.hasSearchGap || zeroResultCount > 0);
+    const gapRatio = totalSearches > 0 ? zeroResultCount / totalSearches : zeroResultCount > 0 ? 1 : 0;
+    const language = row.language === "en" ? "en" : "ar";
+    const gapSeverity = zeroResultCount >= 5 || gapRatio >= 0.65 ? "high" : zeroResultCount >= 2 || gapRatio >= 0.35 ? "medium" : "low";
+    return {
+      docId: d.id,
+      query: String(row.query || row.normalizedQuery || "").slice(0, 100),
+      language,
+      totalSearches,
+      zeroResultCount,
+      clickCount,
+      noClickCount,
+      hasSearchGap,
+      gapSeverity,
+      lastSeenAt: String(row.lastSeenAt || "")
+    };
+  }).filter((s) => s.query.length >= 2);
+  const topSearches = [...searchItems].sort((a, b) => b.totalSearches + b.clickCount - (a.totalSearches + a.clickCount)).slice(0, 20);
+  const unmetSearchGaps = [...searchItems].filter((s) => s.hasSearchGap || s.totalSearches >= 2 && s.clickCount === 0).sort((a, b) => b.zeroResultCount - a.zeroResultCount || b.noClickCount - a.noClickCount || b.totalSearches - a.totalSearches).slice(0, 20);
+  const chapterAgg = CHAPTER_NUMS.reduce(
+    (acc, ch) => {
+      acc[ch] = {
+        readinessSum: 0,
+        masterySum: 0,
+        retentionSum: 0,
+        count: 0,
+        errorCounts: {}
+      };
+      return acc;
+    },
+    {}
+  );
+  const globalErrorCounts = {};
+  let trackedProfiles = 0;
+  let readinessScoreSum = 0;
+  let readinessLowSum = 0;
+  let readinessHighSum = 0;
+  let totalInteractions = 0;
+  for (const doc of profilesSnap.docs) {
+    const profile = doc.data();
+    if (!profile || safeNum(profile.totalInteractions) < 1) continue;
+    trackedProfiles += 1;
+    totalInteractions += safeNum(profile.totalInteractions);
+    if (profile.predictedMinisterialScore) {
+      readinessScoreSum += safeNum(profile.predictedMinisterialScore.score);
+      readinessLowSum += safeNum(profile.predictedMinisterialScore.low);
+      readinessHighSum += safeNum(profile.predictedMinisterialScore.high);
+      for (const ch of profile.predictedMinisterialScore.chapterScores || []) {
+        const chNum = ch.chapterNumber;
+        if (!chapterAgg[chNum]) continue;
+        if (safeNum(ch.trackedSkills) > 0) {
+          chapterAgg[chNum].readinessSum += safeNum(ch.readiness);
+          chapterAgg[chNum].masterySum += safeNum(ch.masteryAvg) * 100;
+          chapterAgg[chNum].retentionSum += safeNum(ch.retentionAvg) * 100;
+          chapterAgg[chNum].count += 1;
+        }
+      }
+    }
+    for (const [dnaKey, count] of Object.entries(profile.errorDnaCounts || {})) {
+      const k = dnaKey;
+      const c = safeNum(count);
+      if (c > 0 && ERROR_DNA_TAXONOMY[k]) {
+        globalErrorCounts[k] = (globalErrorCounts[k] || 0) + c;
+      }
+    }
+    for (const weak of profile.rootCauseWeaknesses || []) {
+      const node = getSkillNode(weak.skillId);
+      const chNum = node?.chapterNumber;
+      const dna = weak.primaryErrorDna;
+      if (chNum && dna && ERROR_DNA_TAXONOMY[dna] && chapterAgg[chNum]) {
+        chapterAgg[chNum].errorCounts[dna] = (chapterAgg[chNum].errorCounts[dna] || 0) + 1;
+      }
+    }
+  }
+  const chapterHeatmap = CHAPTER_NUMS.map((chNum) => {
+    const agg = chapterAgg[chNum];
+    const topErrEntry = Object.entries(agg.errorCounts).sort((a, b) => b[1] - a[1])[0];
+    const topErrMeta = topErrEntry ? ERROR_DNA_TAXONOMY[topErrEntry[0]] : void 0;
+    return {
+      chapterNumber: chNum,
+      titleAr: CHAPTER_META[chNum].ar,
+      titleEn: CHAPTER_META[chNum].en,
+      avgReadiness: agg.count > 0 ? Math.round(agg.readinessSum / agg.count) : 0,
+      avgMasteryPct: agg.count > 0 ? Math.round(agg.masterySum / agg.count) : 0,
+      avgRetentionPct: agg.count > 0 ? Math.round(agg.retentionSum / agg.count) : 0,
+      trackedProfiles: agg.count,
+      frictionCount: chapterFrictionCounts[chNum] || 0,
+      ...topErrEntry && topErrMeta ? {
+        topErrorDna: {
+          type: topErrEntry[0],
+          labelAr: topErrMeta.labelAr,
+          labelEn: topErrMeta.labelEn,
+          count: topErrEntry[1]
+        }
+      } : {}
+    };
+  });
+  const totalErrorEvents = Object.values(globalErrorCounts).reduce((s, v) => s + safeNum(v), 0);
+  const errorDnaBreakdown = Object.entries(globalErrorCounts).filter(([k, count]) => count > 0 && Boolean(ERROR_DNA_TAXONOMY[k])).sort((a, b) => b[1] - a[1]).map(([type, count]) => {
+    const meta = ERROR_DNA_TAXONOMY[type];
+    return {
+      type,
+      labelAr: meta.labelAr,
+      labelEn: meta.labelEn,
+      count,
+      sharePct: totalErrorEvents > 0 ? Math.round(count / totalErrorEvents * 100) : 0,
+      remediationHintAr: meta.remediationHintAr,
+      remediationHintEn: meta.remediationHintEn
+    };
+  });
+  const chapterErrorDnaMatrix = CHAPTER_NUMS.map((chNum) => {
+    const entries = Object.entries(chapterAgg[chNum].errorCounts).filter(([k, c]) => c > 0 && Boolean(ERROR_DNA_TAXONOMY[k])).sort((a, b) => b[1] - a[1]);
+    return {
+      chapterNumber: chNum,
+      titleAr: CHAPTER_META[chNum].ar,
+      titleEn: CHAPTER_META[chNum].en,
+      totalErrors: entries.reduce((sum, [, c]) => sum + c, 0),
+      topTraps: entries.slice(0, 3).map(([type, count]) => ({
+        type,
+        labelAr: ERROR_DNA_TAXONOMY[type].labelAr,
+        labelEn: ERROR_DNA_TAXONOMY[type].labelEn,
+        count
+      }))
+    };
+  });
+  const proposals = proposalsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const payload = {
+    generatedAt,
+    summary: {
+      trackedStudentProfiles: trackedProfiles,
+      avgPredictedReadiness: trackedProfiles > 0 ? Math.round(readinessScoreSum / trackedProfiles) : 0,
+      avgReadinessLow: trackedProfiles > 0 ? Math.round(readinessLowSum / trackedProfiles) : 0,
+      avgReadinessHigh: trackedProfiles > 0 ? Math.round(readinessHighSum / trackedProfiles) : 0,
+      totalBottlenecks: bottlenecks.length,
+      unmetSearchGapsCount: unmetSearchGaps.length,
+      pendingProposalsCount: proposals.filter((p) => p.status === "pending").length,
+      appliedProposalsCount: proposals.filter((p) => p.status === "applied" || p.status === "approved").length,
+      totalRecordedInteractions: totalInteractions
+    },
+    chapterHeatmap,
+    errorDnaBreakdown,
+    chapterErrorDnaMatrix,
+    bottlenecks,
+    topSearches,
+    unmetSearchGaps,
+    focusHotspots,
+    proposals
+  };
+  if (options?.persistSnapshot) {
+    await adminDb.collection("cortex_collective_snapshots").doc("latest").set(
+      {
+        generatedAt,
+        summary: payload.summary,
+        chapterHeatmap: payload.chapterHeatmap,
+        errorDnaBreakdown: payload.errorDnaBreakdown,
+        bottlenecksCount: bottlenecks.length,
+        unmetSearchGapsCount: unmetSearchGaps.length
+      },
+      { merge: true }
+    );
+  }
+  return payload;
+}
+async function generateUpgradeProposalWithAi(params) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const node = params.skillId ? getSkillNode(params.skillId) : void 0;
+  let lessonExcerpt = "";
+  if (params.targetType === "lesson" && params.targetId) {
+    try {
+      const lessonSnap = await adminDb.collection("lessons").doc(params.targetId).get();
+      if (lessonSnap.exists) {
+        const d = lessonSnap.data() || {};
+        lessonExcerpt = String(
+          d.structuredContent?.coreConcept || d.structuredContent?.detailedExplanation || d.content || d.description || ""
+        ).slice(0, 1800);
+      }
+    } catch {
+      lessonExcerpt = "";
+    }
+  }
+  const metricsSummary = JSON.stringify(params.metricsSnapshot);
+  const systemInstruction = `\u0623\u0646\u062A \u0643\u0628\u064A\u0631 \u0645\u0647\u0646\u062F\u0633\u064A \u0627\u0644\u0645\u0646\u0627\u0647\u062C \u0641\u064A \u0645\u0646\u0635\u0629 \xAB\u0645\u0650\u0639\u064A\u0627\u0631\xBB \u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A (\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0627\u0644\u0631\u0633\u0645\u064A).
+\u0645\u0647\u0645\u062A\u0643: \u062A\u0648\u0644\u064A\u062F \u0645\u0642\u062A\u0631\u062D \u062A\u0637\u0648\u064A\u0631 \u0645\u0646\u0647\u062C\u064A \u0630\u0627\u062A\u064A (Self-Healing Curriculum Patch) \u0639\u0627\u0644\u064A \u0627\u0644\u062F\u0642\u0629 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0623\u0643\u0627\u062F\u064A\u0645\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0645\u0639 \u0635\u064A\u0627\u063A\u0629 \u0631\u064A\u0627\u0636\u064A\u0629 \u0642\u064A\u0627\u0633\u064A\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 KaTeX ($...$ \u0648 $$...$$).
+
+\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0625\u0644\u0632\u0627\u0645\u064A\u0629:
+1. \u0627\u0644\u062A\u0632\u0645 \u062D\u0635\u0631\u0627\u064B \u0628\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0627\u0644\u0631\u0633\u0645\u064A \u0644\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A (\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629\u060C \u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629\u060C \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u060C \u0627\u0644\u062A\u0643\u0627\u0645\u0644\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629\u060C \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629).
+2. \u0627\u0633\u062A\u0646\u062F \u0641\u064A \u0627\u0644\u062A\u0634\u062E\u064A\u0635 (diagnosis) \u0645\u0628\u0627\u0634\u0631\u0629 \u0625\u0644\u0649 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0641\u0639\u0644\u064A\u0629 \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u062F\u0648\u0646 \u0627\u062E\u062A\u0644\u0627\u0642 \u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A.
+3. \u0627\u062C\u0639\u0644 improvedExplanationPatch \u0634\u0631\u062D\u0627\u064B \u0628\u062F\u064A\u0644\u0627\u064B \u0645\u0628\u0633\u0637\u0627\u064B + \u062A\u0634\u0628\u064A\u0647\u0627\u064B \u0628\u0635\u0631\u064A\u0627\u064B \u064A\u0633\u0647\u0644 \u0641\u0647\u0645\u0647 \u0645\u0646 \u0623\u0648\u0644 \u0642\u0631\u0627\u0621\u0629.
+4. \u0636\u0639 \u0641\u064A ministerialTrapWarning \u0627\u0644\u0641\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0627\u0644\u0623\u062E\u0637\u0631 \u0645\u0639 \u0645\u0642\u0627\u0631\u0646\u0629 \u0648\u0627\u0636\u062D\u0629 \u0628\u064A\u0646 \u0627\u0644\u062E\u0637\u0623 \u0648\u0627\u0644\u0635\u0648\u0627\u0628 \u0628\u0635\u064A\u063A\u0629 LaTeX.
+5. \u0623\u0646\u062A\u062C \u0628\u0627\u0644\u0636\u0628\u0637 \u0633\u0624\u0627\u0644\u064A\u0646 \u0642\u0635\u064A\u0631\u064A\u0646 \u0645\u0633\u062A\u0647\u062F\u0641\u064A\u0646 \u0641\u064A microDrillQuestions\u060C \u0644\u0643\u0644 \u0633\u0624\u0627\u0644 4 \u062E\u064A\u0627\u0631\u0627\u062A \u0645\u062A\u0642\u0646\u0629\u060C \u0648\u0625\u062C\u0627\u0628\u0629 \u0635\u062D\u064A\u062D\u0629 \u0645\u0637\u0627\u0628\u0642\u0629 \u062D\u0631\u0641\u064A\u0627\u064B \u0644\u0623\u062D\u062F \u0627\u0644\u062E\u064A\u0627\u0631\u0627\u062A\u060C \u0648\u062A\u0644\u0645\u064A\u062D \u0648\u062A\u0641\u0633\u064A\u0631 \u0645\u062E\u062A\u0635\u0631.`;
+  const userPrompt = `\u0646\u0648\u0639 \u0627\u0644\u0647\u062F\u0641: ${params.targetType === "search_gap" ? "\u0641\u062C\u0648\u0629 \u0628\u062D\u062B \u063A\u064A\u0631 \u0645\u063A\u0637\u0627\u0629" : params.targetType === "lesson" ? "\u0627\u062E\u062A\u0646\u0627\u0642 \u0641\u064A \u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A" : "\u0627\u062E\u062A\u0646\u0627\u0642 \u0641\u064A \u0633\u0624\u0627\u0644"}
+\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0647\u062F\u0641: ${params.targetTitle}
+${node ? `\u0627\u0644\u0645\u0647\u0627\u0631\u0629 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629: ${node.titleAr} \u2014 ${node.chapterTitleAr}` : ""}
+\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0627\u0644\u0633\u0644\u0648\u0643\u064A\u0629 \u0627\u0644\u0641\u0639\u0644\u064A\u0629: ${metricsSummary}
+${lessonExcerpt ? `\u0645\u0642\u062A\u0637\u0641 \u0645\u0646 \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0644\u062F\u0631\u0633:
+${lessonExcerpt}` : "\u0644\u0627 \u064A\u0648\u062C\u062F \u0634\u0631\u062D \u062D\u0627\u0644\u064A \u0645\u0631\u0641\u0648\u0639 \u2014 \u0627\u0642\u062A\u0631\u062D \u0645\u062D\u062A\u0648\u0649 \u062A\u0623\u0633\u064A\u0633\u064A\u0627\u064B \u062C\u062F\u064A\u062F\u0627\u064B."}
+
+\u0623\u0646\u062A\u062C \u0645\u0642\u062A\u0631\u062D \u0627\u0644\u062A\u0637\u0648\u064A\u0631 \u0627\u0644\u0643\u0627\u0645\u0644 \u0628\u0635\u064A\u063A\u0629 JSON \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629.`;
+  const result = await generateStructuredWithGemini({
+    systemInstruction,
+    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+    responseSchema: proposalResponseSchema,
+    thinkingLevel: import_genai2.ThinkingLevel.LOW,
+    timeoutMs: 5e4
+  });
+  const aiData = result.data;
+  const microDrills = Array.isArray(aiData.microDrillQuestions) ? aiData.microDrillQuestions.slice(0, 2).map((q) => ({
+    questionText: String(q.questionText || "").trim(),
+    options: Array.isArray(q.options) ? q.options.map((o) => String(o || "").trim()).filter(Boolean) : [],
+    correctAnswer: String(q.correctAnswer || "").trim(),
+    hint: String(q.hint || "").trim(),
+    explanation: String(q.explanation || "").trim()
+  })) : [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const docRef = adminDb.collection("cortex_upgrade_proposals").doc();
+  const proposalRecord = {
+    targetType: params.targetType,
+    targetId: params.targetId,
+    targetTitle: params.targetTitle,
+    ...params.skillId ? { skillId: params.skillId } : {},
+    ...node ? { chapterNumber: node.chapterNumber, chapterTitleAr: node.chapterTitleAr, chapterTitleEn: node.chapterTitleEn } : {},
+    title: String(aiData.title || `\u0645\u0642\u062A\u0631\u062D \u062A\u0637\u0648\u064A\u0631: ${params.targetTitle}`).trim(),
+    diagnosis: String(aiData.diagnosis || "").trim(),
+    improvedExplanationPatch: String(aiData.improvedExplanationPatch || "").trim(),
+    ministerialTrapWarning: {
+      trapTitle: String(aiData.ministerialTrapWarning?.trapTitle || "").trim(),
+      wrongApproachLatex: String(aiData.ministerialTrapWarning?.wrongApproachLatex || "").trim(),
+      rightApproachLatex: String(aiData.ministerialTrapWarning?.rightApproachLatex || "").trim(),
+      goldenRule: String(aiData.ministerialTrapWarning?.goldenRule || "").trim()
+    },
+    microDrillQuestions: microDrills,
+    metricsSnapshot: params.metricsSnapshot,
+    status: "pending",
+    createdAt: nowIso,
+    createdByRole: params.createdByRole,
+    updatedAt: nowIso,
+    modelUsed: result.modelUsed
+  };
+  await docRef.set(proposalRecord);
+  return {
+    id: docRef.id,
+    ...proposalRecord
+  };
+}
+async function applyProposalToCurriculum(params) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const propRef = adminDb.collection("cortex_upgrade_proposals").doc(params.proposalId);
+  const propSnap = await propRef.get();
+  if (!propSnap.exists) {
+    const err = new Error("Proposal not found");
+    err.status = 404;
+    throw err;
+  }
+  const existing = propSnap.data();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const merged = {
+    ...existing,
+    ...params.editedContent?.title ? { title: params.editedContent.title.trim() } : {},
+    ...params.editedContent?.diagnosis ? { diagnosis: params.editedContent.diagnosis.trim() } : {},
+    ...params.editedContent?.improvedExplanationPatch ? { improvedExplanationPatch: params.editedContent.improvedExplanationPatch.trim() } : {},
+    ...params.editedContent?.ministerialTrapWarning ? { ministerialTrapWarning: params.editedContent.ministerialTrapWarning } : {},
+    ...Array.isArray(params.editedContent?.microDrillQuestions) ? { microDrillQuestions: params.editedContent.microDrillQuestions.slice(0, 2) } : {},
+    updatedAt: nowIso,
+    reviewedByRole: params.reviewerRole,
+    reviewedAt: nowIso
+  };
+  let appliedToLessonId;
+  if (existing.targetType === "lesson" && existing.targetId) {
+    const lessonRef = adminDb.collection("lessons").doc(existing.targetId);
+    const lessonSnap = await lessonRef.get();
+    if (lessonSnap.exists) {
+      const lessonData = lessonSnap.data() || {};
+      const currentStructured = lessonData.structuredContent || {};
+      const currentLevels = currentStructured.explanationLevels || {};
+      const existingTraps = Array.isArray(currentStructured.ministerialTraps) ? currentStructured.ministerialTraps : [];
+      const existingQuiz = Array.isArray(currentStructured.miniQuiz) ? currentStructured.miniQuiz : [];
+      const nextTraps = merged.ministerialTrapWarning?.trapTitle ? [...existingTraps, merged.ministerialTrapWarning] : existingTraps;
+      const nextQuiz = merged.microDrillQuestions.length > 0 ? [...existingQuiz, ...merged.microDrillQuestions] : existingQuiz;
+      const updatedStructured = {
+        ...currentStructured,
+        explanationLevels: {
+          quick: currentLevels.quick || "",
+          simplified: merged.improvedExplanationPatch || currentLevels.simplified || "",
+          detailed: currentLevels.detailed || "",
+          advanced: currentLevels.advanced || ""
+        },
+        ministerialTraps: nextTraps,
+        miniQuiz: nextQuiz
+      };
+      const batch = adminDb.batch();
+      batch.set(
+        lessonRef,
+        {
+          structuredContent: updatedStructured,
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
+      appliedToLessonId = existing.targetId;
+      merged.status = "applied";
+      merged.appliedToLessonId = appliedToLessonId;
+      batch.set(propRef, merged, { merge: true });
+      await batch.commit();
+      return { id: propRef.id, ...merged };
+    }
+  }
+  merged.status = "approved";
+  await propRef.set(merged, { merge: true });
+  return { id: propRef.id, ...merged };
+}
+async function buildAnonymizedDktJsonl(maxRows = 5e3) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const safeLimit = Math.min(Math.max(10, maxRows), 5e3);
+  const snap = await adminDb.collection("cortex_events").where("type", "==", "question_attempt_signal").limit(safeLimit).get();
+  const records = snap.docs.map((doc) => {
+    const d = doc.data() || {};
+    const p = d.payload || {};
+    const skillId = typeof p.skillId === "string" && p.skillId ? p.skillId : "unknown";
+    const node = getSkillNode(skillId);
+    return {
+      studentHash: String(d.actorHash || "anon"),
+      timestamp: safeNum(d.clientTs, Date.parse(String(d.serverTs || "")) || 0),
+      skillId,
+      chapterNumber: node?.chapterNumber ?? null,
+      prerequisites: node ? node.prerequisites : [],
+      isCorrect: p.isCorrect === true ? 1 : 0,
+      hesitationMs: Math.max(0, Math.round(safeNum(p.hesitationMs))),
+      hintUsed: p.hintUsed === true ? 1 : 0,
+      errorDna: typeof p.errorDna === "string" ? p.errorDna : null
+    };
+  }).sort((a, b) => a.studentHash.localeCompare(b.studentHash) || a.timestamp - b.timestamp);
+  const jsonl = records.map((r) => JSON.stringify(r)).join("\n");
+  return { jsonl, rowCount: records.length };
+}
+
+// server/services/qaMemoryService.ts
+var QA_MEMORY_COLLECTION = "cortex_qa_memory";
+var HIGH_DEMAND_REVIEW_THRESHOLD = 5;
+var DEFAULT_EST_TOKENS_PER_ANSWER = 850;
+var MIN_CACHEABLE_ANSWER_LENGTH = 60;
+function estimateTokensFromText(answerMarkdown, structured) {
+  const payloadLen = String(answerMarkdown || "").length + (structured ? JSON.stringify(structured).length : 0);
+  return Math.max(400, Math.round(payloadLen / 3.2) || DEFAULT_EST_TOKENS_PER_ANSWER);
+}
+function toPublicEntry(id, data) {
+  return {
+    id,
+    canonicalHash: String(data.canonicalHash || ""),
+    mathSignature: String(data.mathSignature || ""),
+    hasMathTokens: Boolean(data.hasMathTokens),
+    originalQuestion: String(data.originalQuestion || ""),
+    normalizedQuestion: String(data.normalizedQuestion || ""),
+    answerMarkdown: String(data.answerMarkdown || ""),
+    chapterId: data.chapterId ? String(data.chapterId) : void 0,
+    chapterTitle: data.chapterTitle ? String(data.chapterTitle) : void 0,
+    lessonId: data.lessonId ? String(data.lessonId) : void 0,
+    lessonTitle: data.lessonTitle ? String(data.lessonTitle) : void 0,
+    skillId: data.skillId ? String(data.skillId) : void 0,
+    language: data.language === "en" ? "en" : "ar",
+    hitCount: Number(data.hitCount || 1),
+    uniqueStudentsCount: Number(data.uniqueStudentsCount || 1),
+    estimatedTokensSaved: Number(data.estimatedTokensSaved || 0),
+    tokensPerGeneration: Number(data.tokensPerGeneration || DEFAULT_EST_TOKENS_PER_ANSWER),
+    status: ["auto_cached", "teacher_verified", "flagged", "disabled"].includes(data.status) ? data.status : "auto_cached",
+    needsCurriculumReview: Boolean(data.needsCurriculumReview),
+    verifiedByName: data.verifiedByName ? String(data.verifiedByName) : void 0,
+    escalatedProposalId: data.escalatedProposalId ? String(data.escalatedProposalId) : void 0,
+    createdAt: String(data.createdAt || ""),
+    lastAskedAt: String(data.lastAskedAt || ""),
+    updatedAt: String(data.updatedAt || "")
+  };
+}
+async function lookupQaMemory(params) {
+  const bypassCheck = shouldBypassCache({
+    message: params.question,
+    conversationHistoryLength: params.conversationHistoryLength,
+    hasImageAttachment: params.hasImageAttachment,
+    forceFresh: params.forceFresh
+  });
+  if (bypassCheck.bypass) {
+    return { hit: false, bypassed: true, bypassReason: bypassCheck.reason };
+  }
+  if (!adminDb) {
+    return { hit: false, bypassed: false };
+  }
+  const normalizedQuestion = normalizeArabicQuestion(params.question);
+  if (normalizedQuestion.length < 4) {
+    return { hit: false, bypassed: true, bypassReason: "normalized_too_short" };
+  }
+  const mathInfo = extractMathSignature(params.question);
+  const queryTokens = tokenizeQuestion(normalizedQuestion);
+  const canonicalHash = buildCanonicalHash({
+    normalizedQuestion,
+    mathSignature: mathInfo.signature,
+    chapterId: params.chapterId,
+    lessonId: params.lessonId,
+    language: params.language
+  });
+  const col = adminDb.collection(QA_MEMORY_COLLECTION);
+  try {
+    const exactSnap = await col.where("canonicalHash", "==", canonicalHash).limit(5).get();
+    const activeExact = exactSnap.docs.map((d) => ({ id: d.id, data: d.data() })).filter((item) => item.data.status !== "disabled").sort(
+      (a, b) => a.data.status === "teacher_verified" ? -1 : b.data.status === "teacher_verified" ? 1 : Number(b.data.hitCount || 0) - Number(a.data.hitCount || 0)
+    );
+    if (activeExact.length > 0) {
+      const winner = activeExact[0];
+      if (!mathInfo.hasMathTokens && !winner.data.hasMathTokens || mathInfo.signature === String(winner.data.mathSignature || "")) {
+        void recordCacheHit(winner.id, winner.data, params.lessonId);
+        return {
+          hit: true,
+          bypassed: false,
+          matchTier: "exact",
+          similarity: 1,
+          entry: {
+            ...toPublicEntry(winner.id, winner.data),
+            structuredResponse: winner.data.structuredResponse || void 0
+          }
+        };
+      }
+    }
+    let candidateQuery = col;
+    if (params.lessonId) {
+      candidateQuery = col.where("lessonId", "==", params.lessonId).limit(60);
+    } else if (params.chapterId) {
+      candidateQuery = col.where("chapterId", "==", params.chapterId).limit(60);
+    } else {
+      candidateQuery = col.where("language", "==", params.language).limit(60);
+    }
+    const candSnap = await candidateQuery.get();
+    if (candSnap.empty) {
+      return { hit: false, bypassed: false };
+    }
+    const matches = [];
+    for (const doc of candSnap.docs) {
+      const d = doc.data();
+      if (d.status === "disabled") continue;
+      if ((d.language === "en" ? "en" : "ar") !== params.language) continue;
+      const candHasMath = Boolean(d.hasMathTokens);
+      const candMathSig = String(d.mathSignature || "");
+      if (mathInfo.hasMathTokens || candHasMath) {
+        if (!mathInfo.hasMathTokens || !candHasMath || mathInfo.signature !== candMathSig) {
+          continue;
+        }
+      }
+      const candTokens = Array.isArray(d.questionTokens) ? d.questionTokens : tokenizeQuestion(String(d.normalizedQuestion || ""));
+      const similarity = computeSemanticSimilarity({
+        normA: normalizedQuestion,
+        tokensA: queryTokens,
+        normB: String(d.normalizedQuestion || ""),
+        tokensB: candTokens,
+        embeddingB: Array.isArray(d.embedding) ? d.embedding : void 0
+      });
+      const threshold = mathInfo.hasMathTokens ? 0.94 : 0.9;
+      if (similarity >= threshold) {
+        matches.push({
+          id: doc.id,
+          data: d,
+          similarity,
+          isVerified: d.status === "teacher_verified"
+        });
+      }
+    }
+    if (matches.length === 0) {
+      return { hit: false, bypassed: false };
+    }
+    matches.sort((a, b) => {
+      if (a.isVerified !== b.isVerified) return a.isVerified ? -1 : 1;
+      return b.similarity - a.similarity || Number(b.data.hitCount || 0) - Number(a.data.hitCount || 0);
+    });
+    const best = matches[0];
+    void recordCacheHit(best.id, best.data, params.lessonId);
+    return {
+      hit: true,
+      bypassed: false,
+      matchTier: "semantic",
+      similarity: best.similarity,
+      entry: {
+        ...toPublicEntry(best.id, best.data),
+        structuredResponse: best.data.structuredResponse || void 0
+      }
+    };
+  } catch (err) {
+    console.warn("[QaMemory] Lookup skipped due to error:", err?.code || err?.message || "Error");
+    return { hit: false, bypassed: false };
+  }
+}
+async function recordCacheHit(entryId, existingData, lessonId) {
+  if (!adminDb) return;
+  try {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const tokensSaved = Number(existingData.tokensPerGeneration || DEFAULT_EST_TOKENS_PER_ANSWER);
+    const nextHits = Number(existingData.hitCount || 1) + 1;
+    const escalate = nextHits >= HIGH_DEMAND_REVIEW_THRESHOLD && !existingData.needsCurriculumReview;
+    const updates = {
+      hitCount: import_firestore2.FieldValue.increment(1),
+      estimatedTokensSaved: import_firestore2.FieldValue.increment(tokensSaved),
+      lastAskedAt: nowIso,
+      updatedAt: nowIso
+    };
+    if (escalate) {
+      updates.needsCurriculumReview = true;
+    }
+    const batch = adminDb.batch();
+    batch.update(adminDb.collection(QA_MEMORY_COLLECTION).doc(entryId), updates);
+    const targetLessonId = lessonId || existingData.lessonId;
+    if (targetLessonId) {
+      batch.set(
+        adminDb.collection("cortex_content_friction").doc(`lesson_${targetLessonId}`.slice(0, 120)),
+        {
+          entityType: "lesson",
+          entityId: targetLessonId,
+          ...existingData.skillId ? { skillId: existingData.skillId } : {},
+          aiTutorEscalations: import_firestore2.FieldValue.increment(1),
+          confusionScore: import_firestore2.FieldValue.increment(escalate ? 3 : 1),
+          updatedAt: nowIso
+        },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+  } catch (err) {
+    console.warn("[QaMemory] Failed to record hit:", err?.code || err?.message || "Error");
+  }
+}
+async function storeQaMemoryAsync(params) {
+  if (!adminDb) return;
+  const bypass = shouldBypassCache({
+    message: params.question,
+    conversationHistoryLength: params.conversationHistoryLength,
+    hasImageAttachment: params.hasImageAttachment,
+    // Allow forceFresh answers? Don't overwrite cache automatically when student asked for alt phrasing
+    forceFresh: params.forceFresh
+  });
+  if (bypass.bypass) return;
+  const cleanAnswer = String(params.answerMarkdown || "").trim();
+  if (cleanAnswer.length < MIN_CACHEABLE_ANSWER_LENGTH) return;
+  const normalizedQuestion = normalizeArabicQuestion(params.question);
+  if (normalizedQuestion.length < 4) return;
+  try {
+    const mathInfo = extractMathSignature(params.question);
+    const tokens = tokenizeQuestion(normalizedQuestion);
+    const canonicalHash = buildCanonicalHash({
+      normalizedQuestion,
+      mathSignature: mathInfo.signature,
+      chapterId: params.chapterId,
+      lessonId: params.lessonId,
+      language: params.language
+    });
+    const skillId = inferPrimarySkillId({
+      chapterId: params.chapterId,
+      chapterTitle: params.chapterTitle,
+      lessonTitle: params.lessonTitle,
+      text: params.question
+    });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const docId = canonicalHash.slice(0, 32);
+    const docRef = adminDb.collection(QA_MEMORY_COLLECTION).doc(docId);
+    const existing = await docRef.get();
+    if (existing.exists) {
+      const cur = existing.data() || {};
+      if (cur.status === "teacher_verified" || cur.status === "disabled") return;
+      await docRef.update({
+        hitCount: import_firestore2.FieldValue.increment(1),
+        lastAskedAt: nowIso,
+        updatedAt: nowIso
+      });
+      return;
+    }
+    const tokensPerGen = params.tokensUsed && params.tokensUsed > 100 ? Math.round(params.tokensUsed) : estimateTokensFromText(cleanAnswer, params.structuredResponse);
+    await docRef.set({
+      canonicalHash,
+      mathSignature: mathInfo.signature,
+      hasMathTokens: mathInfo.hasMathTokens,
+      originalQuestion: params.question.trim().slice(0, 1e3),
+      normalizedQuestion: normalizedQuestion.slice(0, 1e3),
+      questionTokens: tokens,
+      answerMarkdown: cleanAnswer.slice(0, 12e3),
+      structuredResponse: {
+        intent: params.structuredResponse?.intent || "",
+        answer: cleanAnswer.slice(0, 12e3),
+        steps: Array.isArray(params.structuredResponse?.steps) ? params.structuredResponse.steps.slice(0, 12) : [],
+        hints: Array.isArray(params.structuredResponse?.hints) ? params.structuredResponse.hints.slice(0, 5) : [],
+        citations: Array.isArray(params.structuredResponse?.citations) ? params.structuredResponse.citations.slice(0, 6) : [],
+        hasSufficientSources: params.structuredResponse?.hasSufficientSources !== false,
+        insufficientSourceNotice: params.structuredResponse?.insufficientSourceNotice || "",
+        whiteboardCommands: Array.isArray(params.structuredResponse?.whiteboardCommands) ? params.structuredResponse.whiteboardCommands.slice(0, 10) : [],
+        graphSpec: params.structuredResponse?.graphSpec || null,
+        comprehensionCheck: params.structuredResponse?.comprehensionCheck || null
+      },
+      ...params.chapterId ? { chapterId: params.chapterId } : {},
+      ...params.chapterTitle ? { chapterTitle: params.chapterTitle } : {},
+      ...params.lessonId ? { lessonId: params.lessonId } : {},
+      ...params.lessonTitle ? { lessonTitle: params.lessonTitle } : {},
+      ...skillId ? { skillId } : {},
+      language: params.language,
+      hitCount: 1,
+      uniqueStudentsCount: 1,
+      estimatedTokensSaved: 0,
+      tokensPerGeneration: tokensPerGen,
+      status: "auto_cached",
+      needsCurriculumReview: false,
+      createdAt: nowIso,
+      lastAskedAt: nowIso,
+      updatedAt: nowIso
+    });
+  } catch (err) {
+    console.warn("[QaMemory] Async store skipped:", err?.code || err?.message || "Error");
+  }
+}
+async function listQaMemoryForAdmin(options) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const snap = await adminDb.collection(QA_MEMORY_COLLECTION).limit(Math.min(300, Math.max(20, options?.limit || 200))).get();
+  const allEntries = snap.docs.map((d) => toPublicEntry(d.id, d.data())).sort((a, b) => b.hitCount - a.hitCount || b.lastAskedAt.localeCompare(a.lastAskedAt));
+  let totalHits = 0;
+  let totalEstimatedTokensSaved = 0;
+  let teacherVerifiedCount = 0;
+  let needsReviewCount = 0;
+  for (const e of allEntries) {
+    totalHits += e.hitCount;
+    totalEstimatedTokensSaved += e.estimatedTokensSaved;
+    if (e.status === "teacher_verified") teacherVerifiedCount += 1;
+    if (e.needsCurriculumReview && e.status !== "disabled") needsReviewCount += 1;
+  }
+  const totalSaved = allEntries.length;
+  const repeatHits = Math.max(0, totalHits - totalSaved);
+  const savingsRatioPct = totalHits > 0 ? Math.round(repeatHits / totalHits * 100) : 0;
+  const statusFilter = String(options?.status || "all").trim();
+  const searchTerm = normalizeArabicQuestion(String(options?.search || ""));
+  const filtered = allEntries.filter((e) => {
+    if (statusFilter === "needs_review") {
+      if (!e.needsCurriculumReview || e.status === "disabled") return false;
+    } else if (statusFilter !== "all" && e.status !== statusFilter) {
+      return false;
+    }
+    if (searchTerm.length >= 2) {
+      const hay = `${e.normalizedQuestion} ${normalizeArabicQuestion(e.chapterTitle || "")} ${normalizeArabicQuestion(e.lessonTitle || "")}`;
+      if (!hay.includes(searchTerm)) return false;
+    }
+    return true;
+  });
+  return {
+    summary: {
+      totalSaved,
+      totalHits,
+      repeatHits,
+      totalEstimatedTokensSaved,
+      savingsRatioPct,
+      teacherVerifiedCount,
+      needsReviewCount
+    },
+    entries: filtered
+  };
+}
+async function updateQaMemoryEntry(params) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const ref = adminDb.collection(QA_MEMORY_COLLECTION).doc(params.id);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    const err = new Error("QA memory entry not found");
+    err.status = 404;
+    throw err;
+  }
+  const existing = snap.data();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const updates = { updatedAt: nowIso };
+  if (typeof params.answerMarkdown === "string" && params.answerMarkdown.trim().length > 0) {
+    const cleanAnswer = params.answerMarkdown.trim().slice(0, 12e3);
+    updates.answerMarkdown = cleanAnswer;
+    updates.structuredResponse = {
+      ...existing.structuredResponse || {},
+      answer: cleanAnswer
+    };
+  }
+  if (params.status) {
+    updates.status = params.status;
+    if (params.status === "teacher_verified") {
+      updates.verifiedByName = params.reviewerName || "\u0641\u0631\u064A\u0642 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u0623\u0643\u0627\u062F\u064A\u0645\u064A";
+      updates.needsCurriculumReview = false;
+    }
+    if (params.status === "disabled") {
+      updates.needsCurriculumReview = false;
+    }
+  }
+  await ref.set(updates, { merge: true });
+  return toPublicEntry(ref.id, { ...existing, ...updates });
+}
+async function escalateQaMemoryToProposal(params) {
+  if (!adminDb) {
+    throw new Error("Firestore Admin DB is unavailable");
+  }
+  const ref = adminDb.collection(QA_MEMORY_COLLECTION).doc(params.id);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    const err = new Error("QA memory entry not found");
+    err.status = 404;
+    throw err;
+  }
+  const data = snap.data();
+  const targetType = data.lessonId ? "lesson" : "search_gap";
+  const targetId = String(data.lessonId || ref.id);
+  const targetTitle = String(data.lessonTitle || data.originalQuestion || "\u0633\u0624\u0627\u0644 \u0645\u062A\u0643\u0631\u0631").slice(0, 160);
+  const proposal = await generateUpgradeProposalWithAi({
+    targetType,
+    targetId,
+    targetTitle,
+    skillId: data.skillId ? String(data.skillId) : void 0,
+    metricsSnapshot: {
+      aiTutorEscalations: Number(data.hitCount || 1),
+      totalSearches: Number(data.hitCount || 1)
+    },
+    createdByRole: params.reviewerRole
+  });
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  await ref.set(
+    {
+      escalatedProposalId: proposal.id,
+      needsCurriculumReview: false,
+      updatedAt: nowIso
+    },
+    { merge: true }
+  );
+  return {
+    entry: toPublicEntry(ref.id, {
+      ...data,
+      escalatedProposalId: proposal.id,
+      needsCurriculumReview: false,
+      updatedAt: nowIso
+    }),
+    proposal
+  };
+}
+
 // server/routes/aiTutor.ts
 var aiTutorRouter = import_express.default.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -2234,7 +3440,7 @@ var AI_TIMEOUT_MS = 2e4;
 function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
-  return new import_genai2.GoogleGenAI({
+  return new import_genai3.GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -2385,7 +3591,7 @@ async function logUsage(params) {
       ...params,
       date: now.toISOString().slice(0, 10),
       createdAt: now.toISOString(),
-      timestamp: import_firestore2.FieldValue.serverTimestamp()
+      timestamp: import_firestore3.FieldValue.serverTimestamp()
     });
     if (!params.success && params.errorMessage) {
       await adminDb.collection("aiErrorLogs").add({
@@ -2394,7 +3600,7 @@ async function logUsage(params) {
         model: params.model,
         error: params.errorMessage,
         type: params.errorMessage.toLowerCase().includes("timeout") ? "timeout" : params.errorMessage.toLowerCase().includes("quota") ? "quota" : "error",
-        timestamp: import_firestore2.FieldValue.serverTimestamp(),
+        timestamp: import_firestore3.FieldValue.serverTimestamp(),
         createdAt: now.toISOString()
       });
     }
@@ -2429,7 +3635,7 @@ async function generateWithFallback(ai, request, ms = AI_TIMEOUT_MS, language) {
         ...request.config || {},
         systemInstruction: appendLanguageInstruction(request.config?.systemInstruction, language)
       } : request.config;
-      const effectiveConfig = model === FALLBACK_GEMINI_MODEL && baseConfig?.thinkingConfig ? { ...baseConfig, thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.LOW } } : baseConfig;
+      const effectiveConfig = model === FALLBACK_GEMINI_MODEL && baseConfig?.thinkingConfig ? { ...baseConfig, thinkingConfig: { thinkingLevel: import_genai3.ThinkingLevel.LOW } } : baseConfig;
       const response = await runWithTimeoutAndRetry(
         () => ai.models.generateContent({
           model,
@@ -2543,9 +3749,9 @@ aiTutorRouter.post("/conversations", async (req, res) => {
       studentId,
       title: String(title).slice(0, 120),
       context: context || null,
-      createdAt: import_firestore2.FieldValue.serverTimestamp(),
-      updatedAt: import_firestore2.FieldValue.serverTimestamp(),
-      lastMessageAt: import_firestore2.FieldValue.serverTimestamp(),
+      createdAt: import_firestore3.FieldValue.serverTimestamp(),
+      updatedAt: import_firestore3.FieldValue.serverTimestamp(),
+      lastMessageAt: import_firestore3.FieldValue.serverTimestamp(),
       createdAtIso: nowIso,
       updatedAtIso: nowIso,
       lastMessageAtIso: nowIso
@@ -2609,7 +3815,7 @@ aiTutorRouter.post("/feedback", async (req, res) => {
       conversationId: String(conversationId || ""),
       messageId: String(messageId || ""),
       rating,
-      createdAt: import_firestore2.FieldValue.serverTimestamp(),
+      createdAt: import_firestore3.FieldValue.serverTimestamp(),
       createdAtIso: (/* @__PURE__ */ new Date()).toISOString()
     });
     return res.json({ success: true });
@@ -2619,84 +3825,84 @@ aiTutorRouter.post("/feedback", async (req, res) => {
   }
 });
 var tutorAskSchema = {
-  type: import_genai2.Type.OBJECT,
+  type: import_genai3.Type.OBJECT,
   properties: {
     intent: {
-      type: import_genai2.Type.STRING,
+      type: import_genai3.Type.STRING,
       description: "explanation | solving | hint | practice | review | experiment | general"
     },
     answer: {
-      type: import_genai2.Type.STRING,
+      type: import_genai3.Type.STRING,
       description: "Pedagogical response in clear Arabic with Markdown and LaTeX ($...$ / $$...$$)"
     },
     steps: {
-      type: import_genai2.Type.ARRAY,
+      type: import_genai3.Type.ARRAY,
       items: {
-        type: import_genai2.Type.OBJECT,
+        type: import_genai3.Type.OBJECT,
         properties: {
-          stepNumber: { type: import_genai2.Type.INTEGER },
-          title: { type: import_genai2.Type.STRING },
-          explanation: { type: import_genai2.Type.STRING },
-          formulaLatex: { type: import_genai2.Type.STRING }
+          stepNumber: { type: import_genai3.Type.INTEGER },
+          title: { type: import_genai3.Type.STRING },
+          explanation: { type: import_genai3.Type.STRING },
+          formulaLatex: { type: import_genai3.Type.STRING }
         },
         required: ["stepNumber", "title", "explanation"]
       }
     },
     hints: {
-      type: import_genai2.Type.ARRAY,
-      items: { type: import_genai2.Type.STRING }
+      type: import_genai3.Type.ARRAY,
+      items: { type: import_genai3.Type.STRING }
     },
     comprehensionCheck: {
-      type: import_genai2.Type.OBJECT,
+      type: import_genai3.Type.OBJECT,
       properties: {
-        question: { type: import_genai2.Type.STRING },
-        options: { type: import_genai2.Type.ARRAY, items: { type: import_genai2.Type.STRING } },
-        expectedConcept: { type: import_genai2.Type.STRING }
+        question: { type: import_genai3.Type.STRING },
+        options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        expectedConcept: { type: import_genai3.Type.STRING }
       },
       required: ["question", "expectedConcept"]
     },
     citations: {
-      type: import_genai2.Type.ARRAY,
+      type: import_genai3.Type.ARRAY,
       items: {
-        type: import_genai2.Type.OBJECT,
+        type: import_genai3.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai2.Type.STRING },
-          textbookId: { type: import_genai2.Type.STRING },
-          sourceTitle: { type: import_genai2.Type.STRING },
-          pageNumber: { type: import_genai2.Type.INTEGER },
-          sourceType: { type: import_genai2.Type.STRING },
-          verifiedOfficial: { type: import_genai2.Type.BOOLEAN }
+          sourceId: { type: import_genai3.Type.STRING },
+          textbookId: { type: import_genai3.Type.STRING },
+          sourceTitle: { type: import_genai3.Type.STRING },
+          pageNumber: { type: import_genai3.Type.INTEGER },
+          sourceType: { type: import_genai3.Type.STRING },
+          verifiedOfficial: { type: import_genai3.Type.BOOLEAN }
         },
         required: ["sourceTitle", "sourceType", "verifiedOfficial"]
       }
     },
     hasSufficientSources: {
-      type: import_genai2.Type.BOOLEAN,
+      type: import_genai3.Type.BOOLEAN,
       description: "True if the provided curriculum sources support the answer reliably; false if missing/insufficient."
     },
     insufficientSourceNotice: {
-      type: import_genai2.Type.STRING,
+      type: import_genai3.Type.STRING,
       description: "Explicit notice if official curriculum/textbook sources in context do not cover this exact item."
     },
     graphSpec: {
-      type: import_genai2.Type.OBJECT,
+      type: import_genai3.Type.OBJECT,
       properties: {
-        title: { type: import_genai2.Type.STRING },
-        xMin: { type: import_genai2.Type.NUMBER },
-        xMax: { type: import_genai2.Type.NUMBER },
+        title: { type: import_genai3.Type.STRING },
+        xMin: { type: import_genai3.Type.NUMBER },
+        xMax: { type: import_genai3.Type.NUMBER },
         expression: {
-          type: import_genai2.Type.STRING,
+          type: import_genai3.Type.STRING,
           description: "Safe JS math expression in x using +-*/^, sin, cos, tan, sqrt, abs, ln, log, exp, pi, e (e.g. x^2 - 4)"
         },
-        secondaryExpression: { type: import_genai2.Type.STRING },
+        secondaryExpression: { type: import_genai3.Type.STRING },
         points: {
-          type: import_genai2.Type.ARRAY,
+          type: import_genai3.Type.ARRAY,
           items: {
-            type: import_genai2.Type.OBJECT,
+            type: import_genai3.Type.OBJECT,
             properties: {
-              x: { type: import_genai2.Type.NUMBER },
-              y: { type: import_genai2.Type.NUMBER },
-              label: { type: import_genai2.Type.STRING }
+              x: { type: import_genai3.Type.NUMBER },
+              y: { type: import_genai3.Type.NUMBER },
+              label: { type: import_genai3.Type.STRING }
             },
             required: ["x", "y"]
           }
@@ -2705,31 +3911,31 @@ var tutorAskSchema = {
       required: ["title", "xMin", "xMax", "expression"]
     },
     whiteboardCommands: {
-      type: import_genai2.Type.ARRAY,
+      type: import_genai3.Type.ARRAY,
       items: {
-        type: import_genai2.Type.OBJECT,
+        type: import_genai3.Type.OBJECT,
         properties: {
-          kind: { type: import_genai2.Type.STRING, description: "heading | equation | step | callout" },
-          text: { type: import_genai2.Type.STRING },
-          latex: { type: import_genai2.Type.STRING }
+          kind: { type: import_genai3.Type.STRING, description: "heading | equation | step | callout" },
+          text: { type: import_genai3.Type.STRING },
+          latex: { type: import_genai3.Type.STRING }
         },
         required: ["kind", "text"]
       }
     },
     experimentGuide: {
-      type: import_genai2.Type.OBJECT,
+      type: import_genai3.Type.OBJECT,
       properties: {
-        title: { type: import_genai2.Type.STRING },
-        materials: { type: import_genai2.Type.ARRAY, items: { type: import_genai2.Type.STRING } },
-        steps: { type: import_genai2.Type.ARRAY, items: { type: import_genai2.Type.STRING } },
-        observation: { type: import_genai2.Type.STRING },
-        conclusion: { type: import_genai2.Type.STRING },
-        safetyNote: { type: import_genai2.Type.STRING }
+        title: { type: import_genai3.Type.STRING },
+        materials: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        steps: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        observation: { type: import_genai3.Type.STRING },
+        conclusion: { type: import_genai3.Type.STRING },
+        safetyNote: { type: import_genai3.Type.STRING }
       },
       required: ["title", "materials", "steps", "observation", "conclusion", "safetyNote"]
     },
-    recommendation: { type: import_genai2.Type.STRING },
-    difficulty: { type: import_genai2.Type.STRING, description: "easy | medium | hard | very_hard" }
+    recommendation: { type: import_genai3.Type.STRING },
+    difficulty: { type: import_genai3.Type.STRING, description: "easy | medium | hard | very_hard" }
   },
   required: ["intent", "answer", "steps", "hints", "citations", "hasSufficientSources"]
 };
@@ -2742,7 +3948,8 @@ aiTutorRouter.post("/ask", async (req, res) => {
     context = {},
     teachingMode = "socratic",
     imageBase64,
-    mimeType = "image/png"
+    mimeType = "image/png",
+    forceFresh = false
   } = req.body || {};
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0631\u0633\u0627\u0644\u0629 \u0645\u0637\u0644\u0648\u0628." });
@@ -2767,6 +3974,82 @@ aiTutorRouter.post("/ask", async (req, res) => {
       }
     }
     const lastUserMessage = String(messages[messages.length - 1]?.content || "");
+    const reqLang = resolveRequestLanguage(req);
+    const cacheLookup = await lookupQaMemory({
+      question: lastUserMessage,
+      conversationHistoryLength: Math.max(0, messages.length - 1),
+      hasImageAttachment: Boolean(imageBase64 && typeof imageBase64 === "string"),
+      forceFresh: Boolean(forceFresh),
+      chapterId: context.chapterId ? String(context.chapterId) : void 0,
+      lessonId: context.lessonId ? String(context.lessonId) : void 0,
+      chapterTitle: context.chapterTitle ? String(context.chapterTitle) : void 0,
+      lessonTitle: context.lessonTitle ? String(context.lessonTitle) : void 0,
+      language: reqLang,
+      studentId
+    });
+    if (cacheLookup.hit && cacheLookup.entry) {
+      const cached = cacheLookup.entry;
+      const cachedStructured = {
+        ...cached.structuredResponse || {},
+        answer: cached.answerMarkdown
+      };
+      if (adminDb && conversationId) {
+        try {
+          const convRef = adminDb.collection("aiConversations").doc(String(conversationId));
+          const convSnap = await convRef.get();
+          if (convSnap.exists && convSnap.data().studentId === studentId) {
+            const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+            const batch = adminDb.batch();
+            const userMsgRef = convRef.collection("messages").doc();
+            const aiMsgRef = convRef.collection("messages").doc();
+            batch.set(userMsgRef, {
+              role: "user",
+              content: lastUserMessage,
+              hasImage: false,
+              context: context || {},
+              createdAt: import_firestore3.FieldValue.serverTimestamp(),
+              createdAtIso: nowIso
+            });
+            batch.set(aiMsgRef, {
+              role: "ai",
+              content: cached.answerMarkdown,
+              structuredResponse: {
+                ...cachedStructured,
+                cacheHit: true,
+                matchTier: cacheLookup.matchTier,
+                qaMemoryId: cached.id,
+                qaMemoryStatus: cached.status,
+                ...cached.verifiedByName ? { verifiedByName: cached.verifiedByName } : {}
+              },
+              createdAt: import_firestore3.FieldValue.serverTimestamp(),
+              createdAtIso: new Date(Date.now() + 1).toISOString()
+            });
+            batch.update(convRef, {
+              updatedAt: import_firestore3.FieldValue.serverTimestamp(),
+              lastMessageAt: import_firestore3.FieldValue.serverTimestamp(),
+              updatedAtIso: nowIso,
+              lastMessageAtIso: nowIso
+            });
+            await batch.commit();
+            cachedStructured.savedMessageId = aiMsgRef.id;
+          }
+        } catch {
+        }
+      }
+      return res.json({
+        ...cachedStructured,
+        cacheHit: true,
+        matchTier: cacheLookup.matchTier,
+        qaMemoryId: cached.id,
+        qaMemoryStatus: cached.status,
+        ...cached.verifiedByName ? { verifiedByName: cached.verifiedByName } : {},
+        quota: {
+          used: quotaCheck.used,
+          limit: quotaCheck.limit,
+          remaining: Math.max(0, quotaCheck.limit - quotaCheck.used)
+        }
+      });
+    }
     const eduContext = {
       countryId: context.countryId || "iq",
       countryName: context.countryName || "\u0627\u0644\u0639\u0631\u0627\u0642",
@@ -2793,7 +4076,6 @@ aiTutorRouter.post("/ask", async (req, res) => {
       pageText: context.pageText,
       allowUnpublishedForStaff: staff && context.allowUnpublishedForStaff === true
     };
-    const reqLang = resolveRequestLanguage(req);
     const [{ sources, resolvedContext }, memory, cortexProfile] = await Promise.all([
       retrieveCurriculumSources(lastUserMessage, eduContext),
       getStudentLearningMemory(studentId),
@@ -2877,7 +4159,7 @@ ${sourcesText}`;
           responseMimeType: "application/json",
           responseSchema: activeAskSchema,
           thinkingConfig: {
-            thinkingLevel: teachingMode === "advanced" ? import_genai2.ThinkingLevel.MEDIUM : import_genai2.ThinkingLevel.LOW
+            thinkingLevel: teachingMode === "advanced" ? import_genai3.ThinkingLevel.MEDIUM : import_genai3.ThinkingLevel.LOW
           }
         }
       },
@@ -2990,20 +4272,20 @@ ${sourcesText}`;
           content: lastUserMessage,
           hasImage: Boolean(imageBase64),
           context: cleanContext,
-          createdAt: import_firestore2.FieldValue.serverTimestamp(),
+          createdAt: import_firestore3.FieldValue.serverTimestamp(),
           createdAtIso: nowIso
         });
         batch.set(aiMsgRef, {
           role: "ai",
           content: parsed.answer || "",
           structuredResponse: parsed,
-          createdAt: import_firestore2.FieldValue.serverTimestamp(),
+          createdAt: import_firestore3.FieldValue.serverTimestamp(),
           createdAtIso: new Date(Date.now() + 1).toISOString()
         });
         batch.update(convRef, {
           context: cleanContext,
-          updatedAt: import_firestore2.FieldValue.serverTimestamp(),
-          lastMessageAt: import_firestore2.FieldValue.serverTimestamp(),
+          updatedAt: import_firestore3.FieldValue.serverTimestamp(),
+          lastMessageAt: import_firestore3.FieldValue.serverTimestamp(),
           updatedAtIso: nowIso,
           lastMessageAtIso: nowIso
         });
@@ -3023,8 +4305,23 @@ ${sourcesText}`;
       citationCount: Array.isArray(parsed.citations) ? parsed.citations.length : 0,
       tokensUsed
     });
+    void storeQaMemoryAsync({
+      question: lastUserMessage,
+      answerMarkdown: String(parsed.answer || ""),
+      structuredResponse: parsed,
+      chapterId: resolvedContext.chapterId ? String(resolvedContext.chapterId) : void 0,
+      chapterTitle: resolvedContext.chapterTitle ? String(resolvedContext.chapterTitle) : void 0,
+      lessonId: resolvedContext.lessonId ? String(resolvedContext.lessonId) : void 0,
+      lessonTitle: resolvedContext.lessonTitle ? String(resolvedContext.lessonTitle) : void 0,
+      language: reqLang,
+      tokensUsed,
+      conversationHistoryLength: Math.max(0, messages.length - 1),
+      hasImageAttachment: Boolean(imageBase64 && typeof imageBase64 === "string"),
+      forceFresh: Boolean(forceFresh)
+    });
     return res.json({
       ...parsed,
+      cacheHit: false,
       modelUsed,
       retrievedSources: sources.map((s) => ({
         sourceId: s.sourceId,
@@ -3072,28 +4369,28 @@ ${sourcesText}`;
   }
 });
 var checkStepSchema = {
-  type: import_genai2.Type.OBJECT,
+  type: import_genai3.Type.OBJECT,
   properties: {
-    isLegible: { type: import_genai2.Type.BOOLEAN, description: "True if handwriting/input is clear enough to read reliably; false if blurry, dark, cropped, or illegible." },
-    legibilityConfidence: { type: import_genai2.Type.NUMBER, description: "0.0 to 1.0 legibility confidence" },
-    legibilityMessage: { type: import_genai2.Type.STRING },
-    isCorrect: { type: import_genai2.Type.BOOLEAN },
-    errorStepNumber: { type: import_genai2.Type.INTEGER },
+    isLegible: { type: import_genai3.Type.BOOLEAN, description: "True if handwriting/input is clear enough to read reliably; false if blurry, dark, cropped, or illegible." },
+    legibilityConfidence: { type: import_genai3.Type.NUMBER, description: "0.0 to 1.0 legibility confidence" },
+    legibilityMessage: { type: import_genai3.Type.STRING },
+    isCorrect: { type: import_genai3.Type.BOOLEAN },
+    errorStepNumber: { type: import_genai3.Type.INTEGER },
     mistakeCategory: {
-      type: import_genai2.Type.STRING,
+      type: import_genai3.Type.STRING,
       description: "None | Conceptual | Formula | Calculation | Sign | Algebra | Method selection | Misreading"
     },
-    diagnosis: { type: import_genai2.Type.STRING },
-    correctionStep: { type: import_genai2.Type.STRING },
-    hintForNextStep: { type: import_genai2.Type.STRING },
+    diagnosis: { type: import_genai3.Type.STRING },
+    correctionStep: { type: import_genai3.Type.STRING },
+    hintForNextStep: { type: import_genai3.Type.STRING },
     whiteboardCommands: {
-      type: import_genai2.Type.ARRAY,
+      type: import_genai3.Type.ARRAY,
       items: {
-        type: import_genai2.Type.OBJECT,
+        type: import_genai3.Type.OBJECT,
         properties: {
-          kind: { type: import_genai2.Type.STRING },
-          text: { type: import_genai2.Type.STRING },
-          latex: { type: import_genai2.Type.STRING }
+          kind: { type: import_genai3.Type.STRING },
+          text: { type: import_genai3.Type.STRING },
+          latex: { type: import_genai3.Type.STRING }
         },
         required: ["kind", "text"]
       }
@@ -3134,7 +4431,7 @@ ${studentSteps || "\u0645\u0631\u0641\u0642\u0629 \u0628\u0627\u0644\u0635\u0648
         config: {
           responseMimeType: "application/json",
           responseSchema: checkStepSchema,
-          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+          thinkingConfig: { thinkingLevel: import_genai3.ThinkingLevel.MEDIUM }
         }
       },
       AI_TIMEOUT_MS,
@@ -3167,7 +4464,7 @@ ${studentSteps || "\u0645\u0631\u0641\u0642\u0629 \u0628\u0627\u0644\u0635\u0648
         attemptCount: 1,
         lastAttemptedAt: nowIso,
         createdAt: nowIso,
-        updatedAt: import_firestore2.FieldValue.serverTimestamp()
+        updatedAt: import_firestore3.FieldValue.serverTimestamp()
       });
       parsed.recordedMistakeId = mistakeRef.id;
     }
@@ -3198,16 +4495,16 @@ ${studentSteps || "\u0645\u0631\u0641\u0642\u0629 \u0628\u0627\u0644\u0635\u0648
   }
 });
 var practiceGenSchema = {
-  type: import_genai2.Type.OBJECT,
+  type: import_genai3.Type.OBJECT,
   properties: {
-    questionText: { type: import_genai2.Type.STRING },
-    questionType: { type: import_genai2.Type.STRING, description: "multiple_choice | short_answer" },
-    options: { type: import_genai2.Type.ARRAY, items: { type: import_genai2.Type.STRING } },
-    correctAnswer: { type: import_genai2.Type.STRING },
-    explanation: { type: import_genai2.Type.STRING },
-    hint: { type: import_genai2.Type.STRING },
-    topic: { type: import_genai2.Type.STRING },
-    difficulty: { type: import_genai2.Type.STRING }
+    questionText: { type: import_genai3.Type.STRING },
+    questionType: { type: import_genai3.Type.STRING, description: "multiple_choice | short_answer" },
+    options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+    correctAnswer: { type: import_genai3.Type.STRING },
+    explanation: { type: import_genai3.Type.STRING },
+    hint: { type: import_genai3.Type.STRING },
+    topic: { type: import_genai3.Type.STRING },
+    difficulty: { type: import_genai3.Type.STRING }
   },
   required: ["questionText", "questionType", "options", "correctAnswer", "explanation", "hint", "topic"]
 };
@@ -3272,7 +4569,7 @@ ${sourcesSnippet}` : ""}
         config: {
           responseMimeType: "application/json",
           responseSchema: practiceGenSchema,
-          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+          thinkingConfig: { thinkingLevel: import_genai3.ThinkingLevel.MEDIUM }
         }
       },
       AI_TIMEOUT_MS,
@@ -3359,7 +4656,7 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
       userAnswer: String(userAnswer),
       isCorrect,
       source: question.isMinisterial ? "AI_TUTOR_MINISTERIAL" : "AI_TUTOR_PRACTICE",
-      createdAt: import_firestore2.FieldValue.serverTimestamp(),
+      createdAt: import_firestore3.FieldValue.serverTimestamp(),
       createdAtIso: nowIso
     });
     let diagnosis = null;
@@ -3378,11 +4675,11 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
               config: {
                 responseMimeType: "application/json",
                 responseSchema: {
-                  type: import_genai2.Type.OBJECT,
+                  type: import_genai3.Type.OBJECT,
                   properties: {
-                    mistakeCategory: { type: import_genai2.Type.STRING },
-                    diagnosis: { type: import_genai2.Type.STRING },
-                    remediationTip: { type: import_genai2.Type.STRING }
+                    mistakeCategory: { type: import_genai3.Type.STRING },
+                    diagnosis: { type: import_genai3.Type.STRING },
+                    remediationTip: { type: import_genai3.Type.STRING }
                   },
                   required: ["mistakeCategory", "diagnosis", "remediationTip"]
                 }
@@ -3420,7 +4717,7 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
           attemptCount: prevCount + 1,
           lastAttemptedAt: nowIso,
           createdAt: prevSnap.exists ? prevSnap.data()?.createdAt : nowIso,
-          updatedAt: import_firestore2.FieldValue.serverTimestamp()
+          updatedAt: import_firestore3.FieldValue.serverTimestamp()
         },
         { merge: true }
       );
@@ -3429,7 +4726,7 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
       const mRef = adminDb.collection("studentMistakes").doc(mistakeId);
       const mSnap = await mRef.get();
       if (mSnap.exists) {
-        await mRef.update({ resolved: true, resolvedAt: nowIso, updatedAt: import_firestore2.FieldValue.serverTimestamp() });
+        await mRef.update({ resolved: true, resolvedAt: nowIso, updatedAt: import_firestore3.FieldValue.serverTimestamp() });
       }
     }
     const topicSlug = topic.replace(/[^\p{L}\p{N}_-]/gu, "_").slice(0, 80) || "general";
@@ -3463,7 +4760,7 @@ aiTutorRouter.post("/practice/submit", async (req, res) => {
         hasSufficientData: newTotal >= 2,
         lastStudied: nowIso,
         lastAttemptAt: nowIso,
-        updatedAt: import_firestore2.FieldValue.serverTimestamp()
+        updatedAt: import_firestore3.FieldValue.serverTimestamp()
       },
       { merge: true }
     );
@@ -3681,27 +4978,27 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3e3) : "\u0644\u0645 \u064A\u06
       userPrompt = "\u0627\u0634\u0631\u062D \u0627\u0644\u0641\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0641\u064A \u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0629 \u0628\u0623\u0633\u0644\u0648\u0628 \u0645\u0628\u0633\u0637 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0645\u0639 \u0645\u062B\u0627\u0644 \u062A\u0637\u0628\u064A\u0642\u064A \u0645\u0646 \u0648\u0627\u0642\u0639 \u0627\u0644\u0645\u0646\u0647\u062C.";
     }
     const textbookResponseSchema = {
-      type: import_genai2.Type.OBJECT,
+      type: import_genai3.Type.OBJECT,
       properties: {
-        summary: { type: import_genai2.Type.STRING },
-        explanation: { type: import_genai2.Type.STRING },
-        formulaLatex: { type: import_genai2.Type.STRING },
-        pageReference: { type: import_genai2.Type.STRING },
+        summary: { type: import_genai3.Type.STRING },
+        explanation: { type: import_genai3.Type.STRING },
+        formulaLatex: { type: import_genai3.Type.STRING },
+        pageReference: { type: import_genai3.Type.STRING },
         quizQuestions: {
-          type: import_genai2.Type.ARRAY,
+          type: import_genai3.Type.ARRAY,
           items: {
-            type: import_genai2.Type.OBJECT,
+            type: import_genai3.Type.OBJECT,
             properties: {
-              questionText: { type: import_genai2.Type.STRING },
-              options: { type: import_genai2.Type.ARRAY, items: { type: import_genai2.Type.STRING } },
-              correctAnswer: { type: import_genai2.Type.STRING },
-              explanation: { type: import_genai2.Type.STRING },
-              hint: { type: import_genai2.Type.STRING }
+              questionText: { type: import_genai3.Type.STRING },
+              options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+              correctAnswer: { type: import_genai3.Type.STRING },
+              explanation: { type: import_genai3.Type.STRING },
+              hint: { type: import_genai3.Type.STRING }
             },
             required: ["questionText", "correctAnswer", "explanation"]
           }
         },
-        commonMistakeTip: { type: import_genai2.Type.STRING }
+        commonMistakeTip: { type: import_genai3.Type.STRING }
       },
       required: ["summary", "explanation", "pageReference"]
     };
@@ -3713,7 +5010,7 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3e3) : "\u0644\u0645 \u064A\u06
           systemInstruction,
           responseMimeType: "application/json",
           responseSchema: textbookResponseSchema,
-          thinkingConfig: { thinkingLevel: import_genai2.ThinkingLevel.MEDIUM }
+          thinkingConfig: { thinkingLevel: import_genai3.ThinkingLevel.MEDIUM }
         }
       },
       AI_TIMEOUT_MS,
@@ -3846,7 +5143,7 @@ aiTutorRouter.post(
 );
 
 // server/routes/aiLearning.ts
-var import_genai3 = require("@google/genai");
+var import_genai4 = require("@google/genai");
 var import_express2 = __toESM(require("express"), 1);
 var import_promises = __toESM(require("node:dns/promises"), 1);
 var import_node_net = __toESM(require("node:net"), 1);
@@ -3876,7 +5173,7 @@ var getAiClient2 = () => {
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured");
   }
-  return new import_genai3.GoogleGenAI({
+  return new import_genai4.GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -3890,7 +5187,7 @@ async function generateLearningAiWithFallback(ai, request, options) {
   let lastError;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    let activeThinking = model === FALLBACK_GEMINI_MODEL ? options?.fallbackThinkingLevel ?? import_genai3.ThinkingLevel.MINIMAL : options?.thinkingLevel ?? import_genai3.ThinkingLevel.LOW;
+    let activeThinking = model === FALLBACK_GEMINI_MODEL ? options?.fallbackThinkingLevel ?? import_genai4.ThinkingLevel.MINIMAL : options?.thinkingLevel ?? import_genai4.ThinkingLevel.LOW;
     const timeoutMs = typeof options?.perModelTimeoutMs === "number" ? options.perModelTimeoutMs : options?.perModelTimeoutMs?.[model] ?? LEARNING_AI_TIMEOUT_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -3918,7 +5215,7 @@ async function generateLearningAiWithFallback(ai, request, options) {
         lastError = err;
         const msg = String(err?.message || "").toLowerCase();
         if (attempt === 0 && err?.status === 400 && (msg.includes("thinking") || msg.includes("thinkinglevel")) && activeThinking) {
-          activeThinking = activeThinking === import_genai3.ThinkingLevel.MEDIUM ? import_genai3.ThinkingLevel.LOW : void 0;
+          activeThinking = activeThinking === import_genai4.ThinkingLevel.MEDIUM ? import_genai4.ThinkingLevel.LOW : void 0;
           continue;
         }
         const canFallback = err?.status === 429 || err?.status === 404 || err?.status === 503 || err?.status === 504 || msg.includes("quota") || msg.includes("not_found") || msg.includes("not found") || msg.includes("unavailable") || msg.includes("timeout");
@@ -3981,22 +5278,22 @@ async function assertSafeImageUrl(rawUrl) {
   return parsed;
 }
 var diagnoseSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     mistakeCategory: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "One of: Conceptual, Formula, Calculation, Sign, Algebra, Method selection, Misreading"
     },
     diagnosis: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Friendly Arabic explanation starting with '\u064A\u0628\u062F\u0648 \u0623\u0646 \u0627\u0644\u0645\u0634\u0643\u0644\u0629 \u0647\u0646\u0627 \u0641\u064A...' explaining why the student made this error"
     },
     correctionStep: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Clear step-by-step correction to fix this specific mistake"
     },
     remediationTip: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Concrete tip to avoid repeating this error in exams"
     }
   },
@@ -4060,18 +5357,18 @@ ${JSON.stringify(correctAnswer)}
   }
 });
 var hintSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     hintText: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "The hint or Socratic guidance text in Arabic with KaTeX math"
     },
     exploratoryQuestion: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "A thoughtful guiding question for the student to prompt their thinking"
     },
     conceptReminder: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Brief reminder of the core rule or property involved without revealing the answer"
     }
   },
@@ -4118,24 +5415,24 @@ ${JSON.stringify(previousDiscussion)}
   }
 });
 var generatedQuestionSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    questionText: { type: import_genai3.Type.STRING, description: "Problem statement in Arabic with LaTeX math" },
-    questionType: { type: import_genai3.Type.STRING, description: "multiple_choice or numerical" },
+    questionText: { type: import_genai4.Type.STRING, description: "Problem statement in Arabic with LaTeX math" },
+    questionType: { type: import_genai4.Type.STRING, description: "multiple_choice or numerical" },
     options: {
-      type: import_genai3.Type.ARRAY,
-      items: { type: import_genai3.Type.STRING },
+      type: import_genai4.Type.ARRAY,
+      items: { type: import_genai4.Type.STRING },
       description: "4 options for multiple choice with LaTeX"
     },
-    correctAnswer: { type: import_genai3.Type.STRING, description: "The correct option or answer" },
-    solution: { type: import_genai3.Type.STRING, description: "Detailed step-by-step mathematical proof/solution" },
-    explanation: { type: import_genai3.Type.STRING, description: "Key takeaway explaining the underlying concept" },
+    correctAnswer: { type: import_genai4.Type.STRING, description: "The correct option or answer" },
+    solution: { type: import_genai4.Type.STRING, description: "Detailed step-by-step mathematical proof/solution" },
+    explanation: { type: import_genai4.Type.STRING, description: "Key takeaway explaining the underlying concept" },
     hints: {
-      type: import_genai3.Type.ARRAY,
-      items: { type: import_genai3.Type.STRING },
+      type: import_genai4.Type.ARRAY,
+      items: { type: import_genai4.Type.STRING },
       description: "2-3 gradual hints"
     },
-    mistakeTrap: { type: import_genai3.Type.STRING, description: "Common trap or misconception students fall into in this question" }
+    mistakeTrap: { type: import_genai4.Type.STRING, description: "Common trap or misconception students fall into in this question" }
   },
   required: ["questionText", "questionType", "options", "correctAnswer", "solution", "explanation", "hints"]
 };
@@ -4181,177 +5478,177 @@ ${MATH_LATEX_FORMATTING_RULES}`;
   }
 });
 var contentStudioSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     beforeYouStart: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        whatYouWillLearn: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-        prerequisites: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-        whyItMatters: { type: import_genai3.Type.STRING }
+        whatYouWillLearn: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+        prerequisites: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+        whyItMatters: { type: import_genai4.Type.STRING }
       },
       required: ["whatYouWillLearn", "prerequisites", "whyItMatters"]
     },
-    coreConcept: { type: import_genai3.Type.STRING, description: "The central concept explained clearly in plain Arabic" },
-    detailedExplanation: { type: import_genai3.Type.STRING, description: "Deep pedagogical explanation with Markdown and math" },
+    coreConcept: { type: import_genai4.Type.STRING, description: "The central concept explained clearly in plain Arabic" },
+    detailedExplanation: { type: import_genai4.Type.STRING, description: "Deep pedagogical explanation with Markdown and math" },
     formulas: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          title: { type: import_genai3.Type.STRING },
-          latex: { type: import_genai3.Type.STRING },
-          meaning: { type: import_genai3.Type.STRING },
-          whenToUse: { type: import_genai3.Type.STRING },
-          howToIdentify: { type: import_genai3.Type.STRING }
+          title: { type: import_genai4.Type.STRING },
+          latex: { type: import_genai4.Type.STRING },
+          meaning: { type: import_genai4.Type.STRING },
+          whenToUse: { type: import_genai4.Type.STRING },
+          howToIdentify: { type: import_genai4.Type.STRING }
         },
         required: ["title", "latex", "meaning", "whenToUse", "howToIdentify"]
       }
     },
     workedExample: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        problem: { type: import_genai3.Type.STRING },
+        problem: { type: import_genai4.Type.STRING },
         steps: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              stepNumber: { type: import_genai3.Type.NUMBER },
-              action: { type: import_genai3.Type.STRING },
-              math: { type: import_genai3.Type.STRING },
-              why: { type: import_genai3.Type.STRING }
+              stepNumber: { type: import_genai4.Type.NUMBER },
+              action: { type: import_genai4.Type.STRING },
+              math: { type: import_genai4.Type.STRING },
+              why: { type: import_genai4.Type.STRING }
             },
             required: ["stepNumber", "action", "math", "why"]
           }
         },
-        result: { type: import_genai3.Type.STRING }
+        result: { type: import_genai4.Type.STRING }
       },
       required: ["problem", "steps", "result"]
     },
     commonMistakes: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          mistake: { type: import_genai3.Type.STRING },
-          correction: { type: import_genai3.Type.STRING },
-          tip: { type: import_genai3.Type.STRING }
+          mistake: { type: import_genai4.Type.STRING },
+          correction: { type: import_genai4.Type.STRING },
+          tip: { type: import_genai4.Type.STRING }
         },
         required: ["mistake", "correction", "tip"]
       }
     },
     tryYourself: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        questionText: { type: import_genai3.Type.STRING },
-        options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-        correctAnswer: { type: import_genai3.Type.STRING },
-        hint: { type: import_genai3.Type.STRING },
-        explanation: { type: import_genai3.Type.STRING }
+        questionText: { type: import_genai4.Type.STRING },
+        options: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+        correctAnswer: { type: import_genai4.Type.STRING },
+        hint: { type: import_genai4.Type.STRING },
+        explanation: { type: import_genai4.Type.STRING }
       },
       required: ["questionText", "options", "correctAnswer", "hint", "explanation"]
     },
     miniQuiz: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          questionText: { type: import_genai3.Type.STRING },
-          options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-          correctAnswer: { type: import_genai3.Type.STRING },
-          explanation: { type: import_genai3.Type.STRING }
+          questionText: { type: import_genai4.Type.STRING },
+          options: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+          correctAnswer: { type: import_genai4.Type.STRING },
+          explanation: { type: import_genai4.Type.STRING }
         },
         required: ["questionText", "options", "correctAnswer", "explanation"]
       }
     },
     executiveSummaryCards: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       description: "3 to 5 crisp visual summary cards ('\u0627\u0644\u0632\u0628\u062F\u0629 \u0641\u064A 60 \u062B\u0627\u0646\u064A\u0629')",
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          badge: { type: import_genai3.Type.STRING, description: "Short label e.g. \u0627\u0644\u0641\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 or \u0642\u0627\u0639\u062F\u0629 \u0630\u0647\u0628\u064A\u0629 or \u0641\u062E \u0648\u0632\u0627\u0631\u064A" },
-          title: { type: import_genai3.Type.STRING },
-          keyPoint: { type: import_genai3.Type.STRING },
-          formulaLatex: { type: import_genai3.Type.STRING, description: "Optional pure LaTeX formula without surrounding $$" }
+          badge: { type: import_genai4.Type.STRING, description: "Short label e.g. \u0627\u0644\u0641\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 or \u0642\u0627\u0639\u062F\u0629 \u0630\u0647\u0628\u064A\u0629 or \u0641\u062E \u0648\u0632\u0627\u0631\u064A" },
+          title: { type: import_genai4.Type.STRING },
+          keyPoint: { type: import_genai4.Type.STRING },
+          formulaLatex: { type: import_genai4.Type.STRING, description: "Optional pure LaTeX formula without surrounding $$" }
         },
         required: ["badge", "title", "keyPoint"]
       }
     },
     comparisonTable: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       description: "Optional compact comparison table when the lesson compares cases/rules/signs",
       properties: {
-        title: { type: import_genai3.Type.STRING },
-        headers: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
+        title: { type: import_genai4.Type.STRING },
+        headers: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
         rows: {
-          type: import_genai3.Type.ARRAY,
-          items: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } }
+          type: import_genai4.Type.ARRAY,
+          items: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } }
         }
       },
       required: ["headers", "rows"]
     },
     workedExamples: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       description: "3 progressive worked examples: starter (\u062A\u0645\u0647\u064A\u062F\u064A), textbook (\u0645\u0646\u0647\u062C\u064A), ministerial_level (\u062A\u062F\u0631\u064A\u0628\u064A \u0628\u0645\u0633\u062A\u0648\u0649 \u0648\u0632\u0627\u0631\u064A \u2014 never claim invented years)",
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          id: { type: import_genai3.Type.STRING },
-          level: { type: import_genai3.Type.STRING, description: "starter | textbook | ministerial_level" },
-          title: { type: import_genai3.Type.STRING },
-          problem: { type: import_genai3.Type.STRING },
+          id: { type: import_genai4.Type.STRING },
+          level: { type: import_genai4.Type.STRING, description: "starter | textbook | ministerial_level" },
+          title: { type: import_genai4.Type.STRING },
+          problem: { type: import_genai4.Type.STRING },
           steps: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai3.Type.NUMBER },
-                stageLabel: { type: import_genai3.Type.STRING, description: "Short Arabic label for this step" },
-                mathLatex: { type: import_genai3.Type.STRING, description: "KaTeX math expression for this step" },
-                whyIraqi: { type: import_genai3.Type.STRING, description: "Concise natural Iraqi-friendly explanation of why we took this step" },
-                watchOut: { type: import_genai3.Type.STRING, description: "Optional brief warning about a frequent mistake in this step" }
+                stepNumber: { type: import_genai4.Type.NUMBER },
+                stageLabel: { type: import_genai4.Type.STRING, description: "Short Arabic label for this step" },
+                mathLatex: { type: import_genai4.Type.STRING, description: "KaTeX math expression for this step" },
+                whyIraqi: { type: import_genai4.Type.STRING, description: "Concise natural Iraqi-friendly explanation of why we took this step" },
+                watchOut: { type: import_genai4.Type.STRING, description: "Optional brief warning about a frequent mistake in this step" }
               },
               required: ["stepNumber", "stageLabel", "mathLatex", "whyIraqi"]
             }
           },
-          result: { type: import_genai3.Type.STRING }
+          result: { type: import_genai4.Type.STRING }
         },
         required: ["level", "title", "problem", "steps", "result"]
       }
     },
     ministerialTraps: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       description: "2 to 4 frequent exam traps contrasting wrong vs right approaches",
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          trapTitle: { type: import_genai3.Type.STRING },
-          wrongApproachLatex: { type: import_genai3.Type.STRING },
-          rightApproachLatex: { type: import_genai3.Type.STRING },
-          goldenRule: { type: import_genai3.Type.STRING }
+          trapTitle: { type: import_genai4.Type.STRING },
+          wrongApproachLatex: { type: import_genai4.Type.STRING },
+          rightApproachLatex: { type: import_genai4.Type.STRING },
+          goldenRule: { type: import_genai4.Type.STRING }
         },
         required: ["trapTitle", "wrongApproachLatex", "rightApproachLatex", "goldenRule"]
       }
     },
     examBlueprint: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       description: "Compact exam guide for how this lesson shows up in ministerial exams",
       properties: {
-        typicalMarks: { type: import_genai3.Type.STRING, description: "e.g. \u0639\u0627\u062F\u0629\u064B 10 \u062F\u0631\u062C\u0627\u062A (\u0641\u0631\u0639 \u0648\u0627\u062D\u062F)" },
-        keyIndicatorsInQuestion: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-        decisionTreeSteps: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } }
+        typicalMarks: { type: import_genai4.Type.STRING, description: "e.g. \u0639\u0627\u062F\u0629\u064B 10 \u062F\u0631\u062C\u0627\u062A (\u0641\u0631\u0639 \u0648\u0627\u062D\u062F)" },
+        keyIndicatorsInQuestion: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+        decisionTreeSteps: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } }
       },
       required: ["typicalMarks", "keyIndicatorsInQuestion", "decisionTreeSteps"]
     },
     explanationLevels: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        quick: { type: import_genai3.Type.STRING, description: "Level 1: Quick 2-minute overview" },
-        simplified: { type: import_genai3.Type.STRING, description: "Level 2: Intuitive explanation with real-world analogies" },
-        detailed: { type: import_genai3.Type.STRING, description: "Level 3: Full structured step-by-step curriculum explanation" },
-        advanced: { type: import_genai3.Type.STRING, description: "Level 4: Advanced rigorous deep-dive with edge cases" }
+        quick: { type: import_genai4.Type.STRING, description: "Level 1: Quick 2-minute overview" },
+        simplified: { type: import_genai4.Type.STRING, description: "Level 2: Intuitive explanation with real-world analogies" },
+        detailed: { type: import_genai4.Type.STRING, description: "Level 3: Full structured step-by-step curriculum explanation" },
+        advanced: { type: import_genai4.Type.STRING, description: "Level 4: Advanced rigorous deep-dive with edge cases" }
       },
       required: ["quick", "simplified", "detailed", "advanced"]
     }
@@ -4444,8 +5741,8 @@ ${MATH_LATEX_FORMATTING_RULES}`;
         }
       },
       {
-        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
-        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        thinkingLevel: import_genai4.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai4.ThinkingLevel.MINIMAL,
         language: resolveRequestLanguage(req),
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 42e3,
@@ -4461,30 +5758,30 @@ ${MATH_LATEX_FORMATTING_RULES}`;
   }
 });
 var flashcardAnalysisSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     simplifiedTitle: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Concise title starting with an emoji like \u26A0\uFE0F \u0644\u0627 \u062A\u0646\u0633\u064E C or \u26D4 \u0627\u0646\u062A\u0628\u0647 \u0625\u0644\u0649 \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0633\u0627\u0644\u0628"
     },
     shortExplanation: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Brief, clear explanation of the mathematical concept or note depicted in the image"
     },
     whyIsItWrong: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Precise mathematical justification of why this error happens or why this mistake is dangerous"
     },
     howToAvoid: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Concrete step-by-step guideline on how the student should avoid this error"
     },
     whatToRemember: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "A short golden exam rule to remember in 5 seconds (\u0642\u0627\u0639\u062F\u0629 \u0630\u0647\u0628\u064A\u0629 \u0644\u0644\u0627\u0645\u062A\u062D\u0627\u0646)"
     },
     formulaOrLatex: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Relevant LaTeX math formula, e.g. \\int f(x) dx = F(x) + C or similar"
     }
   },
@@ -4589,60 +5886,60 @@ ${actionPrompt}
   }
 });
 var ministerialClassificationSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     chapterTitle: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Proposed curriculum chapter (e.g. \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629, \u0627\u0644\u062A\u0641\u0627\u0636\u0644, \u0627\u0644\u062A\u0643\u0627\u0645\u0644, \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0645\u062C\u0633\u0645\u0629)"
     },
     chapterConfidence: {
-      type: import_genai3.Type.NUMBER,
+      type: import_genai4.Type.NUMBER,
       description: "Confidence in chapter classification between 0 and 1 (e.g. 0.96)"
     },
     topic: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Specific curriculum topic/sub-concept (e.g. \u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u0628\u0627\u0644\u062A\u062C\u0632\u0626\u0629, \u0645\u0628\u0631\u0647\u0646\u0629 \u062F\u064A\u0645\u0648\u0627\u0641\u0631, \u0627\u0644\u062A\u0642\u0631\u064A\u0628 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u0627\u062A)"
     },
     topicConfidence: {
-      type: import_genai3.Type.NUMBER,
+      type: import_genai4.Type.NUMBER,
       description: "Confidence in topic classification between 0 and 1 (e.g. 0.91)"
     },
     unitTitle: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Estimated unit or section title"
     },
     lessonTitle: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Estimated lesson name in Iraqi 6th scientific curriculum"
     },
     questionType: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "essay or multiple_choice"
     },
     difficulty: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "easy, medium, hard, very_hard"
     },
     explanation: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Brief rationale explaining why this classification was proposed"
     },
     overallConfidence: {
-      type: import_genai3.Type.NUMBER,
+      type: import_genai4.Type.NUMBER,
       description: "Overall confidence score between 0 and 1"
     },
     needsReview: {
-      type: import_genai3.Type.BOOLEAN,
+      type: import_genai4.Type.BOOLEAN,
       description: "true if overallConfidence < 0.85 or question is ambiguous"
     },
     duplicateMatch: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        matchStatus: { type: import_genai3.Type.STRING, description: "new, similar, or duplicate" },
-        similarityScore: { type: import_genai3.Type.NUMBER, description: "0 to 1 score of resemblance to existing bank questions" },
-        similarQuestionId: { type: import_genai3.Type.STRING, description: "ID of most similar existing question if detected" },
-        similarQuestionText: { type: import_genai3.Type.STRING, description: "Excerpt of matching question" },
-        notes: { type: import_genai3.Type.STRING, description: "Difference notes (e.g. same concept with modified numeric coefficients)" }
+        matchStatus: { type: import_genai4.Type.STRING, description: "new, similar, or duplicate" },
+        similarityScore: { type: import_genai4.Type.NUMBER, description: "0 to 1 score of resemblance to existing bank questions" },
+        similarQuestionId: { type: import_genai4.Type.STRING, description: "ID of most similar existing question if detected" },
+        similarQuestionText: { type: import_genai4.Type.STRING, description: "Excerpt of matching question" },
+        notes: { type: import_genai4.Type.STRING, description: "Difference notes (e.g. same concept with modified numeric coefficients)" }
       },
       required: ["matchStatus", "similarityScore"]
     }
@@ -4713,35 +6010,35 @@ ${questionText.trim()}
   }
 });
 var flashcardClassificationSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    chapterTitle: { type: import_genai3.Type.STRING, description: "Suggested chapter name" },
-    chapterConfidence: { type: import_genai3.Type.NUMBER, description: "Chapter confidence 0 to 1" },
-    topic: { type: import_genai3.Type.STRING, description: "Specific topic in curriculum" },
-    topicConfidence: { type: import_genai3.Type.NUMBER, description: "Topic confidence 0 to 1" },
-    unitTitle: { type: import_genai3.Type.STRING },
-    lessonTitle: { type: import_genai3.Type.STRING },
+    chapterTitle: { type: import_genai4.Type.STRING, description: "Suggested chapter name" },
+    chapterConfidence: { type: import_genai4.Type.NUMBER, description: "Chapter confidence 0 to 1" },
+    topic: { type: import_genai4.Type.STRING, description: "Specific topic in curriculum" },
+    topicConfidence: { type: import_genai4.Type.NUMBER, description: "Topic confidence 0 to 1" },
+    unitTitle: { type: import_genai4.Type.STRING },
+    lessonTitle: { type: import_genai4.Type.STRING },
     mistakeCategory: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "common_mistake, critical_note, exam_warning, formula_trick"
     },
     priority: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "high, medium, low"
     },
-    title: { type: import_genai3.Type.STRING, description: "Title with emoji e.g. \u26A0\uFE0F \u0641\u062E \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0633\u0627\u0644\u0628" },
-    whyIsItWrong: { type: import_genai3.Type.STRING, description: "Exact reason why this is considered an error" },
-    howToAvoid: { type: import_genai3.Type.STRING, description: "How to avoid this error step by step" },
-    whatToRemember: { type: import_genai3.Type.STRING, description: "Golden exam rule to remember in 5s" },
-    shortExample: { type: import_genai3.Type.STRING, description: "Short mathematical illustrative example" },
-    goldenRule: { type: import_genai3.Type.STRING, description: "One-line memorable rule" },
-    confidence: { type: import_genai3.Type.NUMBER, description: "Overall confidence score 0 to 1" },
+    title: { type: import_genai4.Type.STRING, description: "Title with emoji e.g. \u26A0\uFE0F \u0641\u062E \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0633\u0627\u0644\u0628" },
+    whyIsItWrong: { type: import_genai4.Type.STRING, description: "Exact reason why this is considered an error" },
+    howToAvoid: { type: import_genai4.Type.STRING, description: "How to avoid this error step by step" },
+    whatToRemember: { type: import_genai4.Type.STRING, description: "Golden exam rule to remember in 5s" },
+    shortExample: { type: import_genai4.Type.STRING, description: "Short mathematical illustrative example" },
+    goldenRule: { type: import_genai4.Type.STRING, description: "One-line memorable rule" },
+    confidence: { type: import_genai4.Type.NUMBER, description: "Overall confidence score 0 to 1" },
     isReliable: {
-      type: import_genai3.Type.BOOLEAN,
+      type: import_genai4.Type.BOOLEAN,
       description: "false if image is blurry, handwritten illegibly, cut-off, or non-mathematical"
     },
     unreliableReason: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Explanation if image is low-confidence or needs manual review"
     }
   },
@@ -4804,19 +6101,19 @@ aiLearningRouter.post("/flashcard/classify-image", requireRoles(staffRoles), asy
   }
 });
 var textbookLinkingSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    suggestedChapterTitle: { type: import_genai3.Type.STRING, description: "Suggested chapter name" },
-    suggestedLessonTitle: { type: import_genai3.Type.STRING, description: "Suggested lesson name" },
-    heading: { type: import_genai3.Type.STRING, description: "Main section heading on page" },
-    summary: { type: import_genai3.Type.STRING, description: "Concise summary of mathematical concepts on page" },
+    suggestedChapterTitle: { type: import_genai4.Type.STRING, description: "Suggested chapter name" },
+    suggestedLessonTitle: { type: import_genai4.Type.STRING, description: "Suggested lesson name" },
+    heading: { type: import_genai4.Type.STRING, description: "Main section heading on page" },
+    summary: { type: import_genai4.Type.STRING, description: "Concise summary of mathematical concepts on page" },
     extractedKeyTopics: {
-      type: import_genai3.Type.ARRAY,
-      items: { type: import_genai3.Type.STRING },
+      type: import_genai4.Type.ARRAY,
+      items: { type: import_genai4.Type.STRING },
       description: "List of key math concepts found on this page"
     },
-    confidence: { type: import_genai3.Type.NUMBER, description: "Confidence in curriculum mapping from 0 to 1" },
-    explanation: { type: import_genai3.Type.STRING, description: "Why this lesson linking is suggested" }
+    confidence: { type: import_genai4.Type.NUMBER, description: "Confidence in curriculum mapping from 0 to 1" },
+    explanation: { type: import_genai4.Type.STRING, description: "Why this lesson linking is suggested" }
   },
   required: ["suggestedChapterTitle", "suggestedLessonTitle", "heading", "summary", "extractedKeyTopics", "confidence"]
 };
@@ -4866,34 +6163,34 @@ ${(extractedText || "").slice(0, 2500)}
   }
 });
 var solutionPaperSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    isLegible: { type: import_genai3.Type.BOOLEAN, description: "True if handwriting is readable, false if too blurry/dark/unreadable" },
-    legibilityConfidence: { type: import_genai3.Type.NUMBER, description: "0.0 to 1.0 confidence in handwriting readability" },
-    legibilityMessage: { type: import_genai3.Type.STRING, description: "Message explaining if image is clear or if re-upload is needed" },
+    isLegible: { type: import_genai4.Type.BOOLEAN, description: "True if handwriting is readable, false if too blurry/dark/unreadable" },
+    legibilityConfidence: { type: import_genai4.Type.NUMBER, description: "0.0 to 1.0 confidence in handwriting readability" },
+    legibilityMessage: { type: import_genai4.Type.STRING, description: "Message explaining if image is clear or if re-upload is needed" },
     detectedSteps: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          stepNumber: { type: import_genai3.Type.INTEGER },
-          description: { type: import_genai3.Type.STRING },
-          mathExpression: { type: import_genai3.Type.STRING },
-          isCorrect: { type: import_genai3.Type.BOOLEAN },
-          mistakeType: { type: import_genai3.Type.STRING },
-          feedback: { type: import_genai3.Type.STRING }
+          stepNumber: { type: import_genai4.Type.INTEGER },
+          description: { type: import_genai4.Type.STRING },
+          mathExpression: { type: import_genai4.Type.STRING },
+          isCorrect: { type: import_genai4.Type.BOOLEAN },
+          mistakeType: { type: import_genai4.Type.STRING },
+          feedback: { type: import_genai4.Type.STRING }
         },
         required: ["stepNumber", "description", "isCorrect"]
       }
     },
-    lawsUsed: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-    finalResultMatches: { type: import_genai3.Type.BOOLEAN },
+    lawsUsed: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+    finalResultMatches: { type: import_genai4.Type.BOOLEAN },
     identifiedMistakeCategory: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "One of: Sign Error, Formula Selection, Integration Constant, Algebraic Simplification, Derivative Rule, Conceptual Understanding, None"
     },
-    suggestedScore: { type: import_genai3.Type.NUMBER, description: "Advisory score out of maxMarks" },
-    suggestedFeedback: { type: import_genai3.Type.STRING, description: "Respectful pedagogical feedback for the teacher to review" }
+    suggestedScore: { type: import_genai4.Type.NUMBER, description: "Advisory score out of maxMarks" },
+    suggestedFeedback: { type: import_genai4.Type.STRING, description: "Respectful pedagogical feedback for the teacher to review" }
   },
   required: ["isLegible", "legibilityConfidence", "lawsUsed", "suggestedScore", "suggestedFeedback"]
 };
@@ -5003,39 +6300,39 @@ ${officialSolution}` : ""}`;
   }
 });
 var textbookOcrSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     isLegible: {
-      type: import_genai3.Type.BOOLEAN,
+      type: import_genai4.Type.BOOLEAN,
       description: "true if printed text or mathematical notation in the image is readable, false if blank/blurred/illegible"
     },
     legibilityConfidence: {
-      type: import_genai3.Type.NUMBER,
+      type: import_genai4.Type.NUMBER,
       description: "Confidence score from 0.0 to 1.0 in OCR text legibility"
     },
     extractedText: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Verbatim extracted Arabic/English text and KaTeX-formatted math formulas from the scanned page. Empty string if illegible."
     },
     heading: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Main heading or section title on the page if visible"
     },
     summary: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Brief faithful 1-2 line summary of the page topic without inventing missing text"
     },
     detectedPrintedPageNumber: {
-      type: import_genai3.Type.NUMBER,
+      type: import_genai4.Type.NUMBER,
       description: "The printed book page number visible in the header/footer margin of the scanned page, if clearly readable (null/0 if not visible)"
     },
     extractedFormulas: {
-      type: import_genai3.Type.ARRAY,
-      items: { type: import_genai3.Type.STRING },
+      type: import_genai4.Type.ARRAY,
+      items: { type: import_genai4.Type.STRING },
       description: "Distinct mathematical equations or formulas visible on this page formatted in LaTeX"
     },
     warningMessage: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Warning if page is partially blurry, blank, or requires manual verification"
     }
   },
@@ -5171,45 +6468,45 @@ ${pgText}`);
   return textChunks.join("\n\n");
 }
 var ministerialPdfExtractSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    documentSummary: { type: import_genai3.Type.STRING, description: "Brief overview of the uploaded ministerial PDF(s)" },
-    detectedYear: { type: import_genai3.Type.INTEGER, description: "Detected exam year if stated in PDF, otherwise 0" },
-    detectedRound: { type: import_genai3.Type.STRING, description: "first, second, third, preliminary, or supplementary" },
+    documentSummary: { type: import_genai4.Type.STRING, description: "Brief overview of the uploaded ministerial PDF(s)" },
+    detectedYear: { type: import_genai4.Type.INTEGER, description: "Detected exam year if stated in PDF, otherwise 0" },
+    detectedRound: { type: import_genai4.Type.STRING, description: "first, second, third, preliminary, or supplementary" },
     questions: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          questionNumberLabel: { type: import_genai3.Type.STRING, description: "e.g. \u06331 / \u0623 or Q1-A" },
-          year: { type: import_genai3.Type.INTEGER },
-          round: { type: import_genai3.Type.STRING },
-          marks: { type: import_genai3.Type.INTEGER },
-          questionText: { type: import_genai3.Type.STRING, description: "Complete math question text in Arabic with $...$ / $$...$$ LaTeX" },
-          questionType: { type: import_genai3.Type.STRING, description: "essay, multiple_choice, or numerical" },
-          options: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-          correctAnswer: { type: import_genai3.Type.STRING, description: "Concise final mathematical answer in LaTeX" },
+          questionNumberLabel: { type: import_genai4.Type.STRING, description: "e.g. \u06331 / \u0623 or Q1-A" },
+          year: { type: import_genai4.Type.INTEGER },
+          round: { type: import_genai4.Type.STRING },
+          marks: { type: import_genai4.Type.INTEGER },
+          questionText: { type: import_genai4.Type.STRING, description: "Complete math question text in Arabic with $...$ / $$...$$ LaTeX" },
+          questionType: { type: import_genai4.Type.STRING, description: "essay, multiple_choice, or numerical" },
+          options: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+          correctAnswer: { type: import_genai4.Type.STRING, description: "Concise final mathematical answer in LaTeX" },
           solutionSteps: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai3.Type.INTEGER },
-                explanation: { type: import_genai3.Type.STRING },
-                math: { type: import_genai3.Type.STRING }
+                stepNumber: { type: import_genai4.Type.INTEGER },
+                explanation: { type: import_genai4.Type.STRING },
+                math: { type: import_genai4.Type.STRING }
               },
               required: ["stepNumber", "explanation", "math"]
             }
           },
-          fullSolution: { type: import_genai3.Type.STRING, description: "Complete Markdown + KaTeX step-by-step official solution" },
-          topic: { type: import_genai3.Type.STRING },
-          suggestedChapterId: { type: import_genai3.Type.STRING },
-          suggestedChapterTitle: { type: import_genai3.Type.STRING },
-          suggestedLessonId: { type: import_genai3.Type.STRING },
-          suggestedLessonTitle: { type: import_genai3.Type.STRING },
-          difficulty: { type: import_genai3.Type.STRING, description: "easy, medium, hard, or very_hard" },
-          needsReview: { type: import_genai3.Type.BOOLEAN },
-          extractionNotes: { type: import_genai3.Type.STRING }
+          fullSolution: { type: import_genai4.Type.STRING, description: "Complete Markdown + KaTeX step-by-step official solution" },
+          topic: { type: import_genai4.Type.STRING },
+          suggestedChapterId: { type: import_genai4.Type.STRING },
+          suggestedChapterTitle: { type: import_genai4.Type.STRING },
+          suggestedLessonId: { type: import_genai4.Type.STRING },
+          suggestedLessonTitle: { type: import_genai4.Type.STRING },
+          difficulty: { type: import_genai4.Type.STRING, description: "easy, medium, hard, or very_hard" },
+          needsReview: { type: import_genai4.Type.BOOLEAN },
+          extractionNotes: { type: import_genai4.Type.STRING }
         },
         required: [
           "questionText",
@@ -5289,8 +6586,8 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
-        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
-        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        thinkingLevel: import_genai4.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai4.ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 42e3,
           [FALLBACK_GEMINI_MODEL]: 14e3
@@ -5348,35 +6645,35 @@ $$`
   }
 });
 var generatedFlashcardDraftSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    title: { type: import_genai3.Type.STRING, description: "Concise flashcard title highlighting a rule or exam trap" },
-    category: { type: import_genai3.Type.STRING, description: "common_mistake | formula_trap | sign_error | must_remember_idea | exam_warning" },
-    priority: { type: import_genai3.Type.STRING, description: "high | medium | low" },
-    shortExplanation: { type: import_genai3.Type.STRING },
-    whyIsItWrong: { type: import_genai3.Type.STRING },
-    howToAvoid: { type: import_genai3.Type.STRING },
-    whatToRemember: { type: import_genai3.Type.STRING },
-    formulaOrLatex: { type: import_genai3.Type.STRING }
+    title: { type: import_genai4.Type.STRING, description: "Concise flashcard title highlighting a rule or exam trap" },
+    category: { type: import_genai4.Type.STRING, description: "common_mistake | formula_trap | sign_error | must_remember_idea | exam_warning" },
+    priority: { type: import_genai4.Type.STRING, description: "high | medium | low" },
+    shortExplanation: { type: import_genai4.Type.STRING },
+    whyIsItWrong: { type: import_genai4.Type.STRING },
+    howToAvoid: { type: import_genai4.Type.STRING },
+    whatToRemember: { type: import_genai4.Type.STRING },
+    formulaOrLatex: { type: import_genai4.Type.STRING }
   },
   required: ["title", "category", "priority", "shortExplanation", "whatToRemember"]
 };
 var pdfLessonPackageSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    suggestedLessonTitle: { type: import_genai3.Type.STRING },
-    lessonDescription: { type: import_genai3.Type.STRING },
-    printedPageStart: { type: import_genai3.Type.INTEGER },
-    printedPageEnd: { type: import_genai3.Type.INTEGER },
-    textbookExcerpt: { type: import_genai3.Type.STRING, description: "Faithful curriculum excerpt & definitions from the textbook PDF with LaTeX" },
+    suggestedLessonTitle: { type: import_genai4.Type.STRING },
+    lessonDescription: { type: import_genai4.Type.STRING },
+    printedPageStart: { type: import_genai4.Type.INTEGER },
+    printedPageEnd: { type: import_genai4.Type.INTEGER },
+    textbookExcerpt: { type: import_genai4.Type.STRING, description: "Faithful curriculum excerpt & definitions from the textbook PDF with LaTeX" },
     structuredContent: contentStudioSchema,
     practiceQuestions: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: generatedQuestionSchema,
       description: "Verified mathematical practice exercises derived from the uploaded textbook pages (not ministerial)"
     },
     generatedFlashcards: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: generatedFlashcardDraftSchema,
       description: "2 to 4 crisp exam-trap / must-remember flashcards linked to this lesson"
     }
@@ -5462,8 +6759,8 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
-        thinkingLevel: import_genai3.ThinkingLevel.MEDIUM,
-        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        thinkingLevel: import_genai4.ThinkingLevel.MEDIUM,
+        fallbackThinkingLevel: import_genai4.ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 42e3,
           [FALLBACK_GEMINI_MODEL]: 14e3
@@ -5511,28 +6808,28 @@ ${MATH_LATEX_FORMATTING_RULES}`;
   }
 });
 var pipelineBlueprintSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
-    textbookSummary: { type: import_genai3.Type.STRING },
+    textbookSummary: { type: import_genai4.Type.STRING },
     chapters: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          chapterTitle: { type: import_genai3.Type.STRING },
-          suggestedChapterId: { type: import_genai3.Type.STRING },
+          chapterTitle: { type: import_genai4.Type.STRING },
+          suggestedChapterId: { type: import_genai4.Type.STRING },
           lessons: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                lessonTitle: { type: import_genai3.Type.STRING },
-                suggestedLessonId: { type: import_genai3.Type.STRING },
-                pageStart: { type: import_genai3.Type.INTEGER },
-                pageEnd: { type: import_genai3.Type.INTEGER },
-                keyTopics: { type: import_genai3.Type.ARRAY, items: { type: import_genai3.Type.STRING } },
-                estimatedMinutes: { type: import_genai3.Type.INTEGER },
-                difficulty: { type: import_genai3.Type.STRING, description: "easy | medium | hard" }
+                lessonTitle: { type: import_genai4.Type.STRING },
+                suggestedLessonId: { type: import_genai4.Type.STRING },
+                pageStart: { type: import_genai4.Type.INTEGER },
+                pageEnd: { type: import_genai4.Type.INTEGER },
+                keyTopics: { type: import_genai4.Type.ARRAY, items: { type: import_genai4.Type.STRING } },
+                estimatedMinutes: { type: import_genai4.Type.INTEGER },
+                difficulty: { type: import_genai4.Type.STRING, description: "easy | medium | hard" }
               },
               required: ["lessonTitle", "pageStart", "pageEnd", "keyTopics"]
             }
@@ -5599,8 +6896,8 @@ ${lessonsRef || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
       },
       {
         models: [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL],
-        thinkingLevel: import_genai3.ThinkingLevel.LOW,
-        fallbackThinkingLevel: import_genai3.ThinkingLevel.MINIMAL,
+        thinkingLevel: import_genai4.ThinkingLevel.LOW,
+        fallbackThinkingLevel: import_genai4.ThinkingLevel.MINIMAL,
         perModelTimeoutMs: {
           [PRIMARY_GEMINI_MODEL]: 38e3,
           [FALLBACK_GEMINI_MODEL]: 14e3
@@ -5639,119 +6936,119 @@ ${lessonsRef || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
   }
 });
 var equationAnalysisSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     summaryArabic: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Concise Arabic summary of the mathematical problem and what the graph represents"
     },
     equations: {
-      type: import_genai3.Type.ARRAY,
+      type: import_genai4.Type.ARRAY,
       items: {
-        type: import_genai3.Type.OBJECT,
+        type: import_genai4.Type.OBJECT,
         properties: {
-          title: { type: import_genai3.Type.STRING, description: "Equation label or title in Arabic" },
-          latex: { type: import_genai3.Type.STRING, description: "Clean LaTeX representation without outer $$" },
+          title: { type: import_genai4.Type.STRING, description: "Equation label or title in Arabic" },
+          latex: { type: import_genai4.Type.STRING, description: "Clean LaTeX representation without outer $$" },
           plotType: {
-            type: import_genai3.Type.STRING,
+            type: import_genai4.Type.STRING,
             description: "One of: cartesian_2d, parametric, polar, complex_plane, integral_area"
           },
-          xMin: { type: import_genai3.Type.NUMBER },
-          xMax: { type: import_genai3.Type.NUMBER },
-          yMin: { type: import_genai3.Type.NUMBER },
-          yMax: { type: import_genai3.Type.NUMBER },
-          xLabel: { type: import_genai3.Type.STRING },
-          yLabel: { type: import_genai3.Type.STRING },
+          xMin: { type: import_genai4.Type.NUMBER },
+          xMax: { type: import_genai4.Type.NUMBER },
+          yMin: { type: import_genai4.Type.NUMBER },
+          yMax: { type: import_genai4.Type.NUMBER },
+          xLabel: { type: import_genai4.Type.STRING },
+          yLabel: { type: import_genai4.Type.STRING },
           curves: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                id: { type: import_genai3.Type.STRING },
-                label: { type: import_genai3.Type.STRING },
-                kind: { type: import_genai3.Type.STRING, description: "explicit, parametric, or polar" },
+                id: { type: import_genai4.Type.STRING },
+                label: { type: import_genai4.Type.STRING },
+                kind: { type: import_genai4.Type.STRING, description: "explicit, parametric, or polar" },
                 expression: {
-                  type: import_genai3.Type.STRING,
+                  type: import_genai4.Type.STRING,
                   description: "Safe math expression using x (for explicit, e.g. x^3 - 3*x + 2 or sqrt(4 - x^2)) or theta (for polar). Leave empty when parametric."
                 },
                 xExpression: {
-                  type: import_genai3.Type.STRING,
+                  type: import_genai4.Type.STRING,
                   description: "Parametric x(t) expression using variable t (e.g. 5*cos(t))"
                 },
                 yExpression: {
-                  type: import_genai3.Type.STRING,
+                  type: import_genai4.Type.STRING,
                   description: "Parametric y(t) expression using variable t (e.g. 3*sin(t))"
                 },
-                tMin: { type: import_genai3.Type.NUMBER },
-                tMax: { type: import_genai3.Type.NUMBER },
-                color: { type: import_genai3.Type.STRING, description: "Hex color e.g. #2563EB" },
-                dashed: { type: import_genai3.Type.BOOLEAN }
+                tMin: { type: import_genai4.Type.NUMBER },
+                tMax: { type: import_genai4.Type.NUMBER },
+                color: { type: import_genai4.Type.STRING, description: "Hex color e.g. #2563EB" },
+                dashed: { type: import_genai4.Type.BOOLEAN }
               },
               required: ["id", "label", "kind", "color"]
             }
           },
           integralShade: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              enabled: { type: import_genai3.Type.BOOLEAN },
-              curveExpression: { type: import_genai3.Type.STRING },
-              lowerExpression: { type: import_genai3.Type.STRING },
-              fromX: { type: import_genai3.Type.NUMBER },
-              toX: { type: import_genai3.Type.NUMBER },
-              label: { type: import_genai3.Type.STRING }
+              enabled: { type: import_genai4.Type.BOOLEAN },
+              curveExpression: { type: import_genai4.Type.STRING },
+              lowerExpression: { type: import_genai4.Type.STRING },
+              fromX: { type: import_genai4.Type.NUMBER },
+              toX: { type: import_genai4.Type.NUMBER },
+              label: { type: import_genai4.Type.STRING }
             },
             required: ["enabled"]
           },
           keyPoints: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                label: { type: import_genai3.Type.STRING, description: "e.g. \u0646\u0647\u0627\u064A\u0629 \u0639\u0638\u0645\u0649 \u0645\u062D\u0644\u064A\u0629 or \u0628\u0624\u0631\u0629 \u0627\u0644\u0642\u0637\u0639" },
-                x: { type: import_genai3.Type.NUMBER },
-                y: { type: import_genai3.Type.NUMBER },
-                kind: { type: import_genai3.Type.STRING, description: "root, extremum, inflection, focus, vertex, asymptote_cross, point" }
+                label: { type: import_genai4.Type.STRING, description: "e.g. \u0646\u0647\u0627\u064A\u0629 \u0639\u0638\u0645\u0649 \u0645\u062D\u0644\u064A\u0629 or \u0628\u0624\u0631\u0629 \u0627\u0644\u0642\u0637\u0639" },
+                x: { type: import_genai4.Type.NUMBER },
+                y: { type: import_genai4.Type.NUMBER },
+                kind: { type: import_genai4.Type.STRING, description: "root, extremum, inflection, focus, vertex, asymptote_cross, point" }
               },
               required: ["label", "x", "y", "kind"]
             }
           },
           asymptotes: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                orientation: { type: import_genai3.Type.STRING, description: "vertical or horizontal" },
-                value: { type: import_genai3.Type.NUMBER },
-                label: { type: import_genai3.Type.STRING }
+                orientation: { type: import_genai4.Type.STRING, description: "vertical or horizontal" },
+                value: { type: import_genai4.Type.NUMBER },
+                label: { type: import_genai4.Type.STRING }
               },
               required: ["orientation", "value", "label"]
             }
           },
           complexNumbers: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                label: { type: import_genai3.Type.STRING },
-                re: { type: import_genai3.Type.NUMBER },
-                im: { type: import_genai3.Type.NUMBER },
-                color: { type: import_genai3.Type.STRING }
+                label: { type: import_genai4.Type.STRING },
+                re: { type: import_genai4.Type.NUMBER },
+                im: { type: import_genai4.Type.NUMBER },
+                color: { type: import_genai4.Type.STRING }
               },
               required: ["label", "re", "im"]
             }
           },
-          domainAndRange: { type: import_genai3.Type.STRING, description: "Domain, range, and restrictions in Arabic with $...$ LaTeX" },
-          symmetryAndBehavior: { type: import_genai3.Type.STRING, description: "Symmetry, monotonicity, concavity, foci/axes, or Argand modulus/argument in Arabic with $...$" },
-          commonMistakeWarning: { type: import_genai3.Type.STRING, description: "Ministerial exam trap warning in Arabic" },
+          domainAndRange: { type: import_genai4.Type.STRING, description: "Domain, range, and restrictions in Arabic with $...$ LaTeX" },
+          symmetryAndBehavior: { type: import_genai4.Type.STRING, description: "Symmetry, monotonicity, concavity, foci/axes, or Argand modulus/argument in Arabic with $...$" },
+          commonMistakeWarning: { type: import_genai4.Type.STRING, description: "Ministerial exam trap warning in Arabic" },
           steps: {
-            type: import_genai3.Type.ARRAY,
+            type: import_genai4.Type.ARRAY,
             items: {
-              type: import_genai3.Type.OBJECT,
+              type: import_genai4.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai3.Type.INTEGER },
-                title: { type: import_genai3.Type.STRING },
-                explanation: { type: import_genai3.Type.STRING, description: "Detailed pedagogical explanation in Arabic with $...$ LaTeX" },
-                formulaLatex: { type: import_genai3.Type.STRING, description: "Clean LaTeX formula for this step without outer $$" }
+                stepNumber: { type: import_genai4.Type.INTEGER },
+                title: { type: import_genai4.Type.STRING },
+                explanation: { type: import_genai4.Type.STRING, description: "Detailed pedagogical explanation in Arabic with $...$ LaTeX" },
+                formulaLatex: { type: import_genai4.Type.STRING, description: "Clean LaTeX formula for this step without outer $$" }
               },
               required: ["stepNumber", "title", "explanation"]
             }
@@ -5874,60 +7171,60 @@ ${MATH_LATEX_FORMATTING_RULES}`;
   }
 });
 var chartDiagramSchema = {
-  type: import_genai3.Type.OBJECT,
+  type: import_genai4.Type.OBJECT,
   properties: {
     chartCategory: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "One of: math_function, bar, line, area, pie, scatter, radar, flowchart, mindmap"
     },
-    title: { type: import_genai3.Type.STRING },
-    subtitle: { type: import_genai3.Type.STRING },
+    title: { type: import_genai4.Type.STRING },
+    subtitle: { type: import_genai4.Type.STRING },
     explanationMarkdown: {
-      type: import_genai3.Type.STRING,
+      type: import_genai4.Type.STRING,
       description: "Clear Arabic pedagogical explanation with $...$ math if relevant"
     },
     insights: {
-      type: import_genai3.Type.ARRAY,
-      items: { type: import_genai3.Type.STRING },
+      type: import_genai4.Type.ARRAY,
+      items: { type: import_genai4.Type.STRING },
       description: "3 to 4 crisp takeaways or analytical notes in Arabic"
     },
     mathSpec: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        xMin: { type: import_genai3.Type.NUMBER },
-        xMax: { type: import_genai3.Type.NUMBER },
-        yMin: { type: import_genai3.Type.NUMBER },
-        yMax: { type: import_genai3.Type.NUMBER },
-        xLabel: { type: import_genai3.Type.STRING },
-        yLabel: { type: import_genai3.Type.STRING },
+        xMin: { type: import_genai4.Type.NUMBER },
+        xMax: { type: import_genai4.Type.NUMBER },
+        yMin: { type: import_genai4.Type.NUMBER },
+        yMax: { type: import_genai4.Type.NUMBER },
+        xLabel: { type: import_genai4.Type.STRING },
+        yLabel: { type: import_genai4.Type.STRING },
         curves: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              id: { type: import_genai3.Type.STRING },
-              label: { type: import_genai3.Type.STRING },
-              kind: { type: import_genai3.Type.STRING, description: "explicit, parametric, or polar" },
-              expression: { type: import_genai3.Type.STRING },
-              xExpression: { type: import_genai3.Type.STRING },
-              yExpression: { type: import_genai3.Type.STRING },
-              tMin: { type: import_genai3.Type.NUMBER },
-              tMax: { type: import_genai3.Type.NUMBER },
-              color: { type: import_genai3.Type.STRING },
-              dashed: { type: import_genai3.Type.BOOLEAN }
+              id: { type: import_genai4.Type.STRING },
+              label: { type: import_genai4.Type.STRING },
+              kind: { type: import_genai4.Type.STRING, description: "explicit, parametric, or polar" },
+              expression: { type: import_genai4.Type.STRING },
+              xExpression: { type: import_genai4.Type.STRING },
+              yExpression: { type: import_genai4.Type.STRING },
+              tMin: { type: import_genai4.Type.NUMBER },
+              tMax: { type: import_genai4.Type.NUMBER },
+              color: { type: import_genai4.Type.STRING },
+              dashed: { type: import_genai4.Type.BOOLEAN }
             },
             required: ["id", "label", "kind", "color"]
           }
         },
         keyPoints: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              label: { type: import_genai3.Type.STRING },
-              x: { type: import_genai3.Type.NUMBER },
-              y: { type: import_genai3.Type.NUMBER },
-              kind: { type: import_genai3.Type.STRING }
+              label: { type: import_genai4.Type.STRING },
+              x: { type: import_genai4.Type.NUMBER },
+              y: { type: import_genai4.Type.NUMBER },
+              kind: { type: import_genai4.Type.STRING }
             },
             required: ["label", "x", "y", "kind"]
           }
@@ -5936,32 +7233,32 @@ var chartDiagramSchema = {
       required: ["xMin", "xMax", "yMin", "yMax", "curves", "keyPoints"]
     },
     statisticalSpec: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        xLabel: { type: import_genai3.Type.STRING },
-        yLabel: { type: import_genai3.Type.STRING },
+        xLabel: { type: import_genai4.Type.STRING },
+        yLabel: { type: import_genai4.Type.STRING },
         series: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              key: { type: import_genai3.Type.STRING, description: "e.g. val1 or val2" },
-              label: { type: import_genai3.Type.STRING, description: "Arabic legend label" },
-              color: { type: import_genai3.Type.STRING, description: "Hex color e.g. #2563EB" }
+              key: { type: import_genai4.Type.STRING, description: "e.g. val1 or val2" },
+              label: { type: import_genai4.Type.STRING, description: "Arabic legend label" },
+              color: { type: import_genai4.Type.STRING, description: "Hex color e.g. #2563EB" }
             },
             required: ["key", "label", "color"]
           }
         },
         rows: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              name: { type: import_genai3.Type.STRING, description: "Category label or X value label" },
-              xNumeric: { type: import_genai3.Type.NUMBER, description: "Numeric X for scatter plots" },
-              val1: { type: import_genai3.Type.NUMBER },
-              val2: { type: import_genai3.Type.NUMBER },
-              val3: { type: import_genai3.Type.NUMBER }
+              name: { type: import_genai4.Type.STRING, description: "Category label or X value label" },
+              xNumeric: { type: import_genai4.Type.NUMBER, description: "Numeric X for scatter plots" },
+              val1: { type: import_genai4.Type.NUMBER },
+              val2: { type: import_genai4.Type.NUMBER },
+              val3: { type: import_genai4.Type.NUMBER }
             },
             required: ["name", "val1"]
           }
@@ -5970,32 +7267,32 @@ var chartDiagramSchema = {
       required: ["series", "rows"]
     },
     diagramSpec: {
-      type: import_genai3.Type.OBJECT,
+      type: import_genai4.Type.OBJECT,
       properties: {
-        direction: { type: import_genai3.Type.STRING, description: "TB (top-to-bottom), LR (left-to-right), or RADIAL (mindmap)" },
+        direction: { type: import_genai4.Type.STRING, description: "TB (top-to-bottom), LR (left-to-right), or RADIAL (mindmap)" },
         nodes: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              id: { type: import_genai3.Type.STRING },
-              label: { type: import_genai3.Type.STRING },
-              subtitle: { type: import_genai3.Type.STRING },
-              tier: { type: import_genai3.Type.INTEGER, description: "0 for root/start, 1, 2, 3..." },
-              nodeType: { type: import_genai3.Type.STRING, description: "root, process, decision, formula, outcome" },
-              color: { type: import_genai3.Type.STRING }
+              id: { type: import_genai4.Type.STRING },
+              label: { type: import_genai4.Type.STRING },
+              subtitle: { type: import_genai4.Type.STRING },
+              tier: { type: import_genai4.Type.INTEGER, description: "0 for root/start, 1, 2, 3..." },
+              nodeType: { type: import_genai4.Type.STRING, description: "root, process, decision, formula, outcome" },
+              color: { type: import_genai4.Type.STRING }
             },
             required: ["id", "label", "tier", "nodeType"]
           }
         },
         edges: {
-          type: import_genai3.Type.ARRAY,
+          type: import_genai4.Type.ARRAY,
           items: {
-            type: import_genai3.Type.OBJECT,
+            type: import_genai4.Type.OBJECT,
             properties: {
-              from: { type: import_genai3.Type.STRING },
-              to: { type: import_genai3.Type.STRING },
-              label: { type: import_genai3.Type.STRING }
+              from: { type: import_genai4.Type.STRING },
+              to: { type: import_genai4.Type.STRING },
+              label: { type: import_genai4.Type.STRING }
             },
             required: ["from", "to"]
           }
@@ -6485,7 +7782,7 @@ function detectLeakedPiiInPayload(payloadText, forbiddenValues = []) {
 }
 
 // server/services/aiEngine/quotaAndTelemetry.ts
-var import_firestore3 = require("firebase-admin/firestore");
+var import_firestore4 = require("firebase-admin/firestore");
 var DEFAULT_STUDENT_DAILY_LIMIT = Number(process.env.AI_ENGINE_STUDENT_DAILY_LIMIT || 40);
 var DEFAULT_STAFF_DAILY_LIMIT = Number(process.env.AI_ENGINE_STAFF_DAILY_LIMIT || 160);
 var DEFAULT_MINUTE_LIMIT = Number(process.env.AI_ENGINE_MINUTE_LIMIT || 12);
@@ -6649,7 +7946,7 @@ async function reserveQuotaSlot(actor) {
           date: dateKey,
           used: newUsed,
           dailyLimit: limit,
-          updatedAt: import_firestore3.FieldValue.serverTimestamp()
+          updatedAt: import_firestore4.FieldValue.serverTimestamp()
         },
         { merge: true }
       ).catch(() => {
@@ -6699,7 +7996,7 @@ async function refundQuotaSlot(actor, quotaDocId, dateKey) {
       await adminDb.collection("aiDailyQuotas").doc(quotaDocId).set(
         {
           used: decremented,
-          updatedAt: import_firestore3.FieldValue.serverTimestamp()
+          updatedAt: import_firestore4.FieldValue.serverTimestamp()
         },
         { merge: true }
       ).catch(() => {
@@ -6732,7 +8029,7 @@ async function logAiEngineUsage(params) {
       outputTokens: params.tokensUsed?.outputTokens ?? null,
       totalTokens: params.tokensUsed?.totalTokens ?? null,
       durationMs: params.durationMs,
-      createdAt: import_firestore3.FieldValue.serverTimestamp()
+      createdAt: import_firestore4.FieldValue.serverTimestamp()
     });
   } catch (err) {
     console.warn("[AI Engine] Failed to log usage:", err);
@@ -6748,7 +8045,7 @@ async function logAiEngineError(params) {
       assistantId: params.assistantId,
       errorCode: params.errorCode,
       message: String(params.message || "").slice(0, 400),
-      createdAt: import_firestore3.FieldValue.serverTimestamp()
+      createdAt: import_firestore4.FieldValue.serverTimestamp()
     });
   } catch {
   }
@@ -7512,10 +8809,10 @@ async function loadAnonymizedStudentMetrics(targetStudentId, callerForbiddenPii 
 }
 
 // server/services/aiEngine/assistants/mathTutor.ts
-var import_genai5 = require("@google/genai");
+var import_genai6 = require("@google/genai");
 
 // server/services/aiEngine/engineRunner.ts
-var import_genai4 = require("@google/genai");
+var import_genai5 = require("@google/genai");
 function collectStringsForPiiAudit(contents) {
   const parts = [];
   for (const item of contents) {
@@ -7574,7 +8871,7 @@ async function executeAssistantPipeline(cfg) {
       systemInstruction: appendLanguageInstruction(cfg.systemInstruction, cfg.actor.language || "ar"),
       contents,
       responseSchema: cfg.responseSchema,
-      thinkingLevel: cfg.thinkingLevel ?? import_genai4.ThinkingLevel.LOW,
+      thinkingLevel: cfg.thinkingLevel ?? import_genai5.ThinkingLevel.LOW,
       timeoutMs: cfg.timeoutMs ?? 55e3,
       maxOutputTokens: cfg.maxOutputTokens
     });
@@ -7633,46 +8930,46 @@ async function executeAssistantPipeline(cfg) {
 
 // server/services/aiEngine/assistants/mathTutor.ts
 var MATH_TUTOR_SCHEMA = {
-  type: import_genai5.Type.OBJECT,
+  type: import_genai6.Type.OBJECT,
   properties: {
-    greeting: { type: import_genai5.Type.STRING },
-    directAnswerSummary: { type: import_genai5.Type.STRING },
-    conceptExplanation: { type: import_genai5.Type.STRING },
+    greeting: { type: import_genai6.Type.STRING },
+    directAnswerSummary: { type: import_genai6.Type.STRING },
+    conceptExplanation: { type: import_genai6.Type.STRING },
     steps: {
-      type: import_genai5.Type.ARRAY,
+      type: import_genai6.Type.ARRAY,
       items: {
-        type: import_genai5.Type.OBJECT,
+        type: import_genai6.Type.OBJECT,
         properties: {
-          stepNumber: { type: import_genai5.Type.INTEGER },
-          title: { type: import_genai5.Type.STRING },
-          explanation: { type: import_genai5.Type.STRING },
-          formulaLatex: { type: import_genai5.Type.STRING }
+          stepNumber: { type: import_genai6.Type.INTEGER },
+          title: { type: import_genai6.Type.STRING },
+          explanation: { type: import_genai6.Type.STRING },
+          formulaLatex: { type: import_genai6.Type.STRING }
         },
         required: ["stepNumber", "title", "explanation"]
       }
     },
-    finalResultLatex: { type: import_genai5.Type.STRING },
-    keyFormulasUsed: { type: import_genai5.Type.ARRAY, items: { type: import_genai5.Type.STRING } },
-    hints: { type: import_genai5.Type.ARRAY, items: { type: import_genai5.Type.STRING } },
-    ministerialTip: { type: import_genai5.Type.STRING },
+    finalResultLatex: { type: import_genai6.Type.STRING },
+    keyFormulasUsed: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
+    hints: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
+    ministerialTip: { type: import_genai6.Type.STRING },
     comprehensionCheck: {
-      type: import_genai5.Type.OBJECT,
+      type: import_genai6.Type.OBJECT,
       properties: {
-        question: { type: import_genai5.Type.STRING },
-        expectedHint: { type: import_genai5.Type.STRING }
+        question: { type: import_genai6.Type.STRING },
+        expectedHint: { type: import_genai6.Type.STRING }
       },
       required: ["question", "expectedHint"]
     },
-    hasSufficientSources: { type: import_genai5.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai5.Type.STRING },
+    hasSufficientSources: { type: import_genai6.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai6.Type.STRING },
     citations: {
-      type: import_genai5.Type.ARRAY,
+      type: import_genai6.Type.ARRAY,
       items: {
-        type: import_genai5.Type.OBJECT,
+        type: import_genai6.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai5.Type.STRING },
-          sourceTitle: { type: import_genai5.Type.STRING },
-          pageNumber: { type: import_genai5.Type.INTEGER }
+          sourceId: { type: import_genai6.Type.STRING },
+          sourceTitle: { type: import_genai6.Type.STRING },
+          pageNumber: { type: import_genai6.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -7743,7 +9040,7 @@ ${getTeachingStyleNote(input.teachingStyle)}
     curriculumContext: ctx,
     systemInstruction,
     responseSchema: MATH_TUTOR_SCHEMA,
-    thinkingLevel: import_genai5.ThinkingLevel.MEDIUM,
+    thinkingLevel: import_genai6.ThinkingLevel.MEDIUM,
     buildContents: ({ ragBlock, resolvedContext, sanitize }) => {
       const historyLines = (input.conversationHistory || []).slice(-6).map((m) => `${m.role === "user" ? "\u0627\u0644\u0637\u0627\u0644\u0628" : "\u0627\u0644\u0645\u062F\u0631\u0633"}: ${sanitize(String(m.content || "").slice(0, 600))}`).join("\n");
       const contextHeader = [
@@ -7805,51 +9102,51 @@ ${sanitize(question || "\u064A\u0631\u062C\u0649 \u062D\u0644 \u0648\u0634\u0631
 }
 
 // server/services/aiEngine/assistants/lectureSummarizer.ts
-var import_genai6 = require("@google/genai");
+var import_genai7 = require("@google/genai");
 var LECTURE_SUMMARIZER_SCHEMA = {
-  type: import_genai6.Type.OBJECT,
+  type: import_genai7.Type.OBJECT,
   properties: {
-    title: { type: import_genai6.Type.STRING },
-    overview: { type: import_genai6.Type.STRING },
-    learningObjectives: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
+    title: { type: import_genai7.Type.STRING },
+    overview: { type: import_genai7.Type.STRING },
+    learningObjectives: { type: import_genai7.Type.ARRAY, items: { type: import_genai7.Type.STRING } },
     keyConcepts: {
-      type: import_genai6.Type.ARRAY,
+      type: import_genai7.Type.ARRAY,
       items: {
-        type: import_genai6.Type.OBJECT,
+        type: import_genai7.Type.OBJECT,
         properties: {
-          conceptTitle: { type: import_genai6.Type.STRING },
-          explanation: { type: import_genai6.Type.STRING },
-          formulaLatex: { type: import_genai6.Type.STRING },
-          pageReference: { type: import_genai6.Type.INTEGER, nullable: true }
+          conceptTitle: { type: import_genai7.Type.STRING },
+          explanation: { type: import_genai7.Type.STRING },
+          formulaLatex: { type: import_genai7.Type.STRING },
+          pageReference: { type: import_genai7.Type.INTEGER, nullable: true }
         },
         required: ["conceptTitle", "explanation"]
       }
     },
     solvedTakeaways: {
-      type: import_genai6.Type.ARRAY,
+      type: import_genai7.Type.ARRAY,
       items: {
-        type: import_genai6.Type.OBJECT,
+        type: import_genai7.Type.OBJECT,
         properties: {
-          idea: { type: import_genai6.Type.STRING },
-          stepsSummary: { type: import_genai6.Type.STRING },
-          resultLatex: { type: import_genai6.Type.STRING }
+          idea: { type: import_genai7.Type.STRING },
+          stepsSummary: { type: import_genai7.Type.STRING },
+          resultLatex: { type: import_genai7.Type.STRING }
         },
         required: ["idea", "stepsSummary"]
       }
     },
-    ministerialFocusPoints: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
-    commonTraps: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
-    quickReviewChecklist: { type: import_genai6.Type.ARRAY, items: { type: import_genai6.Type.STRING } },
-    hasSufficientSources: { type: import_genai6.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai6.Type.STRING },
+    ministerialFocusPoints: { type: import_genai7.Type.ARRAY, items: { type: import_genai7.Type.STRING } },
+    commonTraps: { type: import_genai7.Type.ARRAY, items: { type: import_genai7.Type.STRING } },
+    quickReviewChecklist: { type: import_genai7.Type.ARRAY, items: { type: import_genai7.Type.STRING } },
+    hasSufficientSources: { type: import_genai7.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai7.Type.STRING },
     citations: {
-      type: import_genai6.Type.ARRAY,
+      type: import_genai7.Type.ARRAY,
       items: {
-        type: import_genai6.Type.OBJECT,
+        type: import_genai7.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai6.Type.STRING },
-          sourceTitle: { type: import_genai6.Type.STRING },
-          pageNumber: { type: import_genai6.Type.INTEGER }
+          sourceId: { type: import_genai7.Type.STRING },
+          sourceTitle: { type: import_genai7.Type.STRING },
+          pageNumber: { type: import_genai7.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -7903,7 +9200,7 @@ ${getDialectInstruction(dialect)}
     curriculumContext: ctx,
     systemInstruction,
     responseSchema: LECTURE_SUMMARIZER_SCHEMA,
-    thinkingLevel: import_genai6.ThinkingLevel.LOW,
+    thinkingLevel: import_genai7.ThinkingLevel.LOW,
     buildContents: ({ ragBlock, resolvedContext, sanitize }) => {
       const prompt = [
         lectureTitle ? `\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u062D\u0627\u0636\u0631\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u062A\u0644\u062E\u064A\u0635\u0647\u0627: ${sanitize(lectureTitle)}` : "",
@@ -7950,26 +9247,26 @@ ${sanitize(lectureText.slice(0, 14e3))}` : "",
 }
 
 // server/services/aiEngine/assistants/formulaExtractor.ts
-var import_genai7 = require("@google/genai");
+var import_genai8 = require("@google/genai");
 var FORMULA_EXTRACTOR_SCHEMA = {
-  type: import_genai7.Type.OBJECT,
+  type: import_genai8.Type.OBJECT,
   properties: {
-    scopeTitle: { type: import_genai7.Type.STRING },
-    summary: { type: import_genai7.Type.STRING },
+    scopeTitle: { type: import_genai8.Type.STRING },
+    summary: { type: import_genai8.Type.STRING },
     items: {
-      type: import_genai7.Type.ARRAY,
+      type: import_genai8.Type.ARRAY,
       items: {
-        type: import_genai7.Type.OBJECT,
+        type: import_genai8.Type.OBJECT,
         properties: {
-          name: { type: import_genai7.Type.STRING },
-          itemType: { type: import_genai7.Type.STRING },
-          chapterOrTopic: { type: import_genai7.Type.STRING },
-          latex: { type: import_genai7.Type.STRING },
-          arabicExplanation: { type: import_genai7.Type.STRING },
-          usageConditions: { type: import_genai7.Type.STRING },
-          commonMistakeWarning: { type: import_genai7.Type.STRING },
-          miniExample: { type: import_genai7.Type.STRING },
-          pageReference: { type: import_genai7.Type.INTEGER, nullable: true }
+          name: { type: import_genai8.Type.STRING },
+          itemType: { type: import_genai8.Type.STRING },
+          chapterOrTopic: { type: import_genai8.Type.STRING },
+          latex: { type: import_genai8.Type.STRING },
+          arabicExplanation: { type: import_genai8.Type.STRING },
+          usageConditions: { type: import_genai8.Type.STRING },
+          commonMistakeWarning: { type: import_genai8.Type.STRING },
+          miniExample: { type: import_genai8.Type.STRING },
+          pageReference: { type: import_genai8.Type.INTEGER, nullable: true }
         },
         required: [
           "name",
@@ -7982,17 +9279,17 @@ var FORMULA_EXTRACTOR_SCHEMA = {
         ]
       }
     },
-    studyTip: { type: import_genai7.Type.STRING },
-    hasSufficientSources: { type: import_genai7.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai7.Type.STRING },
+    studyTip: { type: import_genai8.Type.STRING },
+    hasSufficientSources: { type: import_genai8.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai8.Type.STRING },
     citations: {
-      type: import_genai7.Type.ARRAY,
+      type: import_genai8.Type.ARRAY,
       items: {
-        type: import_genai7.Type.OBJECT,
+        type: import_genai8.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai7.Type.STRING },
-          sourceTitle: { type: import_genai7.Type.STRING },
-          pageNumber: { type: import_genai7.Type.INTEGER }
+          sourceId: { type: import_genai8.Type.STRING },
+          sourceTitle: { type: import_genai8.Type.STRING },
+          pageNumber: { type: import_genai8.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -8037,7 +9334,7 @@ ${getDialectInstruction(dialect)}
     curriculumContext: ctx,
     systemInstruction,
     responseSchema: FORMULA_EXTRACTOR_SCHEMA,
-    thinkingLevel: import_genai7.ThinkingLevel.LOW,
+    thinkingLevel: import_genai8.ThinkingLevel.LOW,
     buildContents: ({ ragBlock, resolvedContext, sanitize }) => {
       const prompt = [
         topicQuery ? `\u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0627\u0644\u0645\u0637\u0644\u0648\u0628: ${sanitize(topicQuery)}` : "",
@@ -8083,42 +9380,42 @@ ${sanitize(sourceText.slice(0, 12e3))}` : "",
 }
 
 // server/services/aiEngine/assistants/mistakeDetector.ts
-var import_genai8 = require("@google/genai");
+var import_genai9 = require("@google/genai");
 var MISTAKE_DETECTOR_SCHEMA = {
-  type: import_genai8.Type.OBJECT,
+  type: import_genai9.Type.OBJECT,
   properties: {
-    isLegible: { type: import_genai8.Type.BOOLEAN },
-    isCorrect: { type: import_genai8.Type.BOOLEAN },
-    scoreEstimatePercent: { type: import_genai8.Type.INTEGER },
-    errorStepNumber: { type: import_genai8.Type.INTEGER, nullable: true },
-    mistakeCategory: { type: import_genai8.Type.STRING },
-    diagnosisArabic: { type: import_genai8.Type.STRING },
-    whyMistakeHappened: { type: import_genai8.Type.STRING },
-    correctedStepLatex: { type: import_genai8.Type.STRING },
+    isLegible: { type: import_genai9.Type.BOOLEAN },
+    isCorrect: { type: import_genai9.Type.BOOLEAN },
+    scoreEstimatePercent: { type: import_genai9.Type.INTEGER },
+    errorStepNumber: { type: import_genai9.Type.INTEGER, nullable: true },
+    mistakeCategory: { type: import_genai9.Type.STRING },
+    diagnosisArabic: { type: import_genai9.Type.STRING },
+    whyMistakeHappened: { type: import_genai9.Type.STRING },
+    correctedStepLatex: { type: import_genai9.Type.STRING },
     fullCorrectedSteps: {
-      type: import_genai8.Type.ARRAY,
+      type: import_genai9.Type.ARRAY,
       items: {
-        type: import_genai8.Type.OBJECT,
+        type: import_genai9.Type.OBJECT,
         properties: {
-          stepNumber: { type: import_genai8.Type.INTEGER },
-          title: { type: import_genai8.Type.STRING },
-          explanation: { type: import_genai8.Type.STRING },
-          formulaLatex: { type: import_genai8.Type.STRING }
+          stepNumber: { type: import_genai9.Type.INTEGER },
+          title: { type: import_genai9.Type.STRING },
+          explanation: { type: import_genai9.Type.STRING },
+          formulaLatex: { type: import_genai9.Type.STRING }
         },
         required: ["stepNumber", "title", "explanation"]
       }
     },
-    encouragementAndTip: { type: import_genai8.Type.STRING },
-    hasSufficientSources: { type: import_genai8.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai8.Type.STRING },
+    encouragementAndTip: { type: import_genai9.Type.STRING },
+    hasSufficientSources: { type: import_genai9.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai9.Type.STRING },
     citations: {
-      type: import_genai8.Type.ARRAY,
+      type: import_genai9.Type.ARRAY,
       items: {
-        type: import_genai8.Type.OBJECT,
+        type: import_genai9.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai8.Type.STRING },
-          sourceTitle: { type: import_genai8.Type.STRING },
-          pageNumber: { type: import_genai8.Type.INTEGER }
+          sourceId: { type: import_genai9.Type.STRING },
+          sourceTitle: { type: import_genai9.Type.STRING },
+          pageNumber: { type: import_genai9.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -8185,7 +9482,7 @@ ${getDialectInstruction(dialect)}
     curriculumContext: ctx,
     systemInstruction,
     responseSchema: MISTAKE_DETECTOR_SCHEMA,
-    thinkingLevel: import_genai8.ThinkingLevel.MEDIUM,
+    thinkingLevel: import_genai9.ThinkingLevel.MEDIUM,
     buildContents: ({ ragBlock, sanitize }) => {
       const textPrompt = [
         ragBlock,
@@ -8242,43 +9539,43 @@ ${sanitize(studentSolutionText || "\u0645\u0631\u0641\u0642 \u0641\u064A \u0635\
 }
 
 // server/services/aiEngine/assistants/examGenerator.ts
-var import_genai9 = require("@google/genai");
+var import_genai10 = require("@google/genai");
 var EXAM_GENERATOR_SCHEMA = {
-  type: import_genai9.Type.OBJECT,
+  type: import_genai10.Type.OBJECT,
   properties: {
-    examTitle: { type: import_genai9.Type.STRING },
-    durationMinutes: { type: import_genai9.Type.INTEGER },
-    totalMarks: { type: import_genai9.Type.INTEGER },
-    instructions: { type: import_genai9.Type.ARRAY, items: { type: import_genai9.Type.STRING } },
-    distributionSummary: { type: import_genai9.Type.STRING },
+    examTitle: { type: import_genai10.Type.STRING },
+    durationMinutes: { type: import_genai10.Type.INTEGER },
+    totalMarks: { type: import_genai10.Type.INTEGER },
+    instructions: { type: import_genai10.Type.ARRAY, items: { type: import_genai10.Type.STRING } },
+    distributionSummary: { type: import_genai10.Type.STRING },
     questions: {
-      type: import_genai9.Type.ARRAY,
+      type: import_genai10.Type.ARRAY,
       items: {
-        type: import_genai9.Type.OBJECT,
+        type: import_genai10.Type.OBJECT,
         properties: {
-          questionNumber: { type: import_genai9.Type.INTEGER },
-          branchLabel: { type: import_genai9.Type.STRING },
-          topic: { type: import_genai9.Type.STRING },
-          difficulty: { type: import_genai9.Type.STRING },
-          marks: { type: import_genai9.Type.INTEGER },
-          questionType: { type: import_genai9.Type.STRING },
-          questionText: { type: import_genai9.Type.STRING },
-          options: { type: import_genai9.Type.ARRAY, items: { type: import_genai9.Type.STRING } },
-          sourcePageReference: { type: import_genai9.Type.INTEGER, nullable: true },
-          finalAnswerLatex: { type: import_genai9.Type.STRING },
+          questionNumber: { type: import_genai10.Type.INTEGER },
+          branchLabel: { type: import_genai10.Type.STRING },
+          topic: { type: import_genai10.Type.STRING },
+          difficulty: { type: import_genai10.Type.STRING },
+          marks: { type: import_genai10.Type.INTEGER },
+          questionType: { type: import_genai10.Type.STRING },
+          questionText: { type: import_genai10.Type.STRING },
+          options: { type: import_genai10.Type.ARRAY, items: { type: import_genai10.Type.STRING } },
+          sourcePageReference: { type: import_genai10.Type.INTEGER, nullable: true },
+          finalAnswerLatex: { type: import_genai10.Type.STRING },
           solutionSteps: {
-            type: import_genai9.Type.ARRAY,
+            type: import_genai10.Type.ARRAY,
             items: {
-              type: import_genai9.Type.OBJECT,
+              type: import_genai10.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai9.Type.INTEGER },
-                explanation: { type: import_genai9.Type.STRING },
-                formulaLatex: { type: import_genai9.Type.STRING }
+                stepNumber: { type: import_genai10.Type.INTEGER },
+                explanation: { type: import_genai10.Type.STRING },
+                formulaLatex: { type: import_genai10.Type.STRING }
               },
               required: ["stepNumber", "explanation"]
             }
           },
-          markingRubric: { type: import_genai9.Type.STRING }
+          markingRubric: { type: import_genai10.Type.STRING }
         },
         required: [
           "questionNumber",
@@ -8292,16 +9589,16 @@ var EXAM_GENERATOR_SCHEMA = {
         ]
       }
     },
-    hasSufficientSources: { type: import_genai9.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai9.Type.STRING },
+    hasSufficientSources: { type: import_genai10.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai10.Type.STRING },
     citations: {
-      type: import_genai9.Type.ARRAY,
+      type: import_genai10.Type.ARRAY,
       items: {
-        type: import_genai9.Type.OBJECT,
+        type: import_genai10.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai9.Type.STRING },
-          sourceTitle: { type: import_genai9.Type.STRING },
-          pageNumber: { type: import_genai9.Type.INTEGER }
+          sourceId: { type: import_genai10.Type.STRING },
+          sourceTitle: { type: import_genai10.Type.STRING },
+          pageNumber: { type: import_genai10.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -8369,7 +9666,7 @@ ${getDialectInstruction(dialect)}
     includeExamOnlyForStaff: isStaff,
     systemInstruction,
     responseSchema: EXAM_GENERATOR_SCHEMA,
-    thinkingLevel: import_genai9.ThinkingLevel.MEDIUM,
+    thinkingLevel: import_genai10.ThinkingLevel.MEDIUM,
     maxOutputTokens: 6500,
     buildContents: ({ ragBlock, ministerialSamples, sanitize }) => {
       const sampleText = ministerialSamples.length > 0 ? `[\u0646\u0645\u0627\u0630\u062C \u0648\u0632\u0627\u0631\u064A\u0629 \u0645\u0633\u062A\u0631\u062C\u0639\u0629 \u0645\u0646 \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0644\u0644\u0627\u0633\u062A\u0626\u0646\u0627\u0633 \u0628\u0627\u0644\u0635\u064A\u0627\u063A\u0629]
@@ -8434,51 +9731,51 @@ ${ministerialSamples.slice(0, 4).map((m, idx) => `${idx + 1}. (${m.ministerialYe
 }
 
 // server/services/aiEngine/assistants/studentLevelAnalyzer.ts
-var import_genai10 = require("@google/genai");
+var import_genai11 = require("@google/genai");
 var STUDENT_LEVEL_ANALYZER_SCHEMA = {
-  type: import_genai10.Type.OBJECT,
+  type: import_genai11.Type.OBJECT,
   properties: {
-    estimatedLevel: { type: import_genai10.Type.STRING },
-    estimatedLevelArabic: { type: import_genai10.Type.STRING },
-    readinessScorePercent: { type: import_genai10.Type.INTEGER },
-    overallDiagnosis: { type: import_genai10.Type.STRING },
+    estimatedLevel: { type: import_genai11.Type.STRING },
+    estimatedLevelArabic: { type: import_genai11.Type.STRING },
+    readinessScorePercent: { type: import_genai11.Type.INTEGER },
+    overallDiagnosis: { type: import_genai11.Type.STRING },
     strengths: {
-      type: import_genai10.Type.ARRAY,
+      type: import_genai11.Type.ARRAY,
       items: {
-        type: import_genai10.Type.OBJECT,
+        type: import_genai11.Type.OBJECT,
         properties: {
-          topic: { type: import_genai10.Type.STRING },
-          evidence: { type: import_genai10.Type.STRING }
+          topic: { type: import_genai11.Type.STRING },
+          evidence: { type: import_genai11.Type.STRING }
         },
         required: ["topic", "evidence"]
       }
     },
     weaknesses: {
-      type: import_genai10.Type.ARRAY,
+      type: import_genai11.Type.ARRAY,
       items: {
-        type: import_genai10.Type.OBJECT,
+        type: import_genai11.Type.OBJECT,
         properties: {
-          topic: { type: import_genai10.Type.STRING },
-          severity: { type: import_genai10.Type.STRING },
-          diagnosis: { type: import_genai10.Type.STRING },
-          recommendedAction: { type: import_genai10.Type.STRING }
+          topic: { type: import_genai11.Type.STRING },
+          severity: { type: import_genai11.Type.STRING },
+          diagnosis: { type: import_genai11.Type.STRING },
+          recommendedAction: { type: import_genai11.Type.STRING }
         },
         required: ["topic", "severity", "diagnosis", "recommendedAction"]
       }
     },
-    recurringMistakeInsights: { type: import_genai10.Type.ARRAY, items: { type: import_genai10.Type.STRING } },
-    priorityChaptersToStudy: { type: import_genai10.Type.ARRAY, items: { type: import_genai10.Type.STRING } },
-    next7DaysGoal: { type: import_genai10.Type.STRING },
-    motivationalMessage: { type: import_genai10.Type.STRING },
-    hasSufficientSources: { type: import_genai10.Type.BOOLEAN },
+    recurringMistakeInsights: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
+    priorityChaptersToStudy: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
+    next7DaysGoal: { type: import_genai11.Type.STRING },
+    motivationalMessage: { type: import_genai11.Type.STRING },
+    hasSufficientSources: { type: import_genai11.Type.BOOLEAN },
     citations: {
-      type: import_genai10.Type.ARRAY,
+      type: import_genai11.Type.ARRAY,
       items: {
-        type: import_genai10.Type.OBJECT,
+        type: import_genai11.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai10.Type.STRING },
-          sourceTitle: { type: import_genai10.Type.STRING },
-          pageNumber: { type: import_genai10.Type.INTEGER }
+          sourceId: { type: import_genai11.Type.STRING },
+          sourceTitle: { type: import_genai11.Type.STRING },
+          pageNumber: { type: import_genai11.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -8540,7 +9837,7 @@ ${getDialectInstruction(dialect)}
     curriculumContext: input.context || {},
     systemInstruction,
     responseSchema: STUDENT_LEVEL_ANALYZER_SCHEMA,
-    thinkingLevel: import_genai10.ThinkingLevel.LOW,
+    thinkingLevel: import_genai11.ThinkingLevel.LOW,
     buildContents: ({ ragBlock, sanitize }) => {
       const anonymizedJson = sanitize(JSON.stringify(anonymizedMetrics, null, 2));
       const prompt = [
@@ -8589,26 +9886,26 @@ ${anonymizedJson}`,
 }
 
 // server/services/aiEngine/assistants/revisionPlanAssistant.ts
-var import_genai11 = require("@google/genai");
+var import_genai12 = require("@google/genai");
 var REVISION_PLAN_SCHEMA = {
-  type: import_genai11.Type.OBJECT,
+  type: import_genai12.Type.OBJECT,
   properties: {
-    planTitle: { type: import_genai11.Type.STRING },
-    strategySummary: { type: import_genai11.Type.STRING },
-    prioritizedWeakTopics: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
+    planTitle: { type: import_genai12.Type.STRING },
+    strategySummary: { type: import_genai12.Type.STRING },
+    prioritizedWeakTopics: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } },
     schedule: {
-      type: import_genai11.Type.ARRAY,
+      type: import_genai12.Type.ARRAY,
       items: {
-        type: import_genai11.Type.OBJECT,
+        type: import_genai12.Type.OBJECT,
         properties: {
-          dayNumber: { type: import_genai11.Type.INTEGER },
-          title: { type: import_genai11.Type.STRING },
-          focusChapters: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
-          estimatedMinutes: { type: import_genai11.Type.INTEGER },
-          studyTasks: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
-          practiceGoal: { type: import_genai11.Type.STRING },
-          formulasToMemorize: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
-          selfTestCheck: { type: import_genai11.Type.STRING }
+          dayNumber: { type: import_genai12.Type.INTEGER },
+          title: { type: import_genai12.Type.STRING },
+          focusChapters: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } },
+          estimatedMinutes: { type: import_genai12.Type.INTEGER },
+          studyTasks: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } },
+          practiceGoal: { type: import_genai12.Type.STRING },
+          formulasToMemorize: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } },
+          selfTestCheck: { type: import_genai12.Type.STRING }
         },
         required: [
           "dayNumber",
@@ -8622,18 +9919,18 @@ var REVISION_PLAN_SCHEMA = {
         ]
       }
     },
-    ministerialExamTips: { type: import_genai11.Type.ARRAY, items: { type: import_genai11.Type.STRING } },
-    burnoutPreventionTip: { type: import_genai11.Type.STRING },
-    hasSufficientSources: { type: import_genai11.Type.BOOLEAN },
-    insufficientSourceNotice: { type: import_genai11.Type.STRING },
+    ministerialExamTips: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } },
+    burnoutPreventionTip: { type: import_genai12.Type.STRING },
+    hasSufficientSources: { type: import_genai12.Type.BOOLEAN },
+    insufficientSourceNotice: { type: import_genai12.Type.STRING },
     citations: {
-      type: import_genai11.Type.ARRAY,
+      type: import_genai12.Type.ARRAY,
       items: {
-        type: import_genai11.Type.OBJECT,
+        type: import_genai12.Type.OBJECT,
         properties: {
-          sourceId: { type: import_genai11.Type.STRING },
-          sourceTitle: { type: import_genai11.Type.STRING },
-          pageNumber: { type: import_genai11.Type.INTEGER }
+          sourceId: { type: import_genai12.Type.STRING },
+          sourceTitle: { type: import_genai12.Type.STRING },
+          pageNumber: { type: import_genai12.Type.INTEGER }
         },
         required: ["sourceTitle"]
       }
@@ -8695,7 +9992,7 @@ ${getDialectInstruction(dialect)}
     curriculumContext: input.context || {},
     systemInstruction,
     responseSchema: REVISION_PLAN_SCHEMA,
-    thinkingLevel: import_genai11.ThinkingLevel.LOW,
+    thinkingLevel: import_genai12.ThinkingLevel.LOW,
     maxOutputTokens: 6e3,
     buildContents: ({ ragBlock, sanitize }) => {
       const weaknessesJson = anonymizedMetrics ? sanitize(
@@ -8875,11 +10172,11 @@ aiEngineRouter.post("/revision-plan", async (req, res) => {
 
 // server/routes/grading.ts
 var import_express4 = __toESM(require("express"), 1);
-var import_genai12 = require("@google/genai");
+var import_genai13 = require("@google/genai");
 
 // server/lib/smartNotifications.ts
-var import_crypto = __toESM(require("crypto"), 1);
-var import_firestore4 = require("firebase-admin/firestore");
+var import_crypto2 = __toESM(require("crypto"), 1);
+var import_firestore5 = require("firebase-admin/firestore");
 function sanitizeDocId(key) {
   const raw = String(key || "").trim();
   if (!raw) {
@@ -8889,14 +10186,14 @@ function sanitizeDocId(key) {
   if (clean === raw && clean.length <= 128) {
     return clean;
   }
-  const hash = import_crypto.default.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  const hash = import_crypto2.default.createHash("sha256").update(raw).digest("hex").slice(0, 16);
   const prefix = clean.slice(0, 100).replace(/_+$/, "") || "notif";
   return `${prefix}_${hash}`;
 }
 async function emitDeduplicatedNotification(payload) {
   if (!adminDb || !payload.dedupKey?.trim()) return { created: false, id: "" };
   const docId = sanitizeDocId(payload.dedupKey);
-  const nowTs = import_firestore4.Timestamp.now();
+  const nowTs = import_firestore5.Timestamp.now();
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const docRef = adminDb.collection("notifications").doc(docId);
   const data = {
@@ -9936,17 +11233,17 @@ gradingRouter.get("/exams/:examId/live-monitor", authenticateFirebaseUser, requi
   }
 });
 var aiGradeSchema = {
-  type: import_genai12.Type.OBJECT,
+  type: import_genai13.Type.OBJECT,
   properties: {
     suggestions: {
-      type: import_genai12.Type.ARRAY,
+      type: import_genai13.Type.ARRAY,
       items: {
-        type: import_genai12.Type.OBJECT,
+        type: import_genai13.Type.OBJECT,
         properties: {
-          questionId: { type: import_genai12.Type.STRING },
-          suggestedMarks: { type: import_genai12.Type.NUMBER },
-          feedback: { type: import_genai12.Type.STRING },
-          mistakesDetected: { type: import_genai12.Type.ARRAY, items: { type: import_genai12.Type.STRING } }
+          questionId: { type: import_genai13.Type.STRING },
+          suggestedMarks: { type: import_genai13.Type.NUMBER },
+          feedback: { type: import_genai13.Type.STRING },
+          mistakesDetected: { type: import_genai13.Type.ARRAY, items: { type: import_genai13.Type.STRING } }
         },
         required: ["questionId", "suggestedMarks", "feedback", "mistakesDetected"]
       }
@@ -9991,7 +11288,7 @@ gradingRouter.post("/exams/:attemptId/ai-suggest", authenticateFirebaseUser, req
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey) {
       try {
-        const ai = new import_genai12.GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+        const ai = new import_genai13.GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
         const payload = pendingItems.map((item) => ({
           questionId: item.question.id,
           questionText: item.question.questionText,
@@ -10694,7 +11991,7 @@ gradingRouter.post("/submissions/:submissionId/request-resubmission", authentica
 
 // server/routes/auth.ts
 var import_express5 = __toESM(require("express"), 1);
-var import_firestore5 = require("firebase-admin/firestore");
+var import_firestore6 = require("firebase-admin/firestore");
 
 // server/middleware/security.ts
 function extractClientIp(req) {
@@ -11066,7 +12363,7 @@ authRouter.get("/me", authenticateFirebaseUser, async (req, res) => {
           authProvider,
           lastLoginAt: nowIso,
           updatedAt: nowIso,
-          loginCount: import_firestore5.FieldValue.increment(1)
+          loginCount: import_firestore6.FieldValue.increment(1)
         };
         if (!existingUser.displayName && tokenName) {
           updates.displayName = tokenName;
@@ -11332,7 +12629,7 @@ authRouter.post("/activate-code", codeActivationLimiter, authenticateFirebaseUse
         updatedAt: nowIso
       };
       if (previousCode) {
-        studentPayload.previousCodes = import_firestore5.FieldValue.arrayUnion(previousCode);
+        studentPayload.previousCodes = import_firestore6.FieldValue.arrayUnion(previousCode);
       }
       tx.set(studentRef, studentPayload, { merge: true });
       tx.set(
@@ -11553,14 +12850,14 @@ authRouter.patch("/me/preferences", authenticateFirebaseUser, async (req, res) =
 
 // server/routes/parent.ts
 var import_express6 = __toESM(require("express"), 1);
-var import_crypto2 = __toESM(require("crypto"), 1);
-var import_firestore6 = require("firebase-admin/firestore");
+var import_crypto3 = __toESM(require("crypto"), 1);
+var import_firestore7 = require("firebase-admin/firestore");
 var parentRouter = import_express6.default.Router();
 parentRouter.use(import_express6.default.json());
 var MAX_PARENTS_PER_STUDENT = 3;
 function generateInviteCode(length = 8) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = import_crypto2.default.randomBytes(length);
+  const bytes = import_crypto3.default.randomBytes(length);
   let code = "";
   for (let i = 0; i < length; i++) {
     code += chars[bytes[i] % chars.length];
@@ -12243,7 +13540,7 @@ parentRouter.post("/notifications/:id/read", authenticateFirebaseUser, requireRo
     await adminDb.collection("notificationReads").doc(readId).set({
       userId: uid,
       notificationId: notifId,
-      readAt: import_firestore6.Timestamp.now()
+      readAt: import_firestore7.Timestamp.now()
     });
     return res.json({ success: true });
   } catch (err) {
@@ -13204,7 +14501,7 @@ supervisorRouter.get("/reports/export", authenticateFirebaseUser, requireRoles([
 
 // server/routes/questionBank.ts
 var import_express8 = __toESM(require("express"), 1);
-var import_firestore7 = require("firebase-admin/firestore");
+var import_firestore8 = require("firebase-admin/firestore");
 var questionBankRouter = import_express8.default.Router();
 questionBankRouter.use(authenticateFirebaseUser);
 var ROUND_LABELS = {
@@ -13509,7 +14806,7 @@ questionBankRouter.post("/:id/check-answer", async (req, res) => {
       lessonId: qData.lessonId || "",
       subjectId: qData.subjectId || "",
       source: "QUESTION_BANK_PRACTICE",
-      createdAt: import_firestore7.FieldValue.serverTimestamp(),
+      createdAt: import_firestore8.FieldValue.serverTimestamp(),
       createdAtIso: nowIso
     });
     const statsRef = adminDb.collection("studentStats").doc(studentId);
@@ -13596,7 +14893,7 @@ questionBankRouter.post("/:id/check-answer", async (req, res) => {
           hasSufficientData: newTotal >= 2,
           lastStudied: nowIso,
           lastAttemptAt: nowIso,
-          updatedAt: import_firestore7.FieldValue.serverTimestamp()
+          updatedAt: import_firestore8.FieldValue.serverTimestamp()
         },
         { merge: true }
       );
@@ -13647,10 +14944,10 @@ questionBankRouter.post("/:id/reveal-solution", async (req, res) => {
 
 // server/routes/curriculumFoundation.ts
 var import_express10 = __toESM(require("express"), 1);
-var import_genai13 = require("@google/genai");
+var import_genai14 = require("@google/genai");
 
 // server/routes/uploads.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+var import_crypto4 = __toESM(require("crypto"), 1);
 var import_express9 = __toESM(require("express"), 1);
 var import_fs = __toESM(require("fs"), 1);
 var import_os = __toESM(require("os"), 1);
@@ -13767,7 +15064,7 @@ async function withSessionLock(uploadId, fn) {
 }
 async function computeFileSha256(filePath) {
   return new Promise((resolve, reject) => {
-    const hash = import_crypto3.default.createHash("sha256");
+    const hash = import_crypto4.default.createHash("sha256");
     const stream = import_fs.default.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
     stream.on("data", (chunk) => hash.update(chunk));
     stream.on("end", () => resolve(hash.digest("hex")));
@@ -14085,7 +15382,7 @@ function createUploadsRouter(deps = {}) {
         if (mimeType && mimeType !== "application/pdf" && !mimeType.includes("pdf")) {
           return res.status(400).json({ error: "\u064A\u064F\u0633\u0645\u062D \u0628\u0631\u0641\u0639 \u0645\u0644\u0641\u0627\u062A \u0628\u0635\u064A\u063A\u0629 PDF \u0641\u0642\u0637." });
         }
-        const uploadId = import_crypto3.default.randomUUID();
+        const uploadId = import_crypto4.default.randomUUID();
         const { dir, partPath } = getSessionPaths(uploadId);
         await import_fs.default.promises.mkdir(dir, { recursive: true });
         await import_fs.default.promises.writeFile(partPath, Buffer.alloc(0));
@@ -14432,7 +15729,7 @@ function getGeminiClient2() {
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
   }
-  return new import_genai13.GoogleGenAI({
+  return new import_genai14.GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -14450,7 +15747,7 @@ async function generateCurriculumJsonWithFallback(ai, request) {
         model: models[i],
         contents: request.contents,
         config: {
-          thinkingConfig: { thinkingLevel: import_genai13.ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: import_genai14.ThinkingLevel.LOW },
           ...request.config || {}
         }
       });
@@ -15238,47 +16535,47 @@ ${textSummaries.join("\n\n")}
 3. conceptRelations: \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0639\u0644\u0627\u0642\u0627\u062A \u0627\u0644\u0645\u0641\u0627\u0647\u064A\u0645\u064A\u0629 \u0648\u0627\u0644\u0627\u0639\u062A\u0645\u0627\u062F\u064A\u0629 \u0628\u064A\u0646 \u0627\u0644\u0648\u062D\u062F\u0627\u062A \u0648\u0627\u0644\u062F\u0631\u0648\u0633 \u0627\u0644\u0645\u0643\u062A\u0634\u0641\u0629 (\u0645\u062B\u0627\u0644: \u0639\u0644\u0627\u0642\u0629 "prerequisite" \u0645\u062A\u0637\u0644\u0628 \u0633\u0627\u0628\u0642\u060C "builds_on" \u064A\u0628\u0646\u064A \u0639\u0644\u0649\u060C "applies_to" \u064A\u0637\u0628\u0651\u0642 \u0641\u064A\u060C "part_of" \u062C\u0632\u0621 \u0645\u0646) \u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645\u0647\u0627 \u0641\u064A \u0631\u0633\u0645 \u0627\u0644\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0630\u0647\u0646\u064A\u0629 \u0627\u0644\u062A\u0641\u0627\u0639\u0644\u064A\u0629 \u0644\u0644\u0645\u0646\u0647\u062C. \u064A\u062C\u0628 \u0623\u0646 \u062A\u0637\u0627\u0628\u0642 sourceTitle \u0648 targetTitle \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0648\u062D\u062F\u0627\u062A \u0623\u0648 \u0627\u0644\u062F\u0631\u0648\u0633 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C\u0629 \u062D\u0631\u0641\u064A\u0627\u064B.`;
       parts.push({ text: prompt });
       const responseSchema = {
-        type: import_genai13.Type.OBJECT,
+        type: import_genai14.Type.OBJECT,
         properties: {
-          bookOverview: { type: import_genai13.Type.STRING },
+          bookOverview: { type: import_genai14.Type.STRING },
           chapters: {
-            type: import_genai13.Type.ARRAY,
+            type: import_genai14.Type.ARRAY,
             items: {
-              type: import_genai13.Type.OBJECT,
+              type: import_genai14.Type.OBJECT,
               properties: {
-                order: { type: import_genai13.Type.INTEGER },
-                title: { type: import_genai13.Type.STRING },
-                description: { type: import_genai13.Type.STRING },
-                printedPageStart: { type: import_genai13.Type.INTEGER },
-                printedPageEnd: { type: import_genai13.Type.INTEGER },
-                pdfFileName: { type: import_genai13.Type.STRING },
+                order: { type: import_genai14.Type.INTEGER },
+                title: { type: import_genai14.Type.STRING },
+                description: { type: import_genai14.Type.STRING },
+                printedPageStart: { type: import_genai14.Type.INTEGER },
+                printedPageEnd: { type: import_genai14.Type.INTEGER },
+                pdfFileName: { type: import_genai14.Type.STRING },
                 units: {
-                  type: import_genai13.Type.ARRAY,
+                  type: import_genai14.Type.ARRAY,
                   items: {
-                    type: import_genai13.Type.OBJECT,
+                    type: import_genai14.Type.OBJECT,
                     properties: {
-                      order: { type: import_genai13.Type.INTEGER },
-                      title: { type: import_genai13.Type.STRING },
-                      description: { type: import_genai13.Type.STRING },
-                      printedPageStart: { type: import_genai13.Type.INTEGER },
-                      printedPageEnd: { type: import_genai13.Type.INTEGER },
+                      order: { type: import_genai14.Type.INTEGER },
+                      title: { type: import_genai14.Type.STRING },
+                      description: { type: import_genai14.Type.STRING },
+                      printedPageStart: { type: import_genai14.Type.INTEGER },
+                      printedPageEnd: { type: import_genai14.Type.INTEGER },
                       lessons: {
-                        type: import_genai13.Type.ARRAY,
+                        type: import_genai14.Type.ARRAY,
                         items: {
-                          type: import_genai13.Type.OBJECT,
+                          type: import_genai14.Type.OBJECT,
                           properties: {
-                            order: { type: import_genai13.Type.INTEGER },
-                            title: { type: import_genai13.Type.STRING },
-                            description: { type: import_genai13.Type.STRING },
-                            printedPageStart: { type: import_genai13.Type.INTEGER },
-                            printedPageEnd: { type: import_genai13.Type.INTEGER },
+                            order: { type: import_genai14.Type.INTEGER },
+                            title: { type: import_genai14.Type.STRING },
+                            description: { type: import_genai14.Type.STRING },
+                            printedPageStart: { type: import_genai14.Type.INTEGER },
+                            printedPageEnd: { type: import_genai14.Type.INTEGER },
                             learningObjectives: {
-                              type: import_genai13.Type.ARRAY,
-                              items: { type: import_genai13.Type.STRING }
+                              type: import_genai14.Type.ARRAY,
+                              items: { type: import_genai14.Type.STRING }
                             },
                             keyConcepts: {
-                              type: import_genai13.Type.ARRAY,
-                              items: { type: import_genai13.Type.STRING }
+                              type: import_genai14.Type.ARRAY,
+                              items: { type: import_genai14.Type.STRING }
                             }
                           },
                           required: ["order", "title"]
@@ -15293,16 +16590,16 @@ ${textSummaries.join("\n\n")}
             }
           },
           conceptRelations: {
-            type: import_genai13.Type.ARRAY,
+            type: import_genai14.Type.ARRAY,
             items: {
-              type: import_genai13.Type.OBJECT,
+              type: import_genai14.Type.OBJECT,
               properties: {
-                sourceTitle: { type: import_genai13.Type.STRING },
-                sourceType: { type: import_genai13.Type.STRING },
-                targetTitle: { type: import_genai13.Type.STRING },
-                targetType: { type: import_genai13.Type.STRING },
-                relationType: { type: import_genai13.Type.STRING },
-                description: { type: import_genai13.Type.STRING }
+                sourceTitle: { type: import_genai14.Type.STRING },
+                sourceType: { type: import_genai14.Type.STRING },
+                targetTitle: { type: import_genai14.Type.STRING },
+                targetType: { type: import_genai14.Type.STRING },
+                relationType: { type: import_genai14.Type.STRING },
+                description: { type: import_genai14.Type.STRING }
               },
               required: ["sourceTitle", "targetTitle", "relationType"]
             }
@@ -16207,10 +17504,10 @@ driveRouter.get("/files/:fileId/download", async (req, res) => {
 var import_express12 = require("express");
 
 // server/services/drivePdfGeminiService.ts
-var import_crypto4 = __toESM(require("crypto"), 1);
+var import_crypto5 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
-var import_firestore8 = require("firebase-admin/firestore");
-var import_genai14 = require("@google/genai");
+var import_firestore9 = require("firebase-admin/firestore");
+var import_genai15 = require("@google/genai");
 var MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024;
 var PRIMARY_TIMEOUT_MS = 24e4;
 var FALLBACK_TIMEOUT_MS = 18e4;
@@ -16240,7 +17537,7 @@ function getGeminiClient3() {
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
   }
-  return new import_genai14.GoogleGenAI({
+  return new import_genai15.GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -16324,30 +17621,30 @@ function normalizeConceptKind(raw) {
   return "explanation";
 }
 var commonMistakeGuidanceItemSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   properties: {
     severity: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Must be simple, intermediate, or complex ordered from simple to complex."
     },
     title: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Short clear Arabic label of the common student error."
     },
     wrongPattern: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Exact flawed step/sign/formula students commonly write, using $...$ math."
     },
     whyStudentsFallForIt: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Brief Arabic pedagogical reason why 6th-prep students make this mistake."
     },
     correctionGuide: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Actionable Arabic guidance with correct $...$ math to avoid/fix the error."
     },
     checkRule: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Quick verification check the student can apply during the exam."
     }
   },
@@ -16370,55 +17667,55 @@ function normalizeTopicCategory(raw) {
   return "mixed";
 }
 var topicBreakdownItemSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   properties: {
     topicTitle: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Clear Arabic title of a single mathematical topic found in the PDF."
     },
     chapterTitle: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Official Iraqi 6th-prep chapter title this topic belongs to."
     },
     unitTitle: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Sub-unit or lesson title inside the chapter."
     },
     category: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "One of: definition, theorem, formula, worked_example, ministerial, practice, mixed"
     },
     difficultyLevel: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "One of: easy, medium, hard, very_hard"
     },
     summaryMarkdown: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Complete accurate academic breakdown of this topic in Markdown + KaTeX ($...$ / $$...$$)."
     },
     keyPoints: {
-      type: import_genai14.Type.ARRAY,
-      items: { type: import_genai14.Type.STRING },
+      type: import_genai15.Type.ARRAY,
+      items: { type: import_genai15.Type.STRING },
       description: "3 to 6 crisp mathematical rules or takeaway bullets with $...$ math."
     },
     explanationModes: {
-      type: import_genai14.Type.OBJECT,
+      type: import_genai15.Type.OBJECT,
       properties: {
         simplePlainArabic: {
-          type: import_genai14.Type.STRING,
+          type: import_genai15.Type.STRING,
           description: "Ultra-simple beginner-friendly explanation in clear Arabic that any struggling student can grasp immediately, using $...$ math."
         },
         realLifeAnalogy: {
-          type: import_genai14.Type.STRING,
+          type: import_genai15.Type.STRING,
           description: "Memorable everyday analogy or visual mental model connecting the abstract math idea to intuition."
         },
         stepByStepRecipe: {
-          type: import_genai14.Type.ARRAY,
-          items: { type: import_genai14.Type.STRING },
+          type: import_genai15.Type.ARRAY,
+          items: { type: import_genai15.Type.STRING },
           description: 'Ordered actionable checklist ("recipe") showing step 1, 2, 3 to solve problems in this topic.'
         },
         examTipsAndShortcuts: {
-          type: import_genai14.Type.STRING,
+          type: import_genai15.Type.STRING,
           description: "Practical ministerial exam shortcuts, quick checks, and trap warnings for this specific topic."
         }
       },
@@ -16430,8 +17727,8 @@ var topicBreakdownItemSchema = {
       ]
     },
     sourcePages: {
-      type: import_genai14.Type.ARRAY,
-      items: { type: import_genai14.Type.INTEGER },
+      type: import_genai15.Type.ARRAY,
+      items: { type: import_genai15.Type.INTEGER },
       description: "1-based PDF page numbers where this topic appears."
     }
   },
@@ -16446,252 +17743,252 @@ var topicBreakdownItemSchema = {
   ]
 };
 var structuredSolutionStepSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   properties: {
-    id: { type: import_genai14.Type.STRING },
-    label: { type: import_genai14.Type.STRING, description: "Short Arabic or equation label e.g. \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 (1)." },
-    equationLatex: { type: import_genai14.Type.STRING, description: "Pure LaTeX equation without surrounding $." },
-    annotation: { type: import_genai14.Type.STRING, description: "Concise Arabic side justification." },
-    accent: { type: import_genai14.Type.STRING, description: "rule | transform | result" },
-    highlightNote: { type: import_genai14.Type.STRING, description: "Optional expandable tip." }
+    id: { type: import_genai15.Type.STRING },
+    label: { type: import_genai15.Type.STRING, description: "Short Arabic or equation label e.g. \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 (1)." },
+    equationLatex: { type: import_genai15.Type.STRING, description: "Pure LaTeX equation without surrounding $." },
+    annotation: { type: import_genai15.Type.STRING, description: "Concise Arabic side justification." },
+    accent: { type: import_genai15.Type.STRING, description: "rule | transform | result" },
+    highlightNote: { type: import_genai15.Type.STRING, description: "Optional expandable tip." }
   },
   required: ["equationLatex"]
 };
 var structuredSolutionSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   description: "Optional structured pedagogical layout matching one of the 4 templates. Omit if uncertain.",
   properties: {
     template: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "sequential_steps | multi_stage_linked | word_problem_rates | concept_summary"
     },
-    strategySummary: { type: import_genai14.Type.STRING },
+    strategySummary: { type: import_genai15.Type.STRING },
     strategyFlow: {
-      type: import_genai14.Type.ARRAY,
-      items: { type: import_genai14.Type.STRING }
+      type: import_genai15.Type.ARRAY,
+      items: { type: import_genai15.Type.STRING }
     },
     givens: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
-          symbolLatex: { type: import_genai14.Type.STRING },
-          meaning: { type: import_genai14.Type.STRING },
-          valueLatex: { type: import_genai14.Type.STRING }
+          symbolLatex: { type: import_genai15.Type.STRING },
+          meaning: { type: import_genai15.Type.STRING },
+          valueLatex: { type: import_genai15.Type.STRING }
         },
         required: ["meaning"]
       }
     },
     stages: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
-          id: { type: import_genai14.Type.STRING },
-          title: { type: import_genai14.Type.STRING },
-          subtitle: { type: import_genai14.Type.STRING },
-          connectorLabel: { type: import_genai14.Type.STRING },
+          id: { type: import_genai15.Type.STRING },
+          title: { type: import_genai15.Type.STRING },
+          subtitle: { type: import_genai15.Type.STRING },
+          connectorLabel: { type: import_genai15.Type.STRING },
           steps: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             items: structuredSolutionStepSchema
           },
-          conclusionLatex: { type: import_genai14.Type.STRING }
+          conclusionLatex: { type: import_genai15.Type.STRING }
         },
         required: ["title", "steps"]
       }
     },
     methods: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
-          id: { type: import_genai14.Type.STRING },
-          title: { type: import_genai14.Type.STRING },
+          id: { type: import_genai15.Type.STRING },
+          title: { type: import_genai15.Type.STRING },
           steps: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             items: structuredSolutionStepSchema
           }
         },
         required: ["title", "steps"]
       }
     },
-    finalAnswerLatex: { type: import_genai14.Type.STRING },
-    finalAnswerText: { type: import_genai14.Type.STRING }
+    finalAnswerLatex: { type: import_genai15.Type.STRING },
+    finalAnswerText: { type: import_genai15.Type.STRING }
   },
   required: ["template"]
 };
 var drivePdfExtractionSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   properties: {
     documentSummary: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "Concise Arabic summary of the math topics covered in the PDF."
     },
     detectedYear: {
-      type: import_genai14.Type.INTEGER,
+      type: import_genai15.Type.INTEGER,
       description: "Exam year if the PDF is a ministerial exam paper, else 0."
     },
     detectedRound: {
-      type: import_genai14.Type.STRING,
+      type: import_genai15.Type.STRING,
       description: "first, second, third, preliminary, or supplementary if applicable."
     },
     extractedTopics: {
-      type: import_genai14.Type.ARRAY,
-      items: { type: import_genai14.Type.STRING },
+      type: import_genai15.Type.ARRAY,
+      items: { type: import_genai15.Type.STRING },
       description: "List of distinct mathematical topics present in the PDF."
     },
     topicsBreakdown: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       description: "Individual deep breakdown of EACH mathematical topic separately, including classification and multi-style ultra-simple Arabic explanations.",
       items: topicBreakdownItemSchema
     },
     concepts: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       description: "Explanations, solved examples, and definitions classified by topic and chapter/lesson.",
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
           kind: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "explanation, solved_example, or definition"
           },
-          title: { type: import_genai14.Type.STRING },
-          topic: { type: import_genai14.Type.STRING },
+          title: { type: import_genai15.Type.STRING },
+          topic: { type: import_genai15.Type.STRING },
           summaryMarkdown: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Detailed Arabic mathematical explanation in Markdown + KaTeX ($...$/$$...$$)."
           },
           problemStatement: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "If solved_example, the original example problem statement."
           },
           solutionSteps: {
-            type: import_genai14.Type.ARRAY,
-            items: { type: import_genai14.Type.STRING },
+            type: import_genai15.Type.ARRAY,
+            items: { type: import_genai15.Type.STRING },
             description: "Step-by-step solved example breakdown in Markdown + KaTeX."
           },
-          sourcePageNumber: { type: import_genai14.Type.INTEGER },
-          suggestedChapterTitle: { type: import_genai14.Type.STRING },
-          suggestedLessonTitle: { type: import_genai14.Type.STRING }
+          sourcePageNumber: { type: import_genai15.Type.INTEGER },
+          suggestedChapterTitle: { type: import_genai15.Type.STRING },
+          suggestedLessonTitle: { type: import_genai15.Type.STRING }
         },
         required: ["kind", "title", "topic", "summaryMarkdown"]
       }
     },
     commonMistakeGuidance: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       description: "Tiered pedagogical guidance notes anticipating common student mistakes, ordered from simple to intermediate to complex.",
       items: commonMistakeGuidanceItemSchema
     },
     equations: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       description: "Mathematical formulas, rules, theorems, identities, and equations extracted from the PDF.",
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
           title: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Short clear Arabic name of the equation/law/theorem."
           },
           latex: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Exact mathematical formula written in valid KaTeX/LaTeX syntax."
           },
           variables: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             items: {
-              type: import_genai14.Type.OBJECT,
+              type: import_genai15.Type.OBJECT,
               properties: {
-                symbol: { type: import_genai14.Type.STRING },
-                meaning: { type: import_genai14.Type.STRING }
+                symbol: { type: import_genai15.Type.STRING },
+                meaning: { type: import_genai15.Type.STRING }
               },
               required: ["symbol", "meaning"]
             }
           },
           category: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "One of: theorem, definition, formula, identity, derivative, integral, differential_equation, complex_number, conic_section, general"
           },
-          topic: { type: import_genai14.Type.STRING },
-          explanation: { type: import_genai14.Type.STRING },
-          whenToUse: { type: import_genai14.Type.STRING },
-          conditions: { type: import_genai14.Type.STRING },
-          sourcePageNumber: { type: import_genai14.Type.INTEGER },
-          suggestedChapterTitle: { type: import_genai14.Type.STRING },
-          suggestedLessonTitle: { type: import_genai14.Type.STRING }
+          topic: { type: import_genai15.Type.STRING },
+          explanation: { type: import_genai15.Type.STRING },
+          whenToUse: { type: import_genai15.Type.STRING },
+          conditions: { type: import_genai15.Type.STRING },
+          sourcePageNumber: { type: import_genai15.Type.INTEGER },
+          suggestedChapterTitle: { type: import_genai15.Type.STRING },
+          suggestedLessonTitle: { type: import_genai15.Type.STRING }
         },
         required: ["title", "latex", "topic", "category"]
       }
     },
     questions: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       description: "Mathematical exercises, examples, or ministerial questions extracted from the PDF.",
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
           questionNumberLabel: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Original question identifier e.g. \u06331/\u0623 or \u0645\u062B\u0627\u0644 3 or \u062A\u0645\u0631\u064A\u0646 2."
           },
           questionText: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Complete question statement in Arabic with $...$ and $$...$$ LaTeX."
           },
           questionType: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "essay, multiple_choice, or numerical"
           },
           options: {
-            type: import_genai14.Type.ARRAY,
-            items: { type: import_genai14.Type.STRING }
+            type: import_genai15.Type.ARRAY,
+            items: { type: import_genai15.Type.STRING }
           },
           correctAnswer: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Concise final answer in LaTeX or Arabic."
           },
           solutionSteps: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             items: {
-              type: import_genai14.Type.OBJECT,
+              type: import_genai15.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai14.Type.INTEGER },
-                explanation: { type: import_genai14.Type.STRING },
-                math: { type: import_genai14.Type.STRING }
+                stepNumber: { type: import_genai15.Type.INTEGER },
+                explanation: { type: import_genai15.Type.STRING },
+                math: { type: import_genai15.Type.STRING }
               },
               required: ["stepNumber", "explanation", "math"]
             }
           },
           fullSolution: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Complete step-by-step solution formatted in Markdown + KaTeX."
           },
           structuredSolution: structuredSolutionSchema,
           explanation: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "Key pedagogical idea or summary note."
           },
           hints: {
-            type: import_genai14.Type.ARRAY,
-            items: { type: import_genai14.Type.STRING }
+            type: import_genai15.Type.ARRAY,
+            items: { type: import_genai15.Type.STRING }
           },
           commonMistakeGuidance: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             description: "2-3 anticipated mistakes specific to this question ordered simple -> intermediate -> complex.",
             items: commonMistakeGuidanceItemSchema
           },
-          topic: { type: import_genai14.Type.STRING },
+          topic: { type: import_genai15.Type.STRING },
           difficulty: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "easy, medium, hard, or very_hard"
           },
-          marks: { type: import_genai14.Type.INTEGER },
-          year: { type: import_genai14.Type.INTEGER },
-          round: { type: import_genai14.Type.STRING },
-          isMinisterial: { type: import_genai14.Type.BOOLEAN },
-          sourcePageNumber: { type: import_genai14.Type.INTEGER },
-          suggestedChapterTitle: { type: import_genai14.Type.STRING },
-          suggestedLessonTitle: { type: import_genai14.Type.STRING },
-          needsReview: { type: import_genai14.Type.BOOLEAN },
-          extractionNotes: { type: import_genai14.Type.STRING }
+          marks: { type: import_genai15.Type.INTEGER },
+          year: { type: import_genai15.Type.INTEGER },
+          round: { type: import_genai15.Type.STRING },
+          isMinisterial: { type: import_genai15.Type.BOOLEAN },
+          sourcePageNumber: { type: import_genai15.Type.INTEGER },
+          suggestedChapterTitle: { type: import_genai15.Type.STRING },
+          suggestedLessonTitle: { type: import_genai15.Type.STRING },
+          needsReview: { type: import_genai15.Type.BOOLEAN },
+          extractionNotes: { type: import_genai15.Type.STRING }
         },
         required: [
           "questionText",
@@ -16807,7 +18104,7 @@ async function generatePdfExtractionWithFallback(ai, parts) {
   let lastError;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const thinkingLevel = model === FALLBACK_GEMINI_MODEL ? import_genai14.ThinkingLevel.MINIMAL : import_genai14.ThinkingLevel.MEDIUM;
+    const thinkingLevel = model === FALLBACK_GEMINI_MODEL ? import_genai15.ThinkingLevel.MINIMAL : import_genai15.ThinkingLevel.MEDIUM;
     const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
     try {
       const response = await withTimeout3(
@@ -17398,7 +18695,7 @@ async function processUploadedPdfWithGemini(input) {
     throw new Error("\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0644\u064A\u0633 \u0645\u0644\u0641 PDF \u0635\u0627\u0644\u062D\u0627\u064B.");
   }
   const meta = {
-    id: `local_upload_${import_crypto4.default.randomBytes(6).toString("hex")}`,
+    id: `local_upload_${import_crypto5.default.randomBytes(6).toString("hex")}`,
     name: cleanName,
     mimeType: "application/pdf",
     size: String(buffer.length)
@@ -17587,45 +18884,45 @@ async function deleteExtractionAndRecords(extractionId) {
   return refs.length;
 }
 var generatedExamQuestionsSchema = {
-  type: import_genai14.Type.OBJECT,
+  type: import_genai15.Type.OBJECT,
   properties: {
     questions: {
-      type: import_genai14.Type.ARRAY,
+      type: import_genai15.Type.ARRAY,
       items: {
-        type: import_genai14.Type.OBJECT,
+        type: import_genai15.Type.OBJECT,
         properties: {
-          questionText: { type: import_genai14.Type.STRING },
+          questionText: { type: import_genai15.Type.STRING },
           questionType: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "multiple_choice, essay, or numerical"
           },
           options: {
-            type: import_genai14.Type.ARRAY,
-            items: { type: import_genai14.Type.STRING }
+            type: import_genai15.Type.ARRAY,
+            items: { type: import_genai15.Type.STRING }
           },
-          correctAnswer: { type: import_genai14.Type.STRING },
+          correctAnswer: { type: import_genai15.Type.STRING },
           solutionSteps: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             items: {
-              type: import_genai14.Type.OBJECT,
+              type: import_genai15.Type.OBJECT,
               properties: {
-                stepNumber: { type: import_genai14.Type.INTEGER },
-                explanation: { type: import_genai14.Type.STRING },
-                math: { type: import_genai14.Type.STRING }
+                stepNumber: { type: import_genai15.Type.INTEGER },
+                explanation: { type: import_genai15.Type.STRING },
+                math: { type: import_genai15.Type.STRING }
               },
               required: ["stepNumber", "explanation", "math"]
             }
           },
-          fullSolution: { type: import_genai14.Type.STRING },
-          explanation: { type: import_genai14.Type.STRING },
-          topic: { type: import_genai14.Type.STRING },
+          fullSolution: { type: import_genai15.Type.STRING },
+          explanation: { type: import_genai15.Type.STRING },
+          topic: { type: import_genai15.Type.STRING },
           difficulty: {
-            type: import_genai14.Type.STRING,
+            type: import_genai15.Type.STRING,
             description: "easy, medium, or hard"
           },
-          marks: { type: import_genai14.Type.INTEGER },
+          marks: { type: import_genai15.Type.INTEGER },
           commonMistakeGuidance: {
-            type: import_genai14.Type.ARRAY,
+            type: import_genai15.Type.ARRAY,
             description: "3 anticipated student mistakes ordered explicitly from simple to intermediate to complex.",
             items: commonMistakeGuidanceItemSchema
           }
@@ -17700,7 +18997,7 @@ ${input.focusNote ? `- \u062A\u0631\u0643\u064A\u0632 \u0625\u0636\u0627\u0641\u
   let lastError;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const thinkingLevel = model === FALLBACK_GEMINI_MODEL ? import_genai14.ThinkingLevel.MINIMAL : import_genai14.ThinkingLevel.LOW;
+    const thinkingLevel = model === FALLBACK_GEMINI_MODEL ? import_genai15.ThinkingLevel.MINIMAL : import_genai15.ThinkingLevel.LOW;
     const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
     try {
       const response = await withTimeout3(
@@ -17795,8 +19092,8 @@ $$` : ""}`).join("\n\n");
   if (input.extractionId && newIds.length > 0) {
     await adminDb.collection("drivePdfExtractions").doc(input.extractionId).set(
       {
-        generatedPracticeIds: import_firestore8.FieldValue.arrayUnion(...newIds),
-        generatedPracticeCount: import_firestore8.FieldValue.increment(newIds.length),
+        generatedPracticeIds: import_firestore9.FieldValue.arrayUnion(...newIds),
+        generatedPracticeCount: import_firestore9.FieldValue.increment(newIds.length),
         updatedAt: nowIso
       },
       { merge: true }
@@ -18106,8 +19403,8 @@ drivePdfRouter.post(
 
 // server/routes/students.ts
 var import_express13 = __toESM(require("express"), 1);
-var import_crypto5 = __toESM(require("crypto"), 1);
-var import_firestore9 = require("firebase-admin/firestore");
+var import_crypto6 = __toESM(require("crypto"), 1);
+var import_firestore10 = require("firebase-admin/firestore");
 var studentsRouter = import_express13.default.Router();
 studentsRouter.use(import_express13.default.json({ limit: "25mb" }));
 var CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -18138,7 +19435,7 @@ function normalizeArabicDigits2(raw) {
   return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP2[ch] ?? ch);
 }
 function generateRandomSegment(length) {
-  const bytes = import_crypto5.default.randomBytes(length);
+  const bytes = import_crypto6.default.randomBytes(length);
   let out = "";
   for (let i = 0; i < length; i++) {
     out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
@@ -18386,7 +19683,7 @@ studentsRouter.post(
           {
             id: batchId,
             batchId,
-            count: import_firestore9.FieldValue.increment(acceptedCodes.length),
+            count: import_firestore10.FieldValue.increment(acceptedCodes.length),
             updatedAt: nowIso
           },
           { merge: true }
@@ -21252,558 +22549,13 @@ supabaseRouter.get(
 
 // server/routes/cortex.ts
 var import_express16 = __toESM(require("express"), 1);
-var import_crypto6 = __toESM(require("crypto"), 1);
+var import_crypto7 = __toESM(require("crypto"), 1);
 var import_zod = require("zod");
-var import_firestore10 = require("firebase-admin/firestore");
-
-// server/services/cortexOptimizer.ts
-var import_genai15 = require("@google/genai");
-var CHAPTER_META = {
-  1: { ar: "\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629", en: "Complex Numbers" },
-  2: { ar: "\u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629", en: "Conic Sections" },
-  3: { ar: "\u0627\u0644\u062A\u0641\u0627\u0636\u0644", en: "Differentiation" },
-  4: { ar: "\u0627\u0644\u062A\u0643\u0627\u0645\u0644", en: "Integration" },
-  5: { ar: "\u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629", en: "Differential Equations" },
-  6: { ar: "\u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629", en: "Solid Geometry" }
-};
-var CHAPTER_NUMS = [1, 2, 3, 4, 5, 6];
-var proposalResponseSchema = {
-  type: import_genai15.Type.OBJECT,
-  properties: {
-    title: {
-      type: import_genai15.Type.STRING,
-      description: "\u0639\u0646\u0648\u0627\u0646 \u0639\u0631\u0628\u064A \u0645\u062E\u062A\u0635\u0631 \u0648\u0645\u0647\u0646\u064A \u0644\u0645\u0642\u062A\u0631\u062D \u0627\u0644\u062A\u0637\u0648\u064A\u0631"
-    },
-    diagnosis: {
-      type: import_genai15.Type.STRING,
-      description: "\u062A\u0634\u062E\u064A\u0635 \u0639\u0644\u0645\u064A \u062F\u0642\u064A\u0642 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u064A\u0648\u0636\u062D \u0633\u0628\u0628 \u062A\u0639\u062B\u0651\u0631 \u0627\u0644\u0637\u0644\u0627\u0628 \u0645\u0633\u062A\u0646\u062F\u0627\u064B \u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0641\u0639\u0644\u064A\u0629"
-    },
-    improvedExplanationPatch: {
-      type: import_genai15.Type.STRING,
-      description: "\u0634\u0631\u062D \u0628\u062F\u064A\u0644 \u0645\u0628\u0633\u0651\u0637 \u0645\u0639 \u062A\u0634\u0628\u064A\u0647 \u0628\u0635\u0631\u064A \u0648\u0627\u0633\u062A\u062E\u062F\u0627\u0645 KaTeX \u0628\u0635\u064A\u063A\u0629 $...$ \u0648 $$...$$"
-    },
-    ministerialTrapWarning: {
-      type: import_genai15.Type.OBJECT,
-      properties: {
-        trapTitle: { type: import_genai15.Type.STRING },
-        wrongApproachLatex: { type: import_genai15.Type.STRING },
-        rightApproachLatex: { type: import_genai15.Type.STRING },
-        goldenRule: { type: import_genai15.Type.STRING }
-      },
-      required: ["trapTitle", "wrongApproachLatex", "rightApproachLatex", "goldenRule"]
-    },
-    microDrillQuestions: {
-      type: import_genai15.Type.ARRAY,
-      items: {
-        type: import_genai15.Type.OBJECT,
-        properties: {
-          questionText: { type: import_genai15.Type.STRING },
-          options: {
-            type: import_genai15.Type.ARRAY,
-            items: { type: import_genai15.Type.STRING }
-          },
-          correctAnswer: { type: import_genai15.Type.STRING },
-          hint: { type: import_genai15.Type.STRING },
-          explanation: { type: import_genai15.Type.STRING }
-        },
-        required: ["questionText", "options", "correctAnswer", "hint", "explanation"]
-      }
-    }
-  },
-  required: [
-    "title",
-    "diagnosis",
-    "improvedExplanationPatch",
-    "ministerialTrapWarning",
-    "microDrillQuestions"
-  ]
-};
-function safeNum(val, fallback = 0) {
-  const n = Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-function resolveEntityLabels(entityType, entityId, resolvedTitles, skillId) {
-  const node = skillId ? getSkillNode(skillId) : void 0;
-  const fallbackTitle = resolvedTitles.get(`${entityType}:${entityId}`) || (node ? node.titleAr : entityType === "lesson" ? `\u062F\u0631\u0633 (${entityId.slice(0, 12)})` : entityType === "exam" ? `\u0627\u0645\u062A\u062D\u0627\u0646 (${entityId.slice(0, 12)})` : `\u0633\u0624\u0627\u0644 (${entityId.slice(0, 12)})`);
-  return {
-    title: fallbackTitle,
-    chapterNumber: node?.chapterNumber,
-    chapterTitleAr: node?.chapterTitleAr,
-    chapterTitleEn: node?.chapterTitleEn,
-    skillTitleAr: node?.titleAr,
-    skillTitleEn: node?.titleEn
-  };
-}
-async function computeCollectiveInsights(options) {
-  if (!adminDb) {
-    throw new Error("Firestore Admin DB is unavailable");
-  }
-  const [frictionSnap, searchSnap, profilesSnap, proposalsSnap] = await Promise.all([
-    adminDb.collection("cortex_content_friction").limit(200).get(),
-    adminDb.collection("cortex_search_signals").limit(200).get(),
-    adminDb.collection("cortex_student_profiles").limit(300).get(),
-    adminDb.collection("cortex_upgrade_proposals").limit(60).get()
-  ]);
-  const lessonIds = /* @__PURE__ */ new Set();
-  const questionIds = /* @__PURE__ */ new Set();
-  const examIds = /* @__PURE__ */ new Set();
-  const frictionRaw = frictionSnap.docs.map((d) => ({
-    id: d.id,
-    ...d.data()
-  }));
-  const sortedForLookup = [...frictionRaw].sort(
-    (a, b) => safeNum(b.confusionScore) - safeNum(a.confusionScore)
-  );
-  for (const row of sortedForLookup.slice(0, 25)) {
-    const eType = String(row.entityType || "");
-    const eId = String(row.entityId || "");
-    if (!eId) continue;
-    if (eType === "lesson" && lessonIds.size < 18) lessonIds.add(eId);
-    else if ((eType === "question" || eType === "ministerial") && questionIds.size < 10) questionIds.add(eId);
-    else if (eType === "exam" && examIds.size < 6) examIds.add(eId);
-  }
-  const resolvedTitles = /* @__PURE__ */ new Map();
-  const lookupRefs = [];
-  for (const id of lessonIds) {
-    lookupRefs.push({ key: `lesson:${id}`, ref: adminDb.collection("lessons").doc(id) });
-  }
-  for (const id of questionIds) {
-    lookupRefs.push({ key: `question:${id}`, ref: adminDb.collection("questions").doc(id) });
-    lookupRefs.push({ key: `ministerial:${id}`, ref: adminDb.collection("questions").doc(id) });
-  }
-  for (const id of examIds) {
-    lookupRefs.push({ key: `exam:${id}`, ref: adminDb.collection("exams").doc(id) });
-  }
-  if (lookupRefs.length > 0) {
-    try {
-      const uniqueRefsMap = /* @__PURE__ */ new Map();
-      for (const item of lookupRefs) {
-        uniqueRefsMap.set(item.ref.path, item.ref);
-      }
-      const uniqueRefs = Array.from(uniqueRefsMap.values());
-      const snaps = await adminDb.getAll(...uniqueRefs);
-      const pathTitleMap = /* @__PURE__ */ new Map();
-      for (const s of snaps) {
-        if (!s.exists) continue;
-        const data = s.data() || {};
-        const t = String(
-          data.title || data.topic || data.questionText || data.name || ""
-        ).replace(/\s+/g, " ").trim().slice(0, 90);
-        if (t) pathTitleMap.set(s.ref.path, t);
-      }
-      for (const item of lookupRefs) {
-        const found = pathTitleMap.get(item.ref.path);
-        if (found) resolvedTitles.set(item.key, found);
-      }
-    } catch {
-    }
-  }
-  const chapterFrictionCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
-  const allFrictionItems = frictionRaw.map((row) => {
-    const entityType = ["lesson", "question", "ministerial", "exam"].includes(row.entityType) ? row.entityType : "lesson";
-    const entityId = String(row.entityId || row.id);
-    const skillId = typeof row.skillId === "string" ? row.skillId : void 0;
-    const labels = resolveEntityLabels(entityType, entityId, resolvedTitles, skillId);
-    if (labels.chapterNumber && chapterFrictionCounts[labels.chapterNumber] !== void 0) {
-      chapterFrictionCounts[labels.chapterNumber] += safeNum(row.confusionScore) > 0 ? 1 : 0;
-    }
-    const attempts = safeNum(row.attemptsCount);
-    const wrong = safeNum(row.wrongAttempts);
-    const rereads = safeNum(row.rereadEvents);
-    const dwellMs = safeNum(row.totalDwellMs);
-    const hesitationMs = safeNum(row.totalHesitationMs);
-    return {
-      docId: row.id,
-      entityType,
-      entityId,
-      title: labels.title,
-      skillId,
-      skillTitleAr: labels.skillTitleAr,
-      skillTitleEn: labels.skillTitleEn,
-      chapterNumber: labels.chapterNumber,
-      chapterTitleAr: labels.chapterTitleAr,
-      chapterTitleEn: labels.chapterTitleEn,
-      confusionScore: Math.round(safeNum(row.confusionScore)),
-      rereadEvents: rereads,
-      totalScrollBacks: safeNum(row.totalScrollBacks),
-      avgDwellSec: rereads > 0 ? Math.round(dwellMs / rereads / 1e3) : 0,
-      aiTutorEscalations: safeNum(row.aiTutorEscalations),
-      attemptsCount: attempts,
-      wrongAttempts: wrong,
-      wrongRatePct: attempts > 0 ? Math.round(wrong / attempts * 100) : 0,
-      hintUses: safeNum(row.hintUses),
-      avgHesitationSec: attempts > 0 ? Math.round(hesitationMs / attempts / 1e3) : 0,
-      examDropOffs: safeNum(row.examDropOffs),
-      totalActiveSeconds: safeNum(row.totalActiveSeconds),
-      updatedAt: String(row.updatedAt || "")
-    };
-  });
-  const bottlenecks = [...allFrictionItems].filter((i) => i.confusionScore > 0 || i.wrongAttempts > 0 || i.aiTutorEscalations > 0 || i.rereadEvents > 0).sort((a, b) => b.confusionScore - a.confusionScore || b.wrongRatePct - a.wrongRatePct).slice(0, 20);
-  const focusHotspots = [...allFrictionItems].filter((i) => i.totalActiveSeconds > 0 || i.attemptsCount > 0).sort((a, b) => b.totalActiveSeconds - a.totalActiveSeconds || b.attemptsCount - a.attemptsCount).slice(0, 12).map((i) => ({
-    docId: i.docId,
-    entityType: i.entityType,
-    entityId: i.entityId,
-    title: i.title,
-    chapterNumber: i.chapterNumber,
-    chapterTitleAr: i.chapterTitleAr,
-    chapterTitleEn: i.chapterTitleEn,
-    totalActiveSeconds: i.totalActiveSeconds,
-    rereadEvents: i.rereadEvents,
-    attemptsCount: i.attemptsCount
-  }));
-  const searchItems = searchSnap.docs.map((d) => {
-    const row = d.data() || {};
-    const totalSearches = safeNum(row.totalSearches);
-    const zeroResultCount = safeNum(row.zeroResultCount);
-    const clickCount = safeNum(row.clickCount);
-    const noClickCount = safeNum(row.noClickCount);
-    const hasSearchGap = Boolean(row.hasSearchGap || zeroResultCount > 0);
-    const gapRatio = totalSearches > 0 ? zeroResultCount / totalSearches : zeroResultCount > 0 ? 1 : 0;
-    const language = row.language === "en" ? "en" : "ar";
-    const gapSeverity = zeroResultCount >= 5 || gapRatio >= 0.65 ? "high" : zeroResultCount >= 2 || gapRatio >= 0.35 ? "medium" : "low";
-    return {
-      docId: d.id,
-      query: String(row.query || row.normalizedQuery || "").slice(0, 100),
-      language,
-      totalSearches,
-      zeroResultCount,
-      clickCount,
-      noClickCount,
-      hasSearchGap,
-      gapSeverity,
-      lastSeenAt: String(row.lastSeenAt || "")
-    };
-  }).filter((s) => s.query.length >= 2);
-  const topSearches = [...searchItems].sort((a, b) => b.totalSearches + b.clickCount - (a.totalSearches + a.clickCount)).slice(0, 20);
-  const unmetSearchGaps = [...searchItems].filter((s) => s.hasSearchGap || s.totalSearches >= 2 && s.clickCount === 0).sort((a, b) => b.zeroResultCount - a.zeroResultCount || b.noClickCount - a.noClickCount || b.totalSearches - a.totalSearches).slice(0, 20);
-  const chapterAgg = CHAPTER_NUMS.reduce(
-    (acc, ch) => {
-      acc[ch] = {
-        readinessSum: 0,
-        masterySum: 0,
-        retentionSum: 0,
-        count: 0,
-        errorCounts: {}
-      };
-      return acc;
-    },
-    {}
-  );
-  const globalErrorCounts = {};
-  let trackedProfiles = 0;
-  let readinessScoreSum = 0;
-  let readinessLowSum = 0;
-  let readinessHighSum = 0;
-  let totalInteractions = 0;
-  for (const doc of profilesSnap.docs) {
-    const profile = doc.data();
-    if (!profile || safeNum(profile.totalInteractions) < 1) continue;
-    trackedProfiles += 1;
-    totalInteractions += safeNum(profile.totalInteractions);
-    if (profile.predictedMinisterialScore) {
-      readinessScoreSum += safeNum(profile.predictedMinisterialScore.score);
-      readinessLowSum += safeNum(profile.predictedMinisterialScore.low);
-      readinessHighSum += safeNum(profile.predictedMinisterialScore.high);
-      for (const ch of profile.predictedMinisterialScore.chapterScores || []) {
-        const chNum = ch.chapterNumber;
-        if (!chapterAgg[chNum]) continue;
-        if (safeNum(ch.trackedSkills) > 0) {
-          chapterAgg[chNum].readinessSum += safeNum(ch.readiness);
-          chapterAgg[chNum].masterySum += safeNum(ch.masteryAvg) * 100;
-          chapterAgg[chNum].retentionSum += safeNum(ch.retentionAvg) * 100;
-          chapterAgg[chNum].count += 1;
-        }
-      }
-    }
-    for (const [dnaKey, count] of Object.entries(profile.errorDnaCounts || {})) {
-      const k = dnaKey;
-      const c = safeNum(count);
-      if (c > 0 && ERROR_DNA_TAXONOMY[k]) {
-        globalErrorCounts[k] = (globalErrorCounts[k] || 0) + c;
-      }
-    }
-    for (const weak of profile.rootCauseWeaknesses || []) {
-      const node = getSkillNode(weak.skillId);
-      const chNum = node?.chapterNumber;
-      const dna = weak.primaryErrorDna;
-      if (chNum && dna && ERROR_DNA_TAXONOMY[dna] && chapterAgg[chNum]) {
-        chapterAgg[chNum].errorCounts[dna] = (chapterAgg[chNum].errorCounts[dna] || 0) + 1;
-      }
-    }
-  }
-  const chapterHeatmap = CHAPTER_NUMS.map((chNum) => {
-    const agg = chapterAgg[chNum];
-    const topErrEntry = Object.entries(agg.errorCounts).sort((a, b) => b[1] - a[1])[0];
-    const topErrMeta = topErrEntry ? ERROR_DNA_TAXONOMY[topErrEntry[0]] : void 0;
-    return {
-      chapterNumber: chNum,
-      titleAr: CHAPTER_META[chNum].ar,
-      titleEn: CHAPTER_META[chNum].en,
-      avgReadiness: agg.count > 0 ? Math.round(agg.readinessSum / agg.count) : 0,
-      avgMasteryPct: agg.count > 0 ? Math.round(agg.masterySum / agg.count) : 0,
-      avgRetentionPct: agg.count > 0 ? Math.round(agg.retentionSum / agg.count) : 0,
-      trackedProfiles: agg.count,
-      frictionCount: chapterFrictionCounts[chNum] || 0,
-      ...topErrEntry && topErrMeta ? {
-        topErrorDna: {
-          type: topErrEntry[0],
-          labelAr: topErrMeta.labelAr,
-          labelEn: topErrMeta.labelEn,
-          count: topErrEntry[1]
-        }
-      } : {}
-    };
-  });
-  const totalErrorEvents = Object.values(globalErrorCounts).reduce((s, v) => s + safeNum(v), 0);
-  const errorDnaBreakdown = Object.entries(globalErrorCounts).filter(([k, count]) => count > 0 && Boolean(ERROR_DNA_TAXONOMY[k])).sort((a, b) => b[1] - a[1]).map(([type, count]) => {
-    const meta = ERROR_DNA_TAXONOMY[type];
-    return {
-      type,
-      labelAr: meta.labelAr,
-      labelEn: meta.labelEn,
-      count,
-      sharePct: totalErrorEvents > 0 ? Math.round(count / totalErrorEvents * 100) : 0,
-      remediationHintAr: meta.remediationHintAr,
-      remediationHintEn: meta.remediationHintEn
-    };
-  });
-  const chapterErrorDnaMatrix = CHAPTER_NUMS.map((chNum) => {
-    const entries = Object.entries(chapterAgg[chNum].errorCounts).filter(([k, c]) => c > 0 && Boolean(ERROR_DNA_TAXONOMY[k])).sort((a, b) => b[1] - a[1]);
-    return {
-      chapterNumber: chNum,
-      titleAr: CHAPTER_META[chNum].ar,
-      titleEn: CHAPTER_META[chNum].en,
-      totalErrors: entries.reduce((sum, [, c]) => sum + c, 0),
-      topTraps: entries.slice(0, 3).map(([type, count]) => ({
-        type,
-        labelAr: ERROR_DNA_TAXONOMY[type].labelAr,
-        labelEn: ERROR_DNA_TAXONOMY[type].labelEn,
-        count
-      }))
-    };
-  });
-  const proposals = proposalsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
-  const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const payload = {
-    generatedAt,
-    summary: {
-      trackedStudentProfiles: trackedProfiles,
-      avgPredictedReadiness: trackedProfiles > 0 ? Math.round(readinessScoreSum / trackedProfiles) : 0,
-      avgReadinessLow: trackedProfiles > 0 ? Math.round(readinessLowSum / trackedProfiles) : 0,
-      avgReadinessHigh: trackedProfiles > 0 ? Math.round(readinessHighSum / trackedProfiles) : 0,
-      totalBottlenecks: bottlenecks.length,
-      unmetSearchGapsCount: unmetSearchGaps.length,
-      pendingProposalsCount: proposals.filter((p) => p.status === "pending").length,
-      appliedProposalsCount: proposals.filter((p) => p.status === "applied" || p.status === "approved").length,
-      totalRecordedInteractions: totalInteractions
-    },
-    chapterHeatmap,
-    errorDnaBreakdown,
-    chapterErrorDnaMatrix,
-    bottlenecks,
-    topSearches,
-    unmetSearchGaps,
-    focusHotspots,
-    proposals
-  };
-  if (options?.persistSnapshot) {
-    await adminDb.collection("cortex_collective_snapshots").doc("latest").set(
-      {
-        generatedAt,
-        summary: payload.summary,
-        chapterHeatmap: payload.chapterHeatmap,
-        errorDnaBreakdown: payload.errorDnaBreakdown,
-        bottlenecksCount: bottlenecks.length,
-        unmetSearchGapsCount: unmetSearchGaps.length
-      },
-      { merge: true }
-    );
-  }
-  return payload;
-}
-async function generateUpgradeProposalWithAi(params) {
-  if (!adminDb) {
-    throw new Error("Firestore Admin DB is unavailable");
-  }
-  const node = params.skillId ? getSkillNode(params.skillId) : void 0;
-  let lessonExcerpt = "";
-  if (params.targetType === "lesson" && params.targetId) {
-    try {
-      const lessonSnap = await adminDb.collection("lessons").doc(params.targetId).get();
-      if (lessonSnap.exists) {
-        const d = lessonSnap.data() || {};
-        lessonExcerpt = String(
-          d.structuredContent?.coreConcept || d.structuredContent?.detailedExplanation || d.content || d.description || ""
-        ).slice(0, 1800);
-      }
-    } catch {
-      lessonExcerpt = "";
-    }
-  }
-  const metricsSummary = JSON.stringify(params.metricsSnapshot);
-  const systemInstruction = `\u0623\u0646\u062A \u0643\u0628\u064A\u0631 \u0645\u0647\u0646\u062F\u0633\u064A \u0627\u0644\u0645\u0646\u0627\u0647\u062C \u0641\u064A \u0645\u0646\u0635\u0629 \xAB\u0645\u0650\u0639\u064A\u0627\u0631\xBB \u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A \u0627\u0644\u0639\u0644\u0645\u064A (\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0627\u0644\u0631\u0633\u0645\u064A).
-\u0645\u0647\u0645\u062A\u0643: \u062A\u0648\u0644\u064A\u062F \u0645\u0642\u062A\u0631\u062D \u062A\u0637\u0648\u064A\u0631 \u0645\u0646\u0647\u062C\u064A \u0630\u0627\u062A\u064A (Self-Healing Curriculum Patch) \u0639\u0627\u0644\u064A \u0627\u0644\u062F\u0642\u0629 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0623\u0643\u0627\u062F\u064A\u0645\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0645\u0639 \u0635\u064A\u0627\u063A\u0629 \u0631\u064A\u0627\u0636\u064A\u0629 \u0642\u064A\u0627\u0633\u064A\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 KaTeX ($...$ \u0648 $$...$$).
-
-\u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0625\u0644\u0632\u0627\u0645\u064A\u0629:
-1. \u0627\u0644\u062A\u0632\u0645 \u062D\u0635\u0631\u0627\u064B \u0628\u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0627\u0644\u0631\u0633\u0645\u064A \u0644\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A (\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629\u060C \u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629\u060C \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u060C \u0627\u0644\u062A\u0643\u0627\u0645\u0644\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629\u060C \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629).
-2. \u0627\u0633\u062A\u0646\u062F \u0641\u064A \u0627\u0644\u062A\u0634\u062E\u064A\u0635 (diagnosis) \u0645\u0628\u0627\u0634\u0631\u0629 \u0625\u0644\u0649 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0641\u0639\u0644\u064A\u0629 \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u062F\u0648\u0646 \u0627\u062E\u062A\u0644\u0627\u0642 \u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A.
-3. \u0627\u062C\u0639\u0644 improvedExplanationPatch \u0634\u0631\u062D\u0627\u064B \u0628\u062F\u064A\u0644\u0627\u064B \u0645\u0628\u0633\u0637\u0627\u064B + \u062A\u0634\u0628\u064A\u0647\u0627\u064B \u0628\u0635\u0631\u064A\u0627\u064B \u064A\u0633\u0647\u0644 \u0641\u0647\u0645\u0647 \u0645\u0646 \u0623\u0648\u0644 \u0642\u0631\u0627\u0621\u0629.
-4. \u0636\u0639 \u0641\u064A ministerialTrapWarning \u0627\u0644\u0641\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0627\u0644\u0623\u062E\u0637\u0631 \u0645\u0639 \u0645\u0642\u0627\u0631\u0646\u0629 \u0648\u0627\u0636\u062D\u0629 \u0628\u064A\u0646 \u0627\u0644\u062E\u0637\u0623 \u0648\u0627\u0644\u0635\u0648\u0627\u0628 \u0628\u0635\u064A\u063A\u0629 LaTeX.
-5. \u0623\u0646\u062A\u062C \u0628\u0627\u0644\u0636\u0628\u0637 \u0633\u0624\u0627\u0644\u064A\u0646 \u0642\u0635\u064A\u0631\u064A\u0646 \u0645\u0633\u062A\u0647\u062F\u0641\u064A\u0646 \u0641\u064A microDrillQuestions\u060C \u0644\u0643\u0644 \u0633\u0624\u0627\u0644 4 \u062E\u064A\u0627\u0631\u0627\u062A \u0645\u062A\u0642\u0646\u0629\u060C \u0648\u0625\u062C\u0627\u0628\u0629 \u0635\u062D\u064A\u062D\u0629 \u0645\u0637\u0627\u0628\u0642\u0629 \u062D\u0631\u0641\u064A\u0627\u064B \u0644\u0623\u062D\u062F \u0627\u0644\u062E\u064A\u0627\u0631\u0627\u062A\u060C \u0648\u062A\u0644\u0645\u064A\u062D \u0648\u062A\u0641\u0633\u064A\u0631 \u0645\u062E\u062A\u0635\u0631.`;
-  const userPrompt = `\u0646\u0648\u0639 \u0627\u0644\u0647\u062F\u0641: ${params.targetType === "search_gap" ? "\u0641\u062C\u0648\u0629 \u0628\u062D\u062B \u063A\u064A\u0631 \u0645\u063A\u0637\u0627\u0629" : params.targetType === "lesson" ? "\u0627\u062E\u062A\u0646\u0627\u0642 \u0641\u064A \u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A" : "\u0627\u062E\u062A\u0646\u0627\u0642 \u0641\u064A \u0633\u0624\u0627\u0644"}
-\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0647\u062F\u0641: ${params.targetTitle}
-${node ? `\u0627\u0644\u0645\u0647\u0627\u0631\u0629 \u0627\u0644\u0645\u0631\u062A\u0628\u0637\u0629: ${node.titleAr} \u2014 ${node.chapterTitleAr}` : ""}
-\u0627\u0644\u0645\u0624\u0634\u0631\u0627\u062A \u0627\u0644\u0633\u0644\u0648\u0643\u064A\u0629 \u0627\u0644\u0641\u0639\u0644\u064A\u0629: ${metricsSummary}
-${lessonExcerpt ? `\u0645\u0642\u062A\u0637\u0641 \u0645\u0646 \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0644\u062F\u0631\u0633:
-${lessonExcerpt}` : "\u0644\u0627 \u064A\u0648\u062C\u062F \u0634\u0631\u062D \u062D\u0627\u0644\u064A \u0645\u0631\u0641\u0648\u0639 \u2014 \u0627\u0642\u062A\u0631\u062D \u0645\u062D\u062A\u0648\u0649 \u062A\u0623\u0633\u064A\u0633\u064A\u0627\u064B \u062C\u062F\u064A\u062F\u0627\u064B."}
-
-\u0623\u0646\u062A\u062C \u0645\u0642\u062A\u0631\u062D \u0627\u0644\u062A\u0637\u0648\u064A\u0631 \u0627\u0644\u0643\u0627\u0645\u0644 \u0628\u0635\u064A\u063A\u0629 JSON \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629.`;
-  const result = await generateStructuredWithGemini({
-    systemInstruction,
-    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-    responseSchema: proposalResponseSchema,
-    thinkingLevel: import_genai15.ThinkingLevel.LOW,
-    timeoutMs: 5e4
-  });
-  const aiData = result.data;
-  const microDrills = Array.isArray(aiData.microDrillQuestions) ? aiData.microDrillQuestions.slice(0, 2).map((q) => ({
-    questionText: String(q.questionText || "").trim(),
-    options: Array.isArray(q.options) ? q.options.map((o) => String(o || "").trim()).filter(Boolean) : [],
-    correctAnswer: String(q.correctAnswer || "").trim(),
-    hint: String(q.hint || "").trim(),
-    explanation: String(q.explanation || "").trim()
-  })) : [];
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const docRef = adminDb.collection("cortex_upgrade_proposals").doc();
-  const proposalRecord = {
-    targetType: params.targetType,
-    targetId: params.targetId,
-    targetTitle: params.targetTitle,
-    ...params.skillId ? { skillId: params.skillId } : {},
-    ...node ? { chapterNumber: node.chapterNumber, chapterTitleAr: node.chapterTitleAr, chapterTitleEn: node.chapterTitleEn } : {},
-    title: String(aiData.title || `\u0645\u0642\u062A\u0631\u062D \u062A\u0637\u0648\u064A\u0631: ${params.targetTitle}`).trim(),
-    diagnosis: String(aiData.diagnosis || "").trim(),
-    improvedExplanationPatch: String(aiData.improvedExplanationPatch || "").trim(),
-    ministerialTrapWarning: {
-      trapTitle: String(aiData.ministerialTrapWarning?.trapTitle || "").trim(),
-      wrongApproachLatex: String(aiData.ministerialTrapWarning?.wrongApproachLatex || "").trim(),
-      rightApproachLatex: String(aiData.ministerialTrapWarning?.rightApproachLatex || "").trim(),
-      goldenRule: String(aiData.ministerialTrapWarning?.goldenRule || "").trim()
-    },
-    microDrillQuestions: microDrills,
-    metricsSnapshot: params.metricsSnapshot,
-    status: "pending",
-    createdAt: nowIso,
-    createdByRole: params.createdByRole,
-    updatedAt: nowIso,
-    modelUsed: result.modelUsed
-  };
-  await docRef.set(proposalRecord);
-  return {
-    id: docRef.id,
-    ...proposalRecord
-  };
-}
-async function applyProposalToCurriculum(params) {
-  if (!adminDb) {
-    throw new Error("Firestore Admin DB is unavailable");
-  }
-  const propRef = adminDb.collection("cortex_upgrade_proposals").doc(params.proposalId);
-  const propSnap = await propRef.get();
-  if (!propSnap.exists) {
-    const err = new Error("Proposal not found");
-    err.status = 404;
-    throw err;
-  }
-  const existing = propSnap.data();
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const merged = {
-    ...existing,
-    ...params.editedContent?.title ? { title: params.editedContent.title.trim() } : {},
-    ...params.editedContent?.diagnosis ? { diagnosis: params.editedContent.diagnosis.trim() } : {},
-    ...params.editedContent?.improvedExplanationPatch ? { improvedExplanationPatch: params.editedContent.improvedExplanationPatch.trim() } : {},
-    ...params.editedContent?.ministerialTrapWarning ? { ministerialTrapWarning: params.editedContent.ministerialTrapWarning } : {},
-    ...Array.isArray(params.editedContent?.microDrillQuestions) ? { microDrillQuestions: params.editedContent.microDrillQuestions.slice(0, 2) } : {},
-    updatedAt: nowIso,
-    reviewedByRole: params.reviewerRole,
-    reviewedAt: nowIso
-  };
-  let appliedToLessonId;
-  if (existing.targetType === "lesson" && existing.targetId) {
-    const lessonRef = adminDb.collection("lessons").doc(existing.targetId);
-    const lessonSnap = await lessonRef.get();
-    if (lessonSnap.exists) {
-      const lessonData = lessonSnap.data() || {};
-      const currentStructured = lessonData.structuredContent || {};
-      const currentLevels = currentStructured.explanationLevels || {};
-      const existingTraps = Array.isArray(currentStructured.ministerialTraps) ? currentStructured.ministerialTraps : [];
-      const existingQuiz = Array.isArray(currentStructured.miniQuiz) ? currentStructured.miniQuiz : [];
-      const nextTraps = merged.ministerialTrapWarning?.trapTitle ? [...existingTraps, merged.ministerialTrapWarning] : existingTraps;
-      const nextQuiz = merged.microDrillQuestions.length > 0 ? [...existingQuiz, ...merged.microDrillQuestions] : existingQuiz;
-      const updatedStructured = {
-        ...currentStructured,
-        explanationLevels: {
-          quick: currentLevels.quick || "",
-          simplified: merged.improvedExplanationPatch || currentLevels.simplified || "",
-          detailed: currentLevels.detailed || "",
-          advanced: currentLevels.advanced || ""
-        },
-        ministerialTraps: nextTraps,
-        miniQuiz: nextQuiz
-      };
-      const batch = adminDb.batch();
-      batch.set(
-        lessonRef,
-        {
-          structuredContent: updatedStructured,
-          updatedAt: nowIso
-        },
-        { merge: true }
-      );
-      appliedToLessonId = existing.targetId;
-      merged.status = "applied";
-      merged.appliedToLessonId = appliedToLessonId;
-      batch.set(propRef, merged, { merge: true });
-      await batch.commit();
-      return { id: propRef.id, ...merged };
-    }
-  }
-  merged.status = "approved";
-  await propRef.set(merged, { merge: true });
-  return { id: propRef.id, ...merged };
-}
-async function buildAnonymizedDktJsonl(maxRows = 5e3) {
-  if (!adminDb) {
-    throw new Error("Firestore Admin DB is unavailable");
-  }
-  const safeLimit = Math.min(Math.max(10, maxRows), 5e3);
-  const snap = await adminDb.collection("cortex_events").where("type", "==", "question_attempt_signal").limit(safeLimit).get();
-  const records = snap.docs.map((doc) => {
-    const d = doc.data() || {};
-    const p = d.payload || {};
-    const skillId = typeof p.skillId === "string" && p.skillId ? p.skillId : "unknown";
-    const node = getSkillNode(skillId);
-    return {
-      studentHash: String(d.actorHash || "anon"),
-      timestamp: safeNum(d.clientTs, Date.parse(String(d.serverTs || "")) || 0),
-      skillId,
-      chapterNumber: node?.chapterNumber ?? null,
-      prerequisites: node ? node.prerequisites : [],
-      isCorrect: p.isCorrect === true ? 1 : 0,
-      hesitationMs: Math.max(0, Math.round(safeNum(p.hesitationMs))),
-      hintUsed: p.hintUsed === true ? 1 : 0,
-      errorDna: typeof p.errorDna === "string" ? p.errorDna : null
-    };
-  }).sort((a, b) => a.studentHash.localeCompare(b.studentHash) || a.timestamp - b.timestamp);
-  const jsonl = records.map((r) => JSON.stringify(r)).join("\n");
-  return { jsonl, rowCount: records.length };
-}
-
-// server/routes/cortex.ts
+var import_firestore11 = require("firebase-admin/firestore");
 var cortexRouter = import_express16.default.Router();
 var CORTEX_PROFILES_COLLECTION = "cortex_student_profiles";
 var STAFF_PROFILE_READ_ROLES = /* @__PURE__ */ new Set(["teacher", "admin", "super_admin"]);
-var EPHEMERAL_FALLBACK_SALT = import_crypto6.default.randomBytes(32).toString("hex");
+var EPHEMERAL_FALLBACK_SALT = import_crypto7.default.randomBytes(32).toString("hex");
 var CORTEX_ANON_SALT = process.env.CORTEX_ANON_SALT || EPHEMERAL_FALLBACK_SALT;
 var SAFE_ID_RE = /^[a-zA-Z0-9_:\-]{1,80}$/;
 var EMAIL_RE2 = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
@@ -21909,10 +22661,10 @@ function scrubQuery(raw) {
   }).replace(/\s+/g, " ").trim().slice(0, 100);
 }
 function hashId(value, len = 24) {
-  return import_crypto6.default.createHash("sha256").update(value).digest("hex").slice(0, len);
+  return import_crypto7.default.createHash("sha256").update(value).digest("hex").slice(0, len);
 }
 function anonymizeActor(uid) {
-  return import_crypto6.default.createHmac("sha256", CORTEX_ANON_SALT).update(uid).digest("hex").slice(0, 24);
+  return import_crypto7.default.createHmac("sha256", CORTEX_ANON_SALT).update(uid).digest("hex").slice(0, 24);
 }
 cortexRouter.post("/events", cortexRateLimiter, async (req, res) => {
   if (!adminAuth || !adminDb) {
@@ -22120,10 +22872,10 @@ cortexRouter.post("/events", cortexRateLimiter, async (req, res) => {
         query: agg.query,
         normalizedQuery: agg.normalizedQuery,
         language: agg.language,
-        totalSearches: import_firestore10.FieldValue.increment(agg.totalSearches),
-        zeroResultCount: import_firestore10.FieldValue.increment(agg.zeroResultCount),
-        clickCount: import_firestore10.FieldValue.increment(agg.clickCount),
-        noClickCount: import_firestore10.FieldValue.increment(agg.noClickCount),
+        totalSearches: import_firestore11.FieldValue.increment(agg.totalSearches),
+        zeroResultCount: import_firestore11.FieldValue.increment(agg.zeroResultCount),
+        clickCount: import_firestore11.FieldValue.increment(agg.clickCount),
+        noClickCount: import_firestore11.FieldValue.increment(agg.noClickCount),
         ...agg.zeroResultCount > 0 ? { hasSearchGap: true } : {},
         lastSeenAt: nowIso
       },
@@ -22138,17 +22890,17 @@ cortexRouter.post("/events", cortexRateLimiter, async (req, res) => {
         entityType: f.entityType,
         entityId: f.entityId,
         ...f.skillId ? { skillId: f.skillId } : {},
-        rereadEvents: import_firestore10.FieldValue.increment(f.rereadEvents),
-        totalScrollBacks: import_firestore10.FieldValue.increment(f.totalScrollBacks),
-        totalDwellMs: import_firestore10.FieldValue.increment(f.totalDwellMs),
-        attemptsCount: import_firestore10.FieldValue.increment(f.attemptsCount),
-        wrongAttempts: import_firestore10.FieldValue.increment(f.wrongAttempts),
-        hintUses: import_firestore10.FieldValue.increment(f.hintUses),
-        totalHesitationMs: import_firestore10.FieldValue.increment(f.totalHesitationMs),
-        aiTutorEscalations: import_firestore10.FieldValue.increment(f.aiTutorEscalations),
-        examDropOffs: import_firestore10.FieldValue.increment(f.examDropOffs),
-        totalActiveSeconds: import_firestore10.FieldValue.increment(f.totalActiveSeconds),
-        confusionScore: import_firestore10.FieldValue.increment(f.confusionScoreDelta),
+        rereadEvents: import_firestore11.FieldValue.increment(f.rereadEvents),
+        totalScrollBacks: import_firestore11.FieldValue.increment(f.totalScrollBacks),
+        totalDwellMs: import_firestore11.FieldValue.increment(f.totalDwellMs),
+        attemptsCount: import_firestore11.FieldValue.increment(f.attemptsCount),
+        wrongAttempts: import_firestore11.FieldValue.increment(f.wrongAttempts),
+        hintUses: import_firestore11.FieldValue.increment(f.hintUses),
+        totalHesitationMs: import_firestore11.FieldValue.increment(f.totalHesitationMs),
+        aiTutorEscalations: import_firestore11.FieldValue.increment(f.aiTutorEscalations),
+        examDropOffs: import_firestore11.FieldValue.increment(f.examDropOffs),
+        totalActiveSeconds: import_firestore11.FieldValue.increment(f.totalActiveSeconds),
+        confusionScore: import_firestore11.FieldValue.increment(f.confusionScoreDelta),
         updatedAt: nowIso
       },
       { merge: true }
@@ -22489,6 +23241,111 @@ cortexRouter.get(
       return res.status(500).json({
         error: "\u062A\u0639\u0630\u0631 \u062A\u0635\u062F\u064A\u0631 \u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.",
         code: "CORTEX_EXPORT_FAILED"
+      });
+    }
+  }
+);
+var qaMemoryUpdateSchema = import_zod.z.object({
+  answerMarkdown: import_zod.z.string().trim().min(5).max(12e3).optional(),
+  status: import_zod.z.enum(["auto_cached", "teacher_verified", "flagged", "disabled"]).optional()
+});
+cortexRouter.get(
+  "/qa-memory",
+  authenticateFirebaseUser,
+  requireRoles(["admin", "super_admin", "teacher"]),
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: "QA memory storage is temporarily unavailable",
+        code: "CORTEX_UNAVAILABLE"
+      });
+    }
+    try {
+      const result = await listQaMemoryForAdmin({
+        status: typeof req.query.status === "string" ? req.query.status : "all",
+        search: typeof req.query.search === "string" ? req.query.search : ""
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      console.error("[Cortex] Failed to list QA memory:", err?.code || err?.message || "Error");
+      return res.status(500).json({
+        error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0630\u0627\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629.",
+        code: "QA_MEMORY_LIST_FAILED"
+      });
+    }
+  }
+);
+cortexRouter.patch(
+  "/qa-memory/:id",
+  authenticateFirebaseUser,
+  requireRoles(["admin", "super_admin", "teacher"]),
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: "QA memory storage is temporarily unavailable",
+        code: "CORTEX_UNAVAILABLE"
+      });
+    }
+    const id = String(req.params.id || "").trim();
+    if (!SAFE_ID_RE.test(id)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.", code: "INVALID_QA_ID" });
+    }
+    const parsed = qaMemoryUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "\u0628\u064A\u0627\u0646\u0627\u062A \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629.", code: "INVALID_QA_UPDATE" });
+    }
+    try {
+      const reviewerName = String(
+        req.user?.name || req.user?.email?.split("@")[0] || "\u0641\u0631\u064A\u0642 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u0623\u0643\u0627\u062F\u064A\u0645\u064A"
+      );
+      const entry = await updateQaMemoryEntry({
+        id,
+        answerMarkdown: parsed.data.answerMarkdown,
+        status: parsed.data.status,
+        reviewerName
+      });
+      return res.status(200).json({ entry });
+    } catch (err) {
+      const status = Number(err?.status || 500);
+      console.error("[Cortex] Failed to update QA memory:", err?.code || err?.message || "Error");
+      return res.status(status).json({
+        error: status === 404 ? "\u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0630\u0627\u0643\u0631\u0629." : "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629.",
+        code: "QA_MEMORY_UPDATE_FAILED"
+      });
+    }
+  }
+);
+cortexRouter.post(
+  "/qa-memory/:id/escalate-proposal",
+  authenticateFirebaseUser,
+  requireRoles(["admin", "super_admin", "teacher"]),
+  cortexProposalAiRateLimiter,
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: "QA memory storage is temporarily unavailable",
+        code: "CORTEX_UNAVAILABLE"
+      });
+    }
+    const id = String(req.params.id || "").trim();
+    if (!SAFE_ID_RE.test(id)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.", code: "INVALID_QA_ID" });
+    }
+    try {
+      const result = await escalateQaMemoryToProposal({
+        id,
+        reviewerRole: String(req.userRole || "admin")
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof AiEngineError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      const status = Number(err?.status || 500);
+      console.error("[Cortex] Failed to escalate QA memory:", err?.code || err?.message || "Error");
+      return res.status(status).json({
+        error: status === 404 ? "\u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0630\u0627\u0643\u0631\u0629." : "\u062A\u0639\u0630\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0633\u0624\u0627\u0644 \u0625\u0644\u0649 \u0645\u0642\u062A\u0631\u062D \u062A\u0637\u0648\u064A\u0631.",
+        code: "QA_MEMORY_ESCALATE_FAILED"
       });
     }
   }

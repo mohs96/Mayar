@@ -346,7 +346,8 @@ export function StudentAiTutor() {
   const handleSend = async (
     overrideText?: string,
     overrideMode?: TeachingMode,
-    overrideImage?: { dataUrl: string; mimeType: string }
+    overrideImage?: { dataUrl: string; mimeType: string },
+    forceFresh?: boolean
   ) => {
     const text = (overrideText ?? inputValue).trim();
     const imgToSend = overrideImage ?? attachedImage;
@@ -408,6 +409,7 @@ export function StudentAiTutor() {
         teachingMode: overrideMode || teachingMode,
         imageBase64: imgToSend?.dataUrl,
         mimeType: imgToSend?.mimeType,
+        ...(forceFresh ? { forceFresh: true } : {}),
       });
 
       const aiMessage: AiMessage = {
@@ -863,6 +865,13 @@ export function StudentAiTutor() {
                     </span>
                   )}
 
+                  {msg.role === 'ai' && sr?.qaMemoryStatus === 'teacher_verified' && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{isEn ? 'Verified by Miyar' : 'إجابة معتمدة من مِعيار'}</span>
+                    </div>
+                  )}
+
                   <div className={`prose prose-sm max-w-none ${msg.role === 'user' ? 'prose-invert' : 'prose-slate'}`}>
                     <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
                       {msg.content}
@@ -1042,6 +1051,19 @@ export function StudentAiTutor() {
                             >
                               <LineChart className="w-3.5 h-3.5 text-emerald-600" />
                               {isEn ? 'Plot function' : 'ارسم الدالة'}
+                            </button>
+                          )}
+                          {sr.cacheHit && idx > 0 && messages[idx - 1]?.role === 'user' && (
+                            <button
+                              type="button"
+                              disabled={isTyping}
+                              onClick={() =>
+                                handleSend(messages[idx - 1].content, 'simple', undefined, true)
+                              }
+                              className="px-2.5 py-1 rounded-md bg-white border border-[#8B85C9]/40 hover:bg-[#F3F1FA] text-[11px] font-semibold text-[#4D3C82] flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <Sparkles className="w-3 h-3 text-[#C76A15]" />
+                              {isEn ? 'Explain differently' : 'اشرح لي بأسلوب مختلف'}
                             </button>
                           )}
                         </div>

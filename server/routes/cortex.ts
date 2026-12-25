@@ -26,6 +26,11 @@ import {
   generateUpgradeProposalWithAi,
 } from '../services/cortexOptimizer';
 import { AiEngineError } from '../services/aiEngine/geminiClient';
+import {
+  escalateQaMemoryToProposal,
+  listQaMemoryForAdmin,
+  updateQaMemoryEntry,
+} from '../services/qaMemoryService';
 
 export const cortexRouter = express.Router();
 
@@ -899,6 +904,137 @@ cortexRouter.get(
       return res.status(500).json({
         error: 'تعذر تصدير مجموعة البيانات حالياً.',
         code: 'CORTEX_EXPORT_FAILED',
+      });
+    }
+  }
+);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SMART Q&A MEMORY ("ذاكرة مِعيار الذكية") MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════════
+
+const qaMemoryUpdateSchema = z.object({
+  answerMarkdown: z.string().trim().min(5).max(12_000).optional(),
+  status: z.enum(['auto_cached', 'teacher_verified', 'flagged', 'disabled']).optional(),
+});
+
+/**
+ * GET /api/cortex/qa-memory
+ * Lists cached Q&A memory entries sorted by hitCount + live token savings summary.
+ */
+cortexRouter.get(
+  '/qa-memory',
+  authenticateFirebaseUser,
+  requireRoles(['admin', 'super_admin', 'teacher']),
+  async (req: AuthenticatedRequest, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: 'QA memory storage is temporarily unavailable',
+        code: 'CORTEX_UNAVAILABLE',
+      });
+    }
+    try {
+      const result = await listQaMemoryForAdmin({
+        status: typeof req.query.status === 'string' ? req.query.status : 'all',
+        search: typeof req.query.search === 'string' ? req.query.search : '',
+      });
+      return res.status(200).json(result);
+    } catch (err: any) {
+      console.error('[Cortex] Failed to list QA memory:', err?.code || err?.message || 'Error');
+      return res.status(500).json({
+        error: 'تعذر تحميل ذاكرة الأسئلة الذكية.',
+        code: 'QA_MEMORY_LIST_FAILED',
+      });
+    }
+  }
+);
+
+/**
+ * PATCH /api/cortex/qa-memory/:id
+ * Allows teachers and admins to edit an answer, verify it as a golden answer
+ * (`teacher_verified`), flag, or disable it from cache lookup.
+ */
+cortexRouter.patch(
+  '/qa-memory/:id',
+  authenticateFirebaseUser,
+  requireRoles(['admin', 'super_admin', 'teacher']),
+  async (req: AuthenticatedRequest, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: 'QA memory storage is temporarily unavailable',
+        code: 'CORTEX_UNAVAILABLE',
+      });
+    }
+
+    const id = String(req.params.id || '').trim();
+    if (!SAFE_ID_RE.test(id)) {
+      return res.status(400).json({ error: 'معرّف السؤال غير صالح.', code: 'INVALID_QA_ID' });
+    }
+
+    const parsed = qaMemoryUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'بيانات تحديث الإجابة غير صالحة.', code: 'INVALID_QA_UPDATE' });
+    }
+
+    try {
+      const reviewerName = String(
+        req.user?.name || req.user?.email?.split('@')[0] || 'فريق مِعيار الأكاديمي'
+      );
+      const entry = await updateQaMemoryEntry({
+        id,
+        answerMarkdown: parsed.data.answerMarkdown,
+        status: parsed.data.status,
+        reviewerName,
+      });
+      return res.status(200).json({ entry });
+    } catch (err: any) {
+      const status = Number(err?.status || 500);
+      console.error('[Cortex] Failed to update QA memory:', err?.code || err?.message || 'Error');
+      return res.status(status).json({
+        error: status === 404 ? 'السؤال غير موجود في الذاكرة.' : 'تعذر تحديث الإجابة المحفوظة.',
+        code: 'QA_MEMORY_UPDATE_FAILED',
+      });
+    }
+  }
+);
+
+/**
+ * POST /api/cortex/qa-memory/:id/escalate-proposal
+ * Converts a recurring Q&A memory entry directly into a Self-Healing Curriculum Upgrade Proposal.
+ */
+cortexRouter.post(
+  '/qa-memory/:id/escalate-proposal',
+  authenticateFirebaseUser,
+  requireRoles(['admin', 'super_admin', 'teacher']),
+  cortexProposalAiRateLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    if (!adminDb) {
+      return res.status(503).json({
+        error: 'QA memory storage is temporarily unavailable',
+        code: 'CORTEX_UNAVAILABLE',
+      });
+    }
+
+    const id = String(req.params.id || '').trim();
+    if (!SAFE_ID_RE.test(id)) {
+      return res.status(400).json({ error: 'معرّف السؤال غير صالح.', code: 'INVALID_QA_ID' });
+    }
+
+    try {
+      const result = await escalateQaMemoryToProposal({
+        id,
+        reviewerRole: String(req.userRole || 'admin'),
+      });
+      return res.status(201).json(result);
+    } catch (err: any) {
+      if (err instanceof AiEngineError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      const status = Number(err?.status || 500);
+      console.error('[Cortex] Failed to escalate QA memory:', err?.code || err?.message || 'Error');
+      return res.status(status).json({
+        error: status === 404 ? 'السؤال غير موجود في الذاكرة.' : 'تعذر تحويل السؤال إلى مقترح تطوير.',
+        code: 'QA_MEMORY_ESCALATE_FAILED',
       });
     }
   }
