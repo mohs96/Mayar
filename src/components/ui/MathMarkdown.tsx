@@ -73,6 +73,11 @@ const SAFE_MARKDOWN_COMPONENTS = {
   ),
 };
 
+const INLINE_MARKDOWN_COMPONENTS = {
+  ...SAFE_MARKDOWN_COMPONENTS,
+  p: ({ children }: any) => <span className="inline">{children}</span>,
+};
+
 export function MathMarkdown({
   content,
   className = '',
@@ -88,13 +93,13 @@ export function MathMarkdown({
     return (
       <span
         dir={dir}
-        className={`${dir} inline miyar-math-inline [&_p]:inline [&_p]:m-0 ${className}`}
+        className={`${dir} inline miyar-math-inline ${className}`}
       >
         <ReactMarkdown
           remarkPlugins={[remarkMath, remarkGfm]}
           rehypePlugins={[rehypeKatex]}
           urlTransform={safeUrlTransform}
-          components={SAFE_MARKDOWN_COMPONENTS}
+          components={INLINE_MARKDOWN_COMPONENTS}
         >
           {prepared || ''}
         </ReactMarkdown>
