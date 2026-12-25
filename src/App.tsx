@@ -10,6 +10,8 @@ import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { RoleGuard } from './components/guards/RoleGuard';
 import { Home } from './pages/public/Home';
 import { Login } from './pages/public/Login';
+import { ParentLogin } from './pages/public/ParentLogin';
+import { StaffLogin } from './pages/public/StaffLogin';
 import { Activate } from './pages/public/Activate';
 import { PrivacyPolicy } from './pages/public/PrivacyPolicy';
 
@@ -110,8 +112,8 @@ export default function App() {
               {/* Public Routes */}
               <Route path="/" element={<Home />} />
               <Route path="/login" element={<Login />} />
-              <Route path="/login/parent" element={<Login />} />
-              <Route path="/login/staff" element={<Login />} />
+              <Route path="/login/parent" element={<ParentLogin />} />
+              <Route path="/login/staff" element={<StaffLogin />} />
               <Route path="/activate" element={<Activate />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
 

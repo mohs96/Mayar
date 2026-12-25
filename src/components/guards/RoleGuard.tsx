@@ -7,21 +7,32 @@ interface RoleGuardProps {
   allowedRoles: string[];
 }
 
+function getLoginRedirectForPath(pathname: string): string {
+  if (pathname.startsWith('/admin') || pathname.startsWith('/supervisor')) {
+    return '/login/staff';
+  }
+  if (pathname.startsWith('/parent')) {
+    return '/login/parent';
+  }
+  return '/login';
+}
+
 export function RoleGuard({ children, allowedRoles }: RoleGuardProps) {
   const { user, isAuthenticated, isLoading } = useAuthStore();
   const location = useLocation();
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 text-slate-600 font-cairo">
-        <div className="w-8 h-8 rounded-full border-2 border-primary-600 border-t-transparent animate-spin" />
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F8F7FC] text-[#4E4A6E] font-cairo">
+        <div className="w-8 h-8 rounded-full border-2 border-[#4D3C82] border-t-transparent animate-spin" />
         <span className="text-sm font-semibold">جاري التحميل...</span>
       </div>
     );
   }
 
   if (!isAuthenticated || !user) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    const loginPath = getLoginRedirectForPath(location.pathname);
+    return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
   if (!allowedRoles.includes(user.role)) {
@@ -67,11 +78,12 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const location = useLocation();
 
   if (isLoading) {
-    return <div className="min-h-screen flex items-center justify-center">جاري التحميل...</div>;
+    return <div className="min-h-screen flex items-center justify-center bg-[#F8F7FC] text-[#4E4A6E] font-cairo">جاري التحميل...</div>;
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    const loginPath = getLoginRedirectForPath(location.pathname);
+    return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
   return <>{children}</>;
