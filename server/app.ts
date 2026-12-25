@@ -14,6 +14,7 @@ import { drivePdfRouter } from './routes/drivePdfExtraction';
 import { studentsRouter } from './routes/students';
 import { uploadsRouter } from './routes/uploads';
 import { educationalFilesRouter } from './routes/educationalFiles';
+import { curriculumStructurerRouter } from './routes/curriculumStructurer';
 import { supabaseRouter } from './routes/supabase';
 import { cortexRouter } from './routes/cortex';
 import {
@@ -76,6 +77,7 @@ export function createApp(): express.Express {
   // Upload routers mounted before JSON parser & global rate limiter
   app.use('/api/uploads', uploadsRouter);
   app.use('/api/educational-files', educationalFilesRouter);
+  app.use('/api/curriculum-structurer', aiEndpointLimiter, curriculumStructurerRouter);
 
   app.use(express.json({ limit: process.env.VERCEL ? '4mb' : '35mb' }));
   app.use('/api', sanitizeIncomingPayloads);

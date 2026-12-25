@@ -198,6 +198,7 @@ export default function App() {
                 <Route path="teacher-dashboard" element={<TeacherDashboard />} />
                 <Route path="content-studio" element={<AdminContentStudio />} />
                 <Route path="files" element={<AdminEducationalFiles />} />
+                <Route path="educational-files" element={<AdminEducationalFiles />} />
                 <Route path="charts-studio" element={<StudentChartsStudio />} />
                 <Route path="live-translate" element={<LiveTranslatePage />} />
                 <Route path="analytics/students" element={<AdminStudentAnalytics />} />

@@ -50,8 +50,14 @@ export interface EducationalFileRecord {
 }
 
 export interface EducationalFilesSystemStatus {
+  enabled?: boolean;
+  studentPreviewsEnabled?: boolean;
   r2Configured: boolean;
   missingR2Keys: string[];
+  missingR2Env?: string[];
+  supabaseStorageReady?: boolean;
+  activeStorageProvider?: 'cloudflare_r2' | 'supabase' | 'none';
+  preferredStorageMode?: 'auto' | 'r2' | 'supabase';
   signedUrlTtlSeconds: number;
   supabaseConfigured: boolean;
   schemaReady: boolean;
@@ -80,6 +86,7 @@ export interface EducationalFileUploadMetadata {
   pageRange?: string;
   visibility: EducationalFileVisibility;
   replaceFileId?: string;
+  storageProvider?: 'cloudflare_r2' | 'supabase';
 }
 
 export interface EducationalFileUploadProgress {

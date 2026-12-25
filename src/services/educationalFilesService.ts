@@ -491,6 +491,21 @@ async function uploadViaChunkedFallback(params: {
   }
 }
 
+const DIRECT_UPLOAD_MAX_CLIENT_BYTES = 2.6 * 1024 * 1024;
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة بيانات الملف محلياً للرفع المباشر.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const educationalFilesService = {
   async getStatus(): Promise<EducationalFilesSystemStatus> {
     const token = await getActiveBearerToken();
@@ -543,6 +558,87 @@ export const educationalFilesService = {
     };
   },
 
+  async uploadFileDirect(
+    file: File,
+    metadata: EducationalFileUploadMetadata,
+    options?: {
+      onProgress?: (progress: EducationalFileUploadProgress) => void;
+      signal?: AbortSignal;
+      token?: string;
+      canonicalMime?: string;
+    }
+  ): Promise<{ file: EducationalFileRecord; replaced: boolean }> {
+    const totalBytes = file.size;
+    const token = options?.token || (await getActiveBearerToken());
+
+    options?.onProgress?.({
+      phase: 'uploading',
+      uploadedBytes: Math.round(totalBytes * 0.15),
+      totalBytes,
+      percent: 18,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      currentChunk: 1,
+      totalChunks: 1,
+      fileName: file.name,
+      stageLabel: 'جاري الرفع المباشر عبر الخادم إلى Supabase Storage (بدون مشاكل CORS)...',
+    });
+
+    const contentBase64 = await fileToBase64(file);
+
+    options?.onProgress?.({
+      phase: 'uploading',
+      uploadedBytes: Math.round(totalBytes * 0.55),
+      totalBytes,
+      percent: 58,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      currentChunk: 1,
+      totalChunks: 1,
+      fileName: file.name,
+      stageLabel: 'جاري حفظ الملف في التخزين السحابي الآمن (Supabase Storage)...',
+    });
+
+    const res = await fetch('/api/educational-files/upload-direct', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: file.type || options?.canonicalMime || 'application/octet-stream',
+        totalBytes,
+        contentBase64,
+        ...metadata,
+      }),
+      signal: options?.signal,
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.file) {
+      throw new Error(data?.error || 'تعذر رفع الملف عبر المسار المباشر الآمن.');
+    }
+
+    options?.onProgress?.({
+      phase: 'completed',
+      uploadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      currentChunk: 1,
+      totalChunks: 1,
+      fileName: file.name,
+      stageLabel: 'تم الحفظ في Supabase Storage وتوثيق البيانات بنجاح',
+    });
+
+    return {
+      file: data.file as EducationalFileRecord,
+      replaced: Boolean(data.replaced),
+    };
+  },
+
   async uploadFile(
     file: File,
     metadata: EducationalFileUploadMetadata,
@@ -569,6 +665,18 @@ export const educationalFilesService = {
     const validated = await validateEducationalFileLocally(file);
     const expectedSha256 = await computeQuickClientSha256IfSmall(file);
 
+    let token = await getActiveBearerToken();
+    const lastTokenAt = Date.now();
+
+    if (metadata.storageProvider === 'supabase' && totalBytes <= DIRECT_UPLOAD_MAX_CLIENT_BYTES) {
+      return this.uploadFileDirect(file, metadata, {
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+        token,
+        canonicalMime: validated.canonicalMime,
+      });
+    }
+
     options?.onProgress?.({
       phase: 'initializing',
       uploadedBytes: 0,
@@ -580,30 +688,29 @@ export const educationalFilesService = {
       totalChunks: 1,
       fileName: file.name,
       stageLabel: metadata.replaceFileId
-        ? 'جاري تهيئة رابط استبدال الملف المباشر عبر Cloudflare R2...'
-        : 'جاري تهيئة رابط الرفع المباشر إلى Cloudflare R2...',
+        ? 'جاري تهيئة رابط استبدال الملف الآمن...'
+        : 'جاري تهيئة رابط الرفع السحابي الآمن...',
     });
 
-    let token = await getActiveBearerToken();
-    const lastTokenAt = Date.now();
+    const requestPresign = async (extra?: { storageProvider?: 'supabase' }) =>
+      fetch('/api/educational-files/presign-upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || validated.canonicalMime,
+          totalBytes,
+          ...metadata,
+          ...(extra?.storageProvider ? { storageProvider: extra.storageProvider } : {}),
+        }),
+        signal: options?.signal,
+      });
 
-    // Primary stateless flow: presign-upload -> direct R2 PUT -> confirm-upload
-    const presignRes = await fetch('/api/educational-files/presign-upload', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fileName: file.name,
-        mimeType: file.type || validated.canonicalMime,
-        totalBytes,
-        ...metadata,
-      }),
-      signal: options?.signal,
-    });
+    const presignRes = await requestPresign();
 
-    // Fall back to legacy chunked upload only when presigned route is unavailable on an older local server
     if (presignRes.status === 404 || presignRes.status === 405 || presignRes.status === 501) {
       return uploadViaChunkedFallback({
         file,
@@ -616,37 +723,86 @@ export const educationalFilesService = {
       });
     }
 
-    const presignData = await presignRes.json().catch(() => ({}));
+    let presignData = await presignRes.json().catch(() => ({}));
     if (!presignRes.ok || !presignData?.uploadUrl || !presignData?.uploadToken) {
-      throw new Error(presignData?.error || 'تعذر تهيئة رابط الرفع المباشر إلى Cloudflare R2.');
+      if (totalBytes <= DIRECT_UPLOAD_MAX_CLIENT_BYTES) {
+        return this.uploadFileDirect(file, metadata, {
+          onProgress: options?.onProgress,
+          signal: options?.signal,
+          token,
+          canonicalMime: validated.canonicalMime,
+        });
+      }
+      throw new Error(presignData?.error || 'تعذر تهيئة رابط الرفع السحابي الآمن.');
     }
 
-    const startedAt = Date.now();
-    await putFileToPresignedR2WithXhr({
-      uploadUrl: String(presignData.uploadUrl),
-      file,
-      requiredHeaders: presignData.requiredHeaders || { 'Content-Type': validated.canonicalMime },
-      signal: options?.signal,
-      onProgress: (loadedBytes) => {
-        const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
-        const speed = loadedBytes / elapsed;
-        const eta = speed > 0 ? Math.max(0, (totalBytes - loadedBytes) / speed) : null;
-        const percent = Math.min(92, Math.max(3, Math.round((loadedBytes / totalBytes) * 92)));
+    const activeProviderLabel =
+      presignData.storageProvider === 'supabase' ? 'Supabase Storage' : 'Cloudflare R2';
 
-        options?.onProgress?.({
-          phase: 'uploading',
-          uploadedBytes: loadedBytes,
-          totalBytes,
-          percent,
-          speedBytesPerSec: speed,
-          etaSeconds: eta,
-          currentChunk: 1,
-          totalChunks: 1,
-          fileName: file.name,
-          stageLabel: 'جاري الرفع المباشر الآمن إلى Cloudflare R2...',
+    const putToUrl = async (label: string) => {
+      const startedAt = Date.now();
+      await putFileToPresignedR2WithXhr({
+        uploadUrl: String(presignData.uploadUrl),
+        file,
+        requiredHeaders: presignData.requiredHeaders || { 'Content-Type': validated.canonicalMime },
+        signal: options?.signal,
+        onProgress: (loadedBytes) => {
+          const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+          const speed = loadedBytes / elapsed;
+          const eta = speed > 0 ? Math.max(0, (totalBytes - loadedBytes) / speed) : null;
+          const percent = Math.min(92, Math.max(3, Math.round((loadedBytes / totalBytes) * 92)));
+          options?.onProgress?.({
+            phase: 'uploading',
+            uploadedBytes: loadedBytes,
+            totalBytes,
+            percent,
+            speedBytesPerSec: speed,
+            etaSeconds: eta,
+            currentChunk: 1,
+            totalChunks: 1,
+            fileName: file.name,
+            stageLabel: `جاري الرفع الآمن إلى ${label}...`,
+          });
+        },
+      });
+    };
+
+    try {
+      await putToUrl(activeProviderLabel);
+    } catch (uploadErr: any) {
+      if (uploadErr?.name === 'AbortError') throw uploadErr;
+
+      if (presignData.storageProvider !== 'supabase') {
+        if (totalBytes <= DIRECT_UPLOAD_MAX_CLIENT_BYTES) {
+          return this.uploadFileDirect(file, metadata, {
+            onProgress: options?.onProgress,
+            signal: options?.signal,
+            token,
+            canonicalMime: validated.canonicalMime,
+          });
+        }
+        const sbPresignRes = await requestPresign({ storageProvider: 'supabase' });
+        const sbPresignData = await sbPresignRes.json().catch(() => ({}));
+        if (sbPresignRes.ok && sbPresignData?.uploadUrl && sbPresignData?.uploadToken) {
+          presignData = sbPresignData;
+          await putToUrl('Supabase Storage (تحويل تلقائي)');
+        } else {
+          throw uploadErr;
+        }
+      } else if (totalBytes <= DIRECT_UPLOAD_MAX_CLIENT_BYTES) {
+        return this.uploadFileDirect(file, metadata, {
+          onProgress: options?.onProgress,
+          signal: options?.signal,
+          token,
+          canonicalMime: validated.canonicalMime,
         });
-      },
-    });
+      } else {
+        throw uploadErr;
+      }
+    }
+
+    const finalProviderLabel =
+      presignData.storageProvider === 'supabase' ? 'Supabase Storage' : 'Cloudflare R2';
 
     options?.onProgress?.({
       phase: 'verifying_r2',
@@ -658,7 +814,7 @@ export const educationalFilesService = {
       currentChunk: 1,
       totalChunks: 1,
       fileName: file.name,
-      stageLabel: 'جاري التحقق من الملف في Cloudflare R2 وحفظه في Supabase...',
+      stageLabel: `جاري التحقق من الملف في ${finalProviderLabel} وتوثيقه في قاعدة البيانات...`,
     });
 
     if (Date.now() - lastTokenAt > 25 * 60 * 1000) {
@@ -687,7 +843,7 @@ export const educationalFilesService = {
 
     const confirmData = await confirmRes.json().catch(() => ({}));
     if (!confirmRes.ok || !confirmData?.file) {
-      throw new Error(confirmData?.error || 'تعذر تأكيد حفظ الملف في Cloudflare R2 و Supabase.');
+      throw new Error(confirmData?.error || `تعذر تأكيد حفظ الملف في ${finalProviderLabel} وقاعدة البيانات.`);
     }
 
     options?.onProgress?.({
@@ -700,7 +856,7 @@ export const educationalFilesService = {
       currentChunk: 1,
       totalChunks: 1,
       fileName: file.name,
-      stageLabel: 'تم الرفع المباشر والتخزين في R2 والتوثيق في Supabase بنجاح',
+      stageLabel: `تم الرفع والتخزين في ${finalProviderLabel} والتوثيق بنجاح`,
     });
 
     return {

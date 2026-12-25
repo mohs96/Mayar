@@ -34,7 +34,7 @@ __export(app_exports, {
   default: () => app_default
 });
 module.exports = __toCommonJS(app_exports);
-var import_express17 = __toESM(require("express"), 1);
+var import_express18 = __toESM(require("express"), 1);
 var import_path2 = __toESM(require("path"), 1);
 
 // server/routes/aiTutor.ts
@@ -4839,7 +4839,7 @@ aiTutorRouter.post("/tts", async (req, res) => {
   if (!text || typeof text !== "string") return res.status(400).json({ error: "\u0627\u0644\u0646\u0635 \u0645\u0637\u0644\u0648\u0628." });
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0648\u062A\u064A\u0629 \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
-  const cleanText2 = text.replace(/\$+/g, "").slice(0, 700);
+  const cleanText3 = text.replace(/\$+/g, "").slice(0, 700);
   const ttsAttempts = [
     {
       model: TTS_GEMINI_MODEL,
@@ -4873,7 +4873,7 @@ aiTutorRouter.post("/tts", async (req, res) => {
           contents: [
             {
               role: "user",
-              parts: [{ text: cleanText2 }]
+              parts: [{ text: cleanText3 }]
             }
           ],
           config: attempt.config
@@ -20227,7 +20227,7 @@ studentsRouter.get(
 );
 
 // server/routes/educationalFiles.ts
-var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var import_node_crypto4 = __toESM(require("node:crypto"), 1);
 var import_express14 = __toESM(require("express"), 1);
 var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_os = __toESM(require("node:os"), 1);
@@ -20245,27 +20245,44 @@ function cleanEnvValue(raw) {
   }
   return value;
 }
+function stripRepeatedProtocols(input) {
+  let out = input.trim();
+  while (/^https?:\/\//i.test(out)) {
+    out = out.replace(/^https?:\/\//i, "").trim();
+  }
+  out = out.replace(/^https?:\/+/i, "").replace(/^https?:/i, "").trim();
+  return out;
+}
 function normalizeAccountId(rawAccountId) {
   let cleaned = cleanEnvValue(rawAccountId);
   if (!cleaned) return "";
-  cleaned = cleaned.replace(/^https?:\/\//i, "");
-  cleaned = cleaned.split("/")[0] || "";
+  cleaned = stripRepeatedProtocols(cleaned);
+  cleaned = cleaned.split(/[/?#]/)[0] || "";
   cleaned = cleaned.replace(/\.r2\.cloudflarestorage\.com$/i, "");
-  return cleaned.trim();
+  cleaned = cleaned.replace(/\.eu\.r2\.cloudflarestorage\.com$/i, "");
+  cleaned = cleaned.trim();
+  if (!cleaned || !/^[a-zA-Z0-9-]+$/.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
 }
 function normalizeR2Endpoint(rawEndpoint, normalizedAccountId, bucketName) {
   const cleanedEndpoint = cleanEnvValue(rawEndpoint);
   if (!cleanedEndpoint) {
     return normalizedAccountId ? `https://${normalizedAccountId}.r2.cloudflarestorage.com` : "";
   }
-  let candidate = cleanedEndpoint.replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(candidate)) {
-    candidate = `https://${candidate}`;
+  const stripped = stripRepeatedProtocols(cleanedEndpoint).replace(/\/+$/, "");
+  if (!stripped) {
+    return normalizedAccountId ? `https://${normalizedAccountId}.r2.cloudflarestorage.com` : "";
   }
+  const candidate = `https://${stripped}`;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return candidate;
+      return "";
+    }
+    if (!parsed.hostname || parsed.hostname === "https" || parsed.hostname === "http") {
+      return "";
     }
     if (/\.r2\.cloudflarestorage\.com$/i.test(parsed.hostname)) {
       return parsed.origin;
@@ -20277,7 +20294,7 @@ function normalizeR2Endpoint(rawEndpoint, normalizedAccountId, bucketName) {
     }
     return `${parsed.origin}${pathname}`.replace(/\/+$/, "");
   } catch {
-    return candidate;
+    return "";
   }
 }
 function readR2Env() {
@@ -20502,6 +20519,151 @@ async function createPresignedR2UploadUrl(params) {
   };
 }
 
+// server/lib/supabaseStorage.ts
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var SUPABASE_STORAGE_BUCKET = "educational-files";
+var SUPABASE_BUCKET_DB_MARKER = "supabase-storage";
+function getPreferredStorageMode() {
+  const raw = String(process.env.STORAGE_PROVIDER || "auto").trim().toLowerCase();
+  if (raw === "supabase") return "supabase";
+  if (raw === "r2" || raw === "cloudflare_r2") return "r2";
+  return "auto";
+}
+function isSupabaseStoredFile(row) {
+  const bucket = String(row.r2_bucket || "").trim().toLowerCase();
+  const key = String(row.r2_object_key || "").trim();
+  const provider = String(row.storage_provider || "").trim().toLowerCase();
+  return bucket === SUPABASE_BUCKET_DB_MARKER || provider === "supabase" || key.startsWith("sb://") || /^educational-files\/(pdf|docx|image)\/sb-[a-z0-9_-]*\//.test(key);
+}
+function resolveSupabaseObjectPath(objectKey) {
+  return String(objectKey || "").replace(/^sb:\/\//, "").replace(/^\/+/, "");
+}
+function buildSupabaseObjectKey(params) {
+  const rawKey = buildR2ObjectKey({
+    category: params.category,
+    subjectName: params.subjectName,
+    sanitizedFileName: params.sanitizedFileName
+  });
+  const parts = rawKey.split("/");
+  if (parts.length >= 5) {
+    const cleanSlug = (parts[2] || "general").replace(/^sb-/, "").slice(0, 29);
+    parts[2] = `sb-${cleanSlug || "general"}`;
+    const candidate = parts.join("/");
+    if (isValidR2ObjectKey(candidate)) {
+      return candidate;
+    }
+  }
+  const now = /* @__PURE__ */ new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const safeName = params.sanitizedFileName.replace(/[^A-Za-z0-9._-]/g, "_") || "file.pdf";
+  return `educational-files/${params.category}/sb-general/${ym}/${import_node_crypto3.default.randomUUID()}-${safeName}`;
+}
+var bucketReadyUntilMs = 0;
+async function ensureSupabaseStorageBucket(supabaseAdmin) {
+  if (Date.now() < bucketReadyUntilMs) {
+    return;
+  }
+  const { data: buckets, error: listErr } = await supabaseAdmin.storage.listBuckets();
+  if (listErr) {
+    throw new Error(`\u062A\u0639\u0630\u0631 \u0641\u062D\u0635 \u0645\u0633\u0627\u062D\u0627\u062A \u062A\u062E\u0632\u064A\u0646 Supabase Storage: ${listErr.message}`);
+  }
+  const exists = Array.isArray(buckets) && buckets.some((b) => b.name === SUPABASE_STORAGE_BUCKET);
+  if (!exists) {
+    const { error: createErr } = await supabaseAdmin.storage.createBucket(
+      SUPABASE_STORAGE_BUCKET,
+      {
+        public: false
+      }
+    );
+    if (createErr && !/already exists|duplicate/i.test(createErr.message)) {
+      throw new Error(`\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 ${SUPABASE_STORAGE_BUCKET}: ${createErr.message}`);
+    }
+  }
+  bucketReadyUntilMs = Date.now() + 10 * 60 * 1e3;
+}
+async function uploadBufferToSupabaseStorage(supabaseAdmin, params) {
+  await ensureSupabaseStorageBucket(supabaseAdmin);
+  const path5 = resolveSupabaseObjectPath(params.objectKey);
+  const { error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).upload(path5, params.buffer, {
+    contentType: params.mimeType,
+    upsert: true,
+    cacheControl: "3600"
+  });
+  if (error) {
+    throw new Error(`\u0641\u0634\u0644 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 Supabase Storage: ${error.message}`);
+  }
+  const etag = import_node_crypto3.default.createHash("md5").update(params.buffer).digest("hex");
+  return {
+    bucket: SUPABASE_BUCKET_DB_MARKER,
+    objectKey: params.objectKey,
+    path: path5,
+    etag
+  };
+}
+async function createSignedSupabaseUploadUrl(supabaseAdmin, params) {
+  await ensureSupabaseStorageBucket(supabaseAdmin);
+  const path5 = resolveSupabaseObjectPath(params.objectKey);
+  const { data, error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).createSignedUploadUrl(path5, { upsert: true });
+  if (error || !data?.signedUrl) {
+    throw new Error(error?.message || "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0624\u0642\u062A \u0641\u064A Supabase Storage.");
+  }
+  const expiresInSeconds = 600;
+  return {
+    signedUrl: data.signedUrl,
+    objectKey: params.objectKey,
+    path: path5,
+    expiresInSeconds,
+    expiresAt: new Date(Date.now() + expiresInSeconds * 1e3).toISOString()
+  };
+}
+async function headObjectInSupabaseStorage(supabaseAdmin, objectKey) {
+  await ensureSupabaseStorageBucket(supabaseAdmin);
+  const path5 = resolveSupabaseObjectPath(objectKey);
+  const lastSlash = path5.lastIndexOf("/");
+  const folder = lastSlash >= 0 ? path5.slice(0, lastSlash) : "";
+  const fileName = lastSlash >= 0 ? path5.slice(lastSlash + 1) : path5;
+  const { data, error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).list(folder, { limit: 100, search: fileName });
+  if (error) {
+    throw new Error(`\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0648\u062C\u0648\u062F \u0627\u0644\u0645\u0644\u0641 \u0641\u064A Supabase Storage: ${error.message}`);
+  }
+  const match = Array.isArray(data) ? data.find((item) => item.name === fileName) : void 0;
+  if (!match) {
+    return { exists: false };
+  }
+  const metaSize = Number(match.metadata?.size);
+  const etag = typeof match.metadata?.eTag === "string" ? String(match.metadata.eTag).replace(/"/g, "") : typeof match.id === "string" ? match.id : null;
+  return {
+    exists: true,
+    contentLength: Number.isFinite(metaSize) && metaSize > 0 ? metaSize : void 0,
+    etag
+  };
+}
+async function createSignedSupabaseDownloadUrl(supabaseAdmin, params) {
+  await ensureSupabaseStorageBucket(supabaseAdmin);
+  const path5 = resolveSupabaseObjectPath(params.objectKey);
+  const ttl = Math.min(900, Math.max(60, Number(params.expiresInSeconds || 300) || 300));
+  const { data, error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).createSignedUrl(path5, ttl, {
+    download: params.disposition === "attachment" ? params.fileName || true : false
+  });
+  if (error || !data?.signedUrl) {
+    throw new Error(error?.message || "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0631\u0627\u0628\u0637 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u0624\u0642\u062A \u0645\u0646 Supabase Storage.");
+  }
+  return {
+    url: data.signedUrl,
+    expiresInSeconds: ttl,
+    expiresAt: new Date(Date.now() + ttl * 1e3).toISOString()
+  };
+}
+async function deleteObjectFromSupabaseStorage(supabaseAdmin, objectKey) {
+  if (!objectKey) return;
+  await ensureSupabaseStorageBucket(supabaseAdmin);
+  const path5 = resolveSupabaseObjectPath(objectKey);
+  const { error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).remove([path5]);
+  if (error) {
+    throw new Error(`\u062A\u0639\u0630\u0631 \u062D\u0630\u0641 \u0627\u0644\u0645\u0644\u0641 \u0645\u0646 Supabase Storage: ${error.message}`);
+  }
+}
+
 // server/routes/educationalFiles.ts
 var CHUNK_SIZE_BYTES2 = 4 * 1024 * 1024;
 var MAX_CHUNK_BYTES2 = 16 * 1024 * 1024;
@@ -20646,12 +20808,12 @@ if (!process.env.VERCEL) {
   r2CleanupTimer.unref?.();
 }
 function getPresignSigningSecret() {
-  const secret = String(process.env.R2_SECRET_ACCESS_KEY || "").trim() || String(process.env.SUPABASE_SECRET_KEY || "").trim() || import_node_crypto3.default.randomBytes(32).toString("hex");
-  return import_node_crypto3.default.createHash("sha256").update(`mear-presign:${secret}`).digest();
+  const secret = String(process.env.R2_SECRET_ACCESS_KEY || "").trim() || String(process.env.SUPABASE_SECRET_KEY || "").trim() || import_node_crypto4.default.randomBytes(32).toString("hex");
+  return import_node_crypto4.default.createHash("sha256").update(`mear-presign:${secret}`).digest();
 }
 function signPresignToken(payload) {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = import_node_crypto3.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
+  const sig = import_node_crypto4.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
   return `${encoded}.${sig}`;
 }
 function verifyPresignToken(token) {
@@ -20660,10 +20822,10 @@ function verifyPresignToken(token) {
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
-  const expectedSig = import_node_crypto3.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
+  const expectedSig = import_node_crypto4.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !import_node_crypto3.default.timingSafeEqual(a, b)) return null;
+  if (a.length !== b.length || !import_node_crypto4.default.timingSafeEqual(a, b)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
     if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
@@ -20717,7 +20879,7 @@ var PUBLIC_FILE_COLUMN_LIST = [
   "updated_at"
 ];
 var PUBLIC_FILE_COLUMNS = PUBLIC_FILE_COLUMN_LIST.join(", ");
-var INTERNAL_MUTATION_FETCH_COLUMNS = "id, title, subject_name, source_name, original_filename, visibility, uploaded_by_uid, r2_object_key, version";
+var INTERNAL_MUTATION_FETCH_COLUMNS = "id, title, subject_name, source_name, original_filename, visibility, uploaded_by_uid, r2_bucket, r2_object_key, version";
 var INTERNAL_SIGNED_URL_FETCH_COLUMNS = "id, original_filename, sanitized_filename, file_category, file_extension, mime_type, storage_provider, r2_bucket, r2_object_key, is_private, integrity_verified, visibility, version, uploaded_by_uid";
 function isEducationalFilesEnabled() {
   return String(process.env.EDUCATIONAL_FILES_ENABLED || "").trim().toLowerCase() === "true";
@@ -20740,17 +20902,28 @@ function validateStoredFileForSignedUrl(fileRow, expectedBucket) {
   if (!fileRow) {
     return { ok: false, reason: "missing_row" };
   }
-  if (fileRow.storage_provider !== "cloudflare_r2") {
+  const isSb = isSupabaseStoredFile(fileRow);
+  if (fileRow.storage_provider !== "cloudflare_r2" && !isSb) {
     return { ok: false, reason: "invalid_storage_provider" };
   }
   if (fileRow.is_private !== true) {
     return { ok: false, reason: "object_not_private" };
   }
-  if (!expectedBucket || fileRow.r2_bucket !== expectedBucket) {
-    return { ok: false, reason: "bucket_mismatch" };
-  }
-  if (!isValidR2ObjectKey(fileRow.r2_object_key)) {
-    return { ok: false, reason: "invalid_object_key" };
+  if (isSb) {
+    if (fileRow.r2_bucket && fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER && fileRow.r2_bucket !== expectedBucket) {
+      return { ok: false, reason: "bucket_mismatch" };
+    }
+    const rawKey = String(fileRow.r2_object_key || "");
+    if (!rawKey || !rawKey.startsWith("sb://") && !isValidR2ObjectKey(rawKey)) {
+      return { ok: false, reason: "invalid_object_key" };
+    }
+  } else {
+    if (!expectedBucket || fileRow.r2_bucket !== expectedBucket) {
+      return { ok: false, reason: "bucket_mismatch" };
+    }
+    if (!isValidR2ObjectKey(fileRow.r2_object_key)) {
+      return { ok: false, reason: "invalid_object_key" };
+    }
   }
   if (!isCanonicalMimeForRecord({
     fileCategory: fileRow.file_category,
@@ -20995,10 +21168,16 @@ function createEducationalFilesRouter(deps = {}) {
     (_req, res) => {
       const r2Status = resolveR2Status();
       const missingR2Env = Array.isArray(r2Status.missingEnvNames) ? r2Status.missingEnvNames : Array.isArray(r2Status.missingKeys) ? r2Status.missingKeys : [];
+      const supabaseStorageReady = Boolean(resolveSupabase());
+      const preferredMode = getPreferredStorageMode();
+      const activeStorageProvider = preferredMode === "supabase" && supabaseStorageReady ? "supabase" : r2Status.configured ? "cloudflare_r2" : supabaseStorageReady ? "supabase" : "none";
       return res.json({
         enabled: checkEnabled(),
         studentPreviewsEnabled: checkPreviewsEnabled(),
         r2Configured: Boolean(r2Status.configured),
+        supabaseStorageReady,
+        activeStorageProvider,
+        preferredStorageMode: preferredMode,
         missingR2Env,
         allowedExtensions: ALLOWED_EXTENSIONS_LIST,
         limits: {
@@ -21118,22 +21297,15 @@ function createEducationalFilesRouter(deps = {}) {
     }
   );
   router.post(
-    "/presign-upload",
-    import_express14.default.json({ limit: "128kb" }),
+    "/upload-direct",
+    import_express14.default.json({ limit: process.env.VERCEL ? "4mb" : "25mb" }),
     requirePlatformRoles(["teacher", "admin"]),
     async (req, res) => {
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        const missingR2Env = Array.isArray(r2.missingEnvNames) ? r2.missingEnvNames : r2.missingKeys;
-        return res.status(503).json({
-          error: "\u0625\u0639\u062F\u0627\u062F\u0627\u062A Cloudflare R2 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
-          code: "R2_NOT_CONFIGURED",
-          missingR2Env
-        });
-      }
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
-        return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+        return res.status(503).json({
+          error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u064A (Supabase) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645."
+        });
       }
       const user = req.platformUser;
       const actorRole = resolveVerifiedActorRole(user);
@@ -21141,6 +21313,228 @@ function createEducationalFilesRouter(deps = {}) {
         return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
       }
       const body = req.body || {};
+      const rawBase64 = typeof body.contentBase64 === "string" ? body.contentBase64 : "";
+      const cleanedBase64 = rawBase64.includes(",") ? rawBase64.slice(rawBase64.indexOf(",") + 1).replace(/\s+/g, "") : rawBase64.replace(/\s+/g, "");
+      if (!cleanedBase64) {
+        return res.status(400).json({ error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0641\u0627\u0631\u063A\u0629." });
+      }
+      const fileBuffer = Buffer.from(cleanedBase64, "base64");
+      if (fileBuffer.length <= 0) {
+        return res.status(400).json({ error: "\u062A\u0639\u0630\u0631 \u0641\u0643 \u062A\u0631\u0645\u064A\u0632 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639." });
+      }
+      const validation = validateDeclaredFile({
+        fileName: String(body.fileName || ""),
+        mimeType: String(body.mimeType || ""),
+        totalBytes: fileBuffer.length
+      });
+      if ("error" in validation) {
+        return res.status(validation.status).json({ error: validation.error });
+      }
+      if (!verifyMagicHeader(validation.rule.extension, fileBuffer)) {
+        return res.status(400).json({
+          error: `\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0633\u0644\u0627\u0645\u0629 \u062A\u0631\u0648\u064A\u0633\u0629 \u0627\u0644\u0645\u0644\u0641 "${validation.originalFileName}" \u0644\u0635\u064A\u063A\u0629 ${validation.rule.extension.toUpperCase()}.`
+        });
+      }
+      let replaceFileId = null;
+      let replaceExpectedVersion = null;
+      let existingRow = null;
+      if (body.replaceFileId) {
+        try {
+          replaceFileId = assertValidUuid(body.replaceFileId);
+        } catch {
+          return res.status(400).json({ error: "\u0645\u0639\u0631\u0641 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0633\u062A\u0647\u062F\u0641 \u0644\u0644\u0627\u0633\u062A\u0628\u062F\u0627\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+        }
+        const parsedExpected = parseOptionalExpectedVersion(body.expectedVersion);
+        if (!parsedExpected.ok) {
+          return res.status(400).json({ code: "INVALID_EXPECTED_VERSION", error: parsedExpected.error });
+        }
+        replaceExpectedVersion = parsedExpected.value ?? null;
+        const { data: foundRow, error: fetchErr } = await supabaseAdmin.from("educational_files").select(INTERNAL_MUTATION_FETCH_COLUMNS).eq("id", replaceFileId).maybeSingle();
+        if (fetchErr || !foundRow) {
+          return res.status(fetchErr ? 500 : 404).json({
+            error: fetchErr ? "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0633\u062A\u0647\u062F\u0641 \u0644\u0644\u0627\u0633\u062A\u0628\u062F\u0627\u0644." : "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0627\u0633\u062A\u0628\u062F\u0627\u0644\u0647 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F."
+          });
+        }
+        if (!canMutateFile(user, foundRow)) {
+          return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0627\u0633\u062A\u0628\u062F\u0627\u0644 \u0647\u0630\u0627 \u0627\u0644\u0645\u0644\u0641." });
+        }
+        existingRow = foundRow;
+      }
+      const subjectName = cleanText(body.subjectName, 120) || "\u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A)";
+      const topic = cleanText(body.topic, 160) || "\u0639\u0627\u0645";
+      const sourceName = cleanText(body.sourceName, 160) || "\u0627\u0644\u0645\u0635\u062F\u0631 \u0627\u0644\u0631\u0633\u0645\u064A";
+      const rawSourceType = cleanText(body.sourceType, 40) || "textbook";
+      const sourceType = VALID_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : "other";
+      const rawVisibility = cleanText(body.visibility, 20) || "published";
+      const visibility = VALID_VISIBILITIES.has(rawVisibility) ? rawVisibility : "published";
+      const title = cleanText(body.title, 200) || cleanText(validation.originalFileName.replace(/\.[^.]+$/, ""), 200) || "\u0645\u0644\u0641 \u062A\u0639\u0644\u064A\u0645\u064A";
+      const objectKey = buildSupabaseObjectKey({
+        category: validation.rule.category,
+        subjectName,
+        sanitizedFileName: validation.sanitizedFileName
+      });
+      const checksumSha256 = import_node_crypto4.default.createHash("sha256").update(fileBuffer).digest("hex");
+      try {
+        const uploaded = await uploadBufferToSupabaseStorage(supabaseAdmin, {
+          objectKey,
+          buffer: fileBuffer,
+          mimeType: validation.rule.canonicalMime
+        });
+        const safeAuditMetadata = buildSafeAuditMetadata({
+          uploadId: import_node_crypto4.default.randomUUID(),
+          uploadMode: "direct_supabase_storage"
+        });
+        if (replaceFileId && existingRow) {
+          const { data: rpcData, error: rpcErr2 } = await supabaseAdmin.rpc(
+            "edu_file_replace_with_audit",
+            {
+              p_file_id: replaceFileId,
+              p_expected_version: replaceExpectedVersion ?? Number(existingRow.version || 1),
+              p_title: title,
+              p_description: cleanNullableText(body.description, 1e3),
+              p_subject_id: cleanNullableText(body.subjectId, 120),
+              p_subject_name: subjectName,
+              p_chapter_id: cleanNullableText(body.chapterId, 120),
+              p_chapter_name: cleanNullableText(body.chapterName, 160),
+              p_unit_id: cleanNullableText(body.unitId, 120),
+              p_lesson_id: cleanNullableText(body.lessonId, 120),
+              p_lecture_name: cleanNullableText(body.lectureName, 160),
+              p_topic: topic,
+              p_source_type: sourceType,
+              p_source_name: sourceName,
+              p_original_filename: validation.originalFileName,
+              p_sanitized_filename: validation.sanitizedFileName,
+              p_page_number: parsePageNumber(body.pageNumber),
+              p_page_range: cleanNullableText(body.pageRange, 60),
+              p_file_category: validation.rule.category,
+              p_file_extension: validation.rule.extension,
+              p_mime_type: validation.rule.canonicalMime,
+              p_size_bytes: fileBuffer.length,
+              p_checksum_sha256: checksumSha256,
+              p_integrity_verified: true,
+              p_r2_bucket: uploaded.bucket,
+              p_r2_object_key: uploaded.objectKey,
+              p_r2_etag: uploaded.etag,
+              p_visibility: visibility,
+              p_actor_uid: user.uid,
+              p_actor_role: actorRole,
+              p_audit_metadata: safeAuditMetadata
+            }
+          );
+          const rpcPayload = rpcData;
+          const updatedRow = rpcPayload && typeof rpcPayload.file === "object" && rpcPayload.file !== null ? rpcPayload.file : null;
+          if (rpcErr2 || !updatedRow) {
+            await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {
+            });
+            const classified = classifyDbMutationError(
+              rpcErr2 || new Error("Invalid RPC response payload"),
+              "replace"
+            );
+            return res.status(classified.status).json({ code: classified.code, error: classified.error });
+          }
+          const prevKey = typeof rpcPayload?.previous_object_key === "string" ? rpcPayload.previous_object_key : existingRow.r2_object_key;
+          if (prevKey && prevKey !== uploaded.objectKey) {
+            if (isSupabaseStoredFile({ r2_bucket: existingRow.r2_bucket, r2_object_key: prevKey })) {
+              await deleteObjectFromSupabaseStorage(supabaseAdmin, prevKey).catch(() => {
+              });
+            } else if (isValidR2ObjectKey(prevKey)) {
+              await runDeleteFromR2(prevKey).catch(() => {
+              });
+            }
+          }
+          return res.status(200).json({
+            file: sanitizePublicFileRow(updatedRow, { canEdit: true, canDelete: true }),
+            replaced: true,
+            storageProvider: "supabase"
+          });
+        }
+        const safeSupabaseUserId = user.supabaseUserId && SAFE_UUID_RE.test(user.supabaseUserId) ? user.supabaseUserId : null;
+        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+          "edu_file_create_with_audit",
+          {
+            p_title: title,
+            p_description: cleanNullableText(body.description, 1e3),
+            p_subject_id: cleanNullableText(body.subjectId, 120),
+            p_subject_name: subjectName,
+            p_chapter_id: cleanNullableText(body.chapterId, 120),
+            p_chapter_name: cleanNullableText(body.chapterName, 160),
+            p_unit_id: cleanNullableText(body.unitId, 120),
+            p_lesson_id: cleanNullableText(body.lessonId, 120),
+            p_lecture_name: cleanNullableText(body.lectureName, 160),
+            p_topic: topic,
+            p_source_type: sourceType,
+            p_source_name: sourceName,
+            p_original_filename: validation.originalFileName,
+            p_sanitized_filename: validation.sanitizedFileName,
+            p_page_number: parsePageNumber(body.pageNumber),
+            p_page_range: cleanNullableText(body.pageRange, 60),
+            p_file_category: validation.rule.category,
+            p_file_extension: validation.rule.extension,
+            p_mime_type: validation.rule.canonicalMime,
+            p_size_bytes: fileBuffer.length,
+            p_checksum_sha256: checksumSha256,
+            p_integrity_verified: true,
+            p_r2_bucket: uploaded.bucket,
+            p_r2_object_key: uploaded.objectKey,
+            p_r2_etag: uploaded.etag,
+            p_visibility: visibility,
+            p_actor_uid: user.uid,
+            p_actor_role: actorRole,
+            p_uploader_name: cleanNullableText(user.displayName, 160),
+            p_uploaded_by_supabase_id: safeSupabaseUserId,
+            p_audit_metadata: safeAuditMetadata
+          }
+        );
+        const insertedRow = rawInsertedRow && typeof rawInsertedRow === "object" && !Array.isArray(rawInsertedRow) ? rawInsertedRow : null;
+        if (rpcErr || !insertedRow || !insertedRow.id) {
+          await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {
+          });
+          const classified = classifyDbMutationError(
+            rpcErr || new Error("Invalid RPC response payload"),
+            "insert"
+          );
+          return res.status(classified.status).json({ code: classified.code, error: classified.error });
+        }
+        return res.status(201).json({
+          file: sanitizePublicFileRow(insertedRow, { canEdit: true, canDelete: true }),
+          replaced: false,
+          storageProvider: "supabase"
+        });
+      } catch (err) {
+        const summary = sanitizeErrorSummary(err);
+        console.error("[EducationalFiles DirectUpload] error:", JSON.stringify(summary));
+        return res.status(500).json({
+          error: `\u062A\u0639\u0630\u0631 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 Supabase Storage: ${summary.message}`,
+          debugCode: summary.code || summary.name || "SUPABASE_UPLOAD_ERROR"
+        });
+      }
+    }
+  );
+  router.post(
+    "/presign-upload",
+    import_express14.default.json({ limit: "128kb" }),
+    requirePlatformRoles(["teacher", "admin"]),
+    async (req, res) => {
+      const r2 = resolveR2Status();
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+      }
+      const preferredMode = getPreferredStorageMode();
+      const body = req.body || {};
+      if (!r2.configured && preferredMode === "r2") {
+        const missingR2Env = Array.isArray(r2.missingEnvNames) ? r2.missingEnvNames : r2.missingKeys;
+        return res.status(503).json({
+          error: "\u0625\u0639\u062F\u0627\u062F\u0627\u062A Cloudflare R2 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u062A\u0623\u0643\u062F \u0645\u0646 \u0635\u062D\u0629 R2_ACCOUNT_ID \u0648 R2_ENDPOINT.",
+          code: "R2_NOT_CONFIGURED",
+          missingR2Env
+        });
+      }
+      const user = req.platformUser;
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
+      }
       const validation = validateDeclaredFile({
         fileName: String(body.fileName || ""),
         mimeType: String(body.mimeType || ""),
@@ -21190,8 +21584,89 @@ function createEducationalFilesRouter(deps = {}) {
       const rawVisibility = cleanText(body.visibility, 20) || "published";
       const visibility = VALID_VISIBILITIES.has(rawVisibility) ? rawVisibility : "published";
       const title = cleanText(body.title, 200) || cleanText(validation.originalFileName.replace(/\.[^.]+$/, ""), 200) || "\u0645\u0644\u0641 \u062A\u0639\u0644\u064A\u0645\u064A";
-      const uploadId = import_node_crypto3.default.randomUUID();
+      const uploadId = import_node_crypto4.default.randomUUID();
       const declaredBytes = Math.floor(Number(body.totalBytes));
+      const baseTokenFields = {
+        uploadId,
+        ownerUid: user.uid,
+        ownerRole: actorRole,
+        supabaseUserId: user.supabaseUserId,
+        originalFileName: validation.originalFileName,
+        sanitizedFileName: validation.sanitizedFileName,
+        fileExtension: validation.rule.extension,
+        fileCategory: validation.rule.category,
+        canonicalMime: validation.rule.canonicalMime,
+        declaredBytes,
+        title,
+        description: cleanNullableText(body.description, 1e3),
+        subjectId: cleanNullableText(body.subjectId, 120),
+        subjectName,
+        chapterId: cleanNullableText(body.chapterId, 120),
+        chapterName: cleanNullableText(body.chapterName, 160),
+        unitId: cleanNullableText(body.unitId, 120),
+        lessonId: cleanNullableText(body.lessonId, 120),
+        lectureName: cleanNullableText(body.lectureName, 160),
+        topic,
+        sourceType,
+        sourceName,
+        pageNumber: parsePageNumber(body.pageNumber),
+        pageRange: cleanNullableText(body.pageRange, 60),
+        visibility,
+        replaceFileId,
+        replaceExpectedVersion
+      };
+      const issueSupabasePresign = async (fallbackReason) => {
+        const sbObjectKey = buildSupabaseObjectKey({
+          category: validation.rule.category,
+          subjectName,
+          sanitizedFileName: validation.sanitizedFileName
+        });
+        const sbPresigned = await createSignedSupabaseUploadUrl(supabaseAdmin, {
+          objectKey: sbObjectKey,
+          mimeType: validation.rule.canonicalMime
+        });
+        const uploadToken = signPresignToken({
+          ...baseTokenFields,
+          objectKey: sbPresigned.objectKey,
+          bucket: SUPABASE_BUCKET_DB_MARKER,
+          storageProvider: "supabase",
+          exp: Date.now() + sbPresigned.expiresInSeconds * 1e3
+        });
+        return res.json({
+          uploadId,
+          uploadToken,
+          uploadUrl: sbPresigned.signedUrl,
+          objectKey: sbPresigned.objectKey,
+          storageProvider: "supabase",
+          fallbackUsed: Boolean(fallbackReason),
+          ...fallbackReason ? { fallbackReason } : {},
+          expiresInSeconds: sbPresigned.expiresInSeconds,
+          expiresAt: sbPresigned.expiresAt,
+          requiredHeaders: {
+            "Content-Type": validation.rule.canonicalMime,
+            "x-upsert": "true"
+          },
+          category: validation.rule.category,
+          maxBytesForType: validation.rule.maxBytes,
+          originalFileName: validation.originalFileName
+        });
+      };
+      const clientRequestedSupabase = body.storageProvider === "supabase";
+      if (clientRequestedSupabase || preferredMode === "supabase" || !r2.configured) {
+        try {
+          return await issueSupabasePresign(
+            !r2.configured && preferredMode === "auto" ? "r2_unconfigured" : void 0
+          );
+        } catch (sbErr) {
+          const summary = sanitizeErrorSummary(sbErr);
+          console.error("[EducationalFiles Supabase Presign] error:", JSON.stringify(summary));
+          return res.status(500).json({
+            error: `\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0641\u064A Supabase Storage: ${summary.message}`,
+            debugCode: summary.code || summary.name || "SUPABASE_PRESIGN_ERROR",
+            detail: summary.message
+          });
+        }
+      }
       const objectKey = buildR2ObjectKey({
         category: validation.rule.category,
         subjectName,
@@ -21205,35 +21680,10 @@ function createEducationalFilesRouter(deps = {}) {
           expiresInSeconds: 600
         });
         const uploadToken = signPresignToken({
-          uploadId,
+          ...baseTokenFields,
           objectKey: presigned.objectKey,
           bucket: presigned.bucket,
-          ownerUid: user.uid,
-          ownerRole: actorRole,
-          supabaseUserId: user.supabaseUserId,
-          originalFileName: validation.originalFileName,
-          sanitizedFileName: validation.sanitizedFileName,
-          fileExtension: validation.rule.extension,
-          fileCategory: validation.rule.category,
-          canonicalMime: validation.rule.canonicalMime,
-          declaredBytes,
-          title,
-          description: cleanNullableText(body.description, 1e3),
-          subjectId: cleanNullableText(body.subjectId, 120),
-          subjectName,
-          chapterId: cleanNullableText(body.chapterId, 120),
-          chapterName: cleanNullableText(body.chapterName, 160),
-          unitId: cleanNullableText(body.unitId, 120),
-          lessonId: cleanNullableText(body.lessonId, 120),
-          lectureName: cleanNullableText(body.lectureName, 160),
-          topic,
-          sourceType,
-          sourceName,
-          pageNumber: parsePageNumber(body.pageNumber),
-          pageRange: cleanNullableText(body.pageRange, 60),
-          visibility,
-          replaceFileId,
-          replaceExpectedVersion,
+          storageProvider: "cloudflare_r2",
           exp: Date.now() + presigned.expiresInSeconds * 1e3
         });
         return res.json({
@@ -21241,6 +21691,7 @@ function createEducationalFilesRouter(deps = {}) {
           uploadToken,
           uploadUrl: presigned.url,
           objectKey: presigned.objectKey,
+          storageProvider: "cloudflare_r2",
           expiresInSeconds: presigned.expiresInSeconds,
           expiresAt: presigned.expiresAt,
           requiredHeaders: {
@@ -21254,11 +21705,23 @@ function createEducationalFilesRouter(deps = {}) {
         const summary = sanitizeErrorSummary(err);
         const debugCode = summary.code || summary.name || "R2_PRESIGN_ERROR";
         console.error(
-          "[EducationalFiles Presign] error:",
+          "[EducationalFiles Presign] R2 error:",
           JSON.stringify({ debugCode, ...summary })
         );
+        if (preferredMode === "auto") {
+          try {
+            return await issueSupabasePresign(`r2_error:${debugCode}`);
+          } catch (sbErr) {
+            const sbSummary = sanitizeErrorSummary(sbErr);
+            return res.status(500).json({
+              error: `\u062A\u0639\u0630\u0631 \u0627\u0644\u0631\u0641\u0639 \u0639\u0628\u0631 Cloudflare R2 (${summary.message}) \u0648\u0639\u0628\u0631 Supabase Storage (${sbSummary.message}).`,
+              debugCode,
+              detail: `${summary.message} | fallback: ${sbSummary.message}`
+            });
+          }
+        }
         return res.status(500).json({
-          error: "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0625\u0644\u0649 Cloudflare R2.",
+          error: `\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0625\u0644\u0649 Cloudflare R2: ${summary.message}`,
           debugCode,
           detail: summary.message
         });
@@ -21285,21 +21748,30 @@ function createEducationalFilesRouter(deps = {}) {
       if (payload.ownerUid !== user.uid && user.role !== "admin") {
         return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u062A\u0623\u0643\u064A\u062F \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0631\u0641\u0639 \u0647\u0630\u0647." });
       }
-      if (payload.bucket !== resolveR2Bucket()) {
+      const isSupabaseUpload = payload.storageProvider === "supabase" || isSupabaseStoredFile({ r2_bucket: payload.bucket, r2_object_key: payload.objectKey });
+      if (!isSupabaseUpload && payload.bucket !== resolveR2Bucket()) {
         return res.status(400).json({ error: "\u0648\u062C\u0647\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u063A\u064A\u0631 \u0645\u062A\u0637\u0627\u0628\u0642\u0629." });
       }
+      const deleteUploaded = async (targetKey, targetBucket) => {
+        if (isSupabaseStoredFile({ r2_bucket: targetBucket, r2_object_key: targetKey })) {
+          await deleteObjectFromSupabaseStorage(supabaseAdmin, targetKey).catch(() => {
+          });
+        } else if (isValidR2ObjectKey(targetKey)) {
+          await runDeleteFromR2(targetKey).catch(() => {
+          });
+        }
+      };
       const providedSha256 = typeof req.body?.checksumSha256 === "string" && /^[a-f0-9]{64}$/i.test(req.body.checksumSha256.trim()) ? req.body.checksumSha256.trim().toLowerCase() : "";
       try {
-        const head = await headObjectInR2(payload.objectKey);
+        const head = isSupabaseUpload ? await headObjectInSupabaseStorage(supabaseAdmin, payload.objectKey) : await headObjectInR2(payload.objectKey);
         if (!head.exists) {
           return res.status(404).json({
-            code: "R2_OBJECT_NOT_FOUND",
+            code: "OBJECT_NOT_FOUND",
             error: "\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0627\u0644\u0645\u0644\u0641 \u0641\u064A \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646. \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629."
           });
         }
         if (typeof head.contentLength === "number" && head.contentLength !== payload.declaredBytes) {
-          await runDeleteFromR2(payload.objectKey).catch(() => {
-          });
+          await deleteUploaded(payload.objectKey, payload.bucket);
           return res.status(400).json({
             code: "SIZE_MISMATCH",
             error: "\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0627\u0644\u062D\u062C\u0645 \u0627\u0644\u0645\u0639\u0644\u0646\u060C \u0648\u062A\u0645 \u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0644\u0623\u0633\u0628\u0627\u0628 \u0623\u0645\u0646\u064A\u0629."
@@ -21312,15 +21784,13 @@ function createEducationalFilesRouter(deps = {}) {
         if (payload.replaceFileId) {
           const { data: existingRow, error: fetchErr } = await supabaseAdmin.from("educational_files").select(INTERNAL_MUTATION_FETCH_COLUMNS).eq("id", payload.replaceFileId).maybeSingle();
           if (fetchErr || !existingRow) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {
-            });
+            await deleteUploaded(payload.objectKey, payload.bucket);
             return res.status(fetchErr ? 500 : 404).json({
               error: fetchErr ? "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0633\u062A\u0647\u062F\u0641." : "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0627\u0633\u062A\u0628\u062F\u0627\u0644\u0647 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F."
             });
           }
           if (!canMutateFile(user, existingRow)) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {
-            });
+            await deleteUploaded(payload.objectKey, payload.bucket);
             return res.status(403).json({ error: "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0627\u0633\u062A\u0628\u062F\u0627\u0644." });
           }
           const expectedVersionForReplace = payload.replaceExpectedVersion ?? Number(existingRow.version || 1);
@@ -21363,8 +21833,7 @@ function createEducationalFilesRouter(deps = {}) {
           const rpcPayload = rpcData;
           const updatedRow = rpcPayload && typeof rpcPayload.file === "object" && rpcPayload.file !== null ? rpcPayload.file : null;
           if (rpcErr2 || !updatedRow) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {
-            });
+            await deleteUploaded(payload.objectKey, payload.bucket);
             const classified = classifyDbMutationError(
               rpcErr2 || new Error("Invalid RPC response payload"),
               "replace"
@@ -21375,9 +21844,11 @@ function createEducationalFilesRouter(deps = {}) {
             });
           }
           const previousObjectKey = typeof rpcPayload?.previous_object_key === "string" ? rpcPayload.previous_object_key : existingRow.r2_object_key;
-          if (previousObjectKey && previousObjectKey !== payload.objectKey && isValidR2ObjectKey(previousObjectKey)) {
-            await runDeleteFromR2(previousObjectKey).catch(() => {
-            });
+          if (previousObjectKey && previousObjectKey !== payload.objectKey) {
+            await deleteUploaded(
+              previousObjectKey,
+              typeof existingRow.r2_bucket === "string" ? existingRow.r2_bucket : void 0
+            );
           }
           return res.status(200).json({
             file: sanitizePublicFileRow(updatedRow, { canEdit: true, canDelete: true }),
@@ -21423,8 +21894,7 @@ function createEducationalFilesRouter(deps = {}) {
         );
         const insertedRow = rawInsertedRow && typeof rawInsertedRow === "object" && !Array.isArray(rawInsertedRow) ? rawInsertedRow : null;
         if (rpcErr || !insertedRow || !insertedRow.id) {
-          await runDeleteFromR2(payload.objectKey).catch(() => {
-          });
+          await deleteUploaded(payload.objectKey, payload.bucket);
           const classified = classifyDbMutationError(
             rpcErr || new Error("Invalid RPC response payload"),
             "insert"
@@ -21541,7 +22011,7 @@ function createEducationalFilesRouter(deps = {}) {
       const rawVisibility = cleanText(body.visibility, 20) || "published";
       const visibility = VALID_VISIBILITIES.has(rawVisibility) ? rawVisibility : "published";
       const title = cleanText(body.title, 200) || cleanText(validation.originalFileName.replace(/\.[^.]+$/, ""), 200) || "\u0645\u0644\u0641 \u062A\u0639\u0644\u064A\u0645\u064A";
-      const uploadId = import_node_crypto3.default.randomUUID();
+      const uploadId = import_node_crypto4.default.randomUUID();
       const { dir, partPath } = getSessionPaths2(uploadId);
       try {
         await import_node_fs3.default.promises.mkdir(dir, { recursive: true });
@@ -22034,10 +22504,6 @@ function createEducationalFilesRouter(deps = {}) {
       } catch {
         return res.status(400).json({ error: "\u0645\u0639\u0631\u0641 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
       }
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 Cloudflare R2 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
-      }
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
@@ -22054,6 +22520,13 @@ function createEducationalFilesRouter(deps = {}) {
         }
         if (user.role === "teacher" && fileRow.uploaded_by_uid !== user.uid && fileRow.visibility !== "published") {
           return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u062E\u0627\u0635." });
+        }
+        const isSbFile = isSupabaseStoredFile(fileRow);
+        if (!isSbFile) {
+          const r2 = resolveR2Status();
+          if (!r2.configured) {
+            return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 Cloudflare R2 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+          }
         }
         const expectedBucket = resolveR2Bucket();
         const metadataCheck = validateStoredFileForSignedUrl(fileRow, expectedBucket);
@@ -22086,7 +22559,11 @@ function createEducationalFilesRouter(deps = {}) {
             error: "\u062A\u0639\u0630\u0631 \u062A\u0648\u062B\u064A\u0642 \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644 \u0641\u064A \u0633\u062C\u0644 \u0627\u0644\u062A\u062F\u0642\u064A\u0642."
           });
         }
-        const signed = await runCreateSignedUrl({
+        const signed = isSbFile ? await createSignedSupabaseDownloadUrl(supabaseAdmin, {
+          objectKey: fileRow.r2_object_key,
+          fileName: fileRow.original_filename || fileRow.sanitized_filename,
+          disposition: mode
+        }) : await runCreateSignedUrl({
           objectKey: fileRow.r2_object_key,
           fileName: fileRow.original_filename || fileRow.sanitized_filename,
           mimeType: fileRow.mime_type,
@@ -22099,7 +22576,8 @@ function createEducationalFilesRouter(deps = {}) {
           expiresAt: signed.expiresAt,
           fileName: fileRow.original_filename,
           mimeType: fileRow.mime_type,
-          fileCategory: fileRow.file_category
+          fileCategory: fileRow.file_category,
+          storageProvider: isSbFile ? "supabase" : "cloudflare_r2"
         });
       } catch (err) {
         console.error("[EducationalFiles Signed URL] error:", JSON.stringify(sanitizeErrorSummary(err)));
@@ -22225,10 +22703,6 @@ function createEducationalFilesRouter(deps = {}) {
       } catch {
         return res.status(400).json({ error: "\u0645\u0639\u0631\u0641 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
       }
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 Cloudflare R2 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
-      }
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
@@ -22293,18 +22767,26 @@ function createEducationalFilesRouter(deps = {}) {
           });
         }
         const previousObjectKey = typeof rpcPayload.previous_object_key === "string" ? rpcPayload.previous_object_key : existing.r2_object_key;
-        if (previousObjectKey && isValidR2ObjectKey(previousObjectKey)) {
-          await runDeleteFromR2(previousObjectKey).catch((e) => {
-            console.warn(
-              "[EducationalFiles DELETE] Post-commit R2 cleanup warning:",
-              JSON.stringify(sanitizeErrorSummary(e))
-            );
+        if (previousObjectKey) {
+          const isSbPrev = isSupabaseStoredFile({
+            r2_bucket: typeof existing.r2_bucket === "string" ? existing.r2_bucket : null,
+            r2_object_key: previousObjectKey
           });
-        } else if (previousObjectKey) {
-          console.warn(
-            "[EducationalFiles DELETE] Skipped invalid post-commit R2 key:",
-            JSON.stringify({ fileId })
-          );
+          if (isSbPrev) {
+            await deleteObjectFromSupabaseStorage(supabaseAdmin, previousObjectKey).catch((e) => {
+              console.warn(
+                "[EducationalFiles DELETE] Post-commit Supabase cleanup warning:",
+                JSON.stringify(sanitizeErrorSummary(e))
+              );
+            });
+          } else if (isValidR2ObjectKey(previousObjectKey) && resolveR2Status().configured) {
+            await runDeleteFromR2(previousObjectKey).catch((e) => {
+              console.warn(
+                "[EducationalFiles DELETE] Post-commit R2 cleanup warning:",
+                JSON.stringify(sanitizeErrorSummary(e))
+              );
+            });
+          }
         }
         return res.json({ success: true, id: fileId });
       } catch (err) {
@@ -22317,8 +22799,586 @@ function createEducationalFilesRouter(deps = {}) {
 }
 var educationalFilesRouter = createEducationalFilesRouter();
 
-// server/routes/supabase.ts
+// server/routes/curriculumStructurer.ts
+var import_crypto7 = __toESM(require("crypto"), 1);
 var import_express15 = __toESM(require("express"), 1);
+
+// src/lib/curriculum/iraqiMathChapters.ts
+var IRAQI_MATH_CHAPTERS = [
+  {
+    id: "chapter-1",
+    order: 1,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0623\u0648\u0644: \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629",
+    shortTitle: "\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629",
+    subtitle: "\u0627\u0644\u0639\u0645\u0644\u064A\u0627\u062A \u0627\u0644\u062C\u0628\u0631\u064A\u0629\u060C \u0645\u0631\u0627\u0641\u0642 \u0627\u0644\u0639\u062F\u062F\u060C \u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0642\u0637\u0628\u064A\u0629\u060C \u0645\u0628\u0631\u0647\u0646\u0629 \u062F\u064A\u0645\u0648\u0627\u0641\u0631 \u0648\u0646\u062A\u064A\u062C\u062A\u0647\u0627",
+    accentLabel: "20 - 30 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  },
+  {
+    id: "chapter-2",
+    order: 2,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0646\u064A: \u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629",
+    shortTitle: "\u0627\u0644\u0642\u0637\u0648\u0639 \u0627\u0644\u0645\u062E\u0631\u0648\u0637\u064A\u0629",
+    subtitle: "\u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0645\u0643\u0627\u0641\u0626\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0646\u0627\u0642\u0635\u060C \u0627\u0644\u0642\u0637\u0639 \u0627\u0644\u0632\u0627\u0626\u062F \u0648\u062A\u0637\u0628\u064A\u0642\u0627\u062A \u0627\u0644\u0631\u0628\u0637 \u0627\u0644\u0645\u0634\u062A\u0631\u0643",
+    accentLabel: "20 - 30 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  },
+  {
+    id: "chapter-3",
+    order: 3,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0644\u062B: \u062A\u0637\u0628\u064A\u0642\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644",
+    shortTitle: "\u062A\u0637\u0628\u064A\u0642\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644",
+    subtitle: "\u0627\u0644\u0645\u0639\u062F\u0644\u0627\u062A \u0627\u0644\u0632\u0645\u0646\u064A\u0629\u060C \u0645\u0628\u0631\u0647\u0646\u062A\u0627 \u0631\u0648\u0644 \u0648\u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0631\u0633\u0645 \u0627\u0644\u062F\u0648\u0627\u0644 \u0648\u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A",
+    accentLabel: "30 - 40 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  },
+  {
+    id: "chapter-4",
+    order: 4,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0631\u0627\u0628\u0639: \u0627\u0644\u062A\u0643\u0627\u0645\u0644",
+    shortTitle: "\u0627\u0644\u062A\u0643\u0627\u0645\u0644",
+    subtitle: "\u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u062D\u062F\u062F \u0648\u0627\u0644\u0645\u062D\u062F\u062F\u060C \u0627\u0644\u062F\u0648\u0627\u0644 \u0627\u0644\u0645\u062B\u0644\u062B\u064A\u0629\u060C \u0627\u0644\u0644\u0648\u063A\u0627\u0631\u064A\u062A\u0645 \u0627\u0644\u0637\u0628\u064A\u0639\u064A\u060C \u0627\u0644\u0645\u0633\u0627\u062D\u0627\u062A \u0648\u0627\u0644\u062D\u062C\u0648\u0645",
+    accentLabel: "30 - 40 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  },
+  {
+    id: "chapter-5",
+    order: 5,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062E\u0627\u0645\u0633: \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629",
+    shortTitle: "\u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629",
+    subtitle: "\u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u062D\u0644\u060C \u0641\u0635\u0644 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A\u060C \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644\u064A\u0629 \u0627\u0644\u0645\u062A\u062C\u0627\u0646\u0633\u0629",
+    accentLabel: "10 - 20 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  },
+  {
+    id: "chapter-6",
+    order: 6,
+    title: "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0633\u0627\u062F\u0633: \u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629",
+    shortTitle: "\u0627\u0644\u0647\u0646\u062F\u0633\u0629 \u0627\u0644\u0641\u0636\u0627\u0626\u064A\u0629",
+    subtitle: "\u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0632\u0648\u062C\u064A\u0629\u060C \u0627\u0644\u0645\u0633\u062A\u0648\u064A\u0627\u062A \u0627\u0644\u0645\u062A\u0639\u0627\u0645\u062F\u0629\u060C \u0627\u0644\u0625\u0633\u0642\u0627\u0637 \u0627\u0644\u0639\u0645\u0648\u062F\u064A \u0648\u0627\u0644\u0645\u0628\u0631\u0647\u0646\u0627\u062A",
+    accentLabel: "10 - 20 \u062F\u0631\u062C\u0629 \u0648\u0632\u0627\u0631\u064A\u0629"
+  }
+];
+
+// server/routes/curriculumStructurer.ts
+var COLLECTION = "curriculum_structured_topics";
+var ALLOWED_ROLES = ["admin", "super_admin", "teacher"];
+var SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+var ALLOWED_UPLOAD_MIMES = /* @__PURE__ */ new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp"
+]);
+var curriculumStructurerRouter = import_express15.default.Router();
+curriculumStructurerRouter.use(
+  import_express15.default.json({ limit: process.env.VERCEL ? "4mb" : "18mb" })
+);
+curriculumStructurerRouter.use(authenticateFirebaseUser);
+curriculumStructurerRouter.use(requireRoles(ALLOWED_ROLES));
+function cleanText2(val, maxLen) {
+  if (typeof val !== "string") return "";
+  return val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim().slice(0, maxLen);
+}
+function makeId(prefix) {
+  return `${prefix}-${import_crypto7.default.randomUUID().slice(0, 12)}`;
+}
+function isSafeHttpUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function sanitizeSteps(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).map((item, idx) => {
+    if (!item || typeof item !== "object") return null;
+    const obj = item;
+    const title = cleanText2(obj.title, 200) || `\u0627\u0644\u062E\u0637\u0648\u0629 ${idx + 1}`;
+    const mathLatex = cleanText2(obj.mathLatex, 2e3);
+    const whyExplanation = cleanText2(obj.whyExplanation, 1500);
+    if (!mathLatex && !whyExplanation) return null;
+    return {
+      id: cleanText2(obj.id, 64) || makeId("step"),
+      title,
+      mathLatex,
+      whyExplanation
+    };
+  }).filter((s) => Boolean(s));
+}
+function sanitizeSolvedExamples(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).map((item) => {
+    if (!item || typeof item !== "object") return null;
+    const obj = item;
+    const question = cleanText2(obj.question, 3e3);
+    if (!question) return null;
+    const ministerialYear = cleanText2(obj.ministerialYear, 80) || void 0;
+    const commonMistake = cleanText2(obj.commonMistake, 1200) || void 0;
+    const steps = sanitizeSteps(obj.steps);
+    return {
+      id: cleanText2(obj.id, 64) || makeId("ex"),
+      question,
+      ...ministerialYear ? { ministerialYear } : {},
+      steps,
+      ...commonMistake ? { commonMistake } : {}
+    };
+  }).filter((x) => Boolean(x));
+}
+function sanitizeFlashcards(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 80).map((item) => {
+    if (!item || typeof item !== "object") return null;
+    const obj = item;
+    const front = cleanText2(obj.front, 600);
+    const backLatex = cleanText2(obj.backLatex, 1500);
+    if (!front || !backLatex) return null;
+    const example = cleanText2(obj.example, 1e3) || void 0;
+    return {
+      id: cleanText2(obj.id, 64) || makeId("fc"),
+      front,
+      backLatex,
+      ...example ? { example } : {}
+    };
+  }).filter((x) => Boolean(x));
+}
+function sanitizeVideoWalkthrough(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw;
+  const url = cleanText2(obj.url, 1e3);
+  if (!url || !isSafeHttpUrl(url)) return null;
+  const title = cleanText2(obj.title, 200) || void 0;
+  const timestamps = Array.isArray(obj.timestamps) ? obj.timestamps.slice(0, 40).map((ts) => {
+    if (!ts || typeof ts !== "object") return null;
+    const tObj = ts;
+    const time = cleanText2(tObj.time, 20);
+    const label = cleanText2(tObj.label, 200);
+    if (!time || !label) return null;
+    return {
+      id: cleanText2(tObj.id, 64) || makeId("ts"),
+      time,
+      label
+    };
+  }).filter((x) => Boolean(x)) : [];
+  return {
+    url,
+    ...title ? { title } : {},
+    timestamps
+  };
+}
+function mapDocToTopic(id, data) {
+  const chapterMeta = IRAQI_MATH_CHAPTERS.find((c) => c.id === data.chapterId);
+  return {
+    id,
+    chapterId: String(data.chapterId || "chapter-1"),
+    chapterTitle: String(data.chapterTitle || chapterMeta?.title || "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062F\u0631\u0627\u0633\u064A"),
+    title: String(data.title || "\u0645\u0648\u0636\u0648\u0639 \u062F\u0631\u0627\u0633\u064A"),
+    summary: String(data.summary || ""),
+    order: typeof data.order === "number" && Number.isFinite(data.order) ? data.order : 0,
+    solvedExamples: Array.isArray(data.solvedExamples) ? data.solvedExamples : [],
+    flashcards: Array.isArray(data.flashcards) ? data.flashcards : [],
+    videoWalkthrough: data.videoWalkthrough || null,
+    createdAt: typeof data.createdAt === "string" ? data.createdAt : void 0,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : void 0,
+    updatedBy: typeof data.updatedBy === "string" ? data.updatedBy : void 0
+  };
+}
+curriculumStructurerRouter.get("/topics", async (req, res) => {
+  if (!adminDb) {
+    return res.status(503).json({
+      error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Firestore \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645."
+    });
+  }
+  try {
+    const chapterIdFilter = cleanText2(req.query.chapterId, 60);
+    const snap = chapterIdFilter ? await adminDb.collection(COLLECTION).where("chapterId", "==", chapterIdFilter).get() : await adminDb.collection(COLLECTION).get();
+    const topics = snap.docs.map((doc) => mapDocToTopic(doc.id, doc.data() || {})).sort((a, b) => {
+      if (a.chapterId !== b.chapterId) return a.chapterId.localeCompare(b.chapterId);
+      if (a.order !== b.order) return a.order - b.order;
+      return (a.createdAt || "").localeCompare(b.createdAt || "");
+    });
+    return res.json({
+      chapters: IRAQI_MATH_CHAPTERS,
+      topics
+    });
+  } catch (err) {
+    console.error("[CurriculumStructurer GET /topics] error:", err);
+    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0647\u064A\u0643\u0644 \u0627\u0644\u0645\u0646\u0647\u062C \u0648\u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639." });
+  }
+});
+curriculumStructurerRouter.post("/topics", async (req, res) => {
+  if (!adminDb) {
+    return res.status(503).json({ error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Firestore \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+  }
+  const chapterId = cleanText2(req.body?.chapterId, 60);
+  const chapterMeta = IRAQI_MATH_CHAPTERS.find((c) => c.id === chapterId);
+  if (!chapterMeta) {
+    return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0641\u0635\u0644 \u0635\u062D\u064A\u062D \u0645\u0646 \u0627\u0644\u0641\u0635\u0648\u0644 \u0627\u0644\u0633\u062A\u0629 \u0644\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A." });
+  }
+  const title = cleanText2(req.body?.title, 200);
+  if (!title) {
+    return res.status(400).json({ error: "\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0623\u0648 \u0627\u0644\u062F\u0631\u0633 \u0645\u0637\u0644\u0648\u0628." });
+  }
+  const summary = cleanText2(req.body?.summary, 1e3);
+  const solvedExamples = sanitizeSolvedExamples(req.body?.solvedExamples);
+  const flashcards = sanitizeFlashcards(req.body?.flashcards);
+  const videoWalkthrough = sanitizeVideoWalkthrough(req.body?.videoWalkthrough);
+  try {
+    const existingSnap = await adminDb.collection(COLLECTION).where("chapterId", "==", chapterId).get();
+    const maxOrder = existingSnap.docs.reduce((max, doc) => {
+      const o = Number(doc.data()?.order ?? 0);
+      return Number.isFinite(o) && o > max ? o : max;
+    }, -1);
+    const requestedOrder = typeof req.body?.order === "number" && Number.isFinite(req.body.order) ? Math.max(0, Math.round(req.body.order)) : maxOrder + 1;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const docId = makeId("topic");
+    const payload = {
+      id: docId,
+      chapterId: chapterMeta.id,
+      chapterTitle: chapterMeta.title,
+      title,
+      summary,
+      order: requestedOrder,
+      solvedExamples,
+      flashcards,
+      videoWalkthrough,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      updatedBy: String(req.user?.uid || "")
+    };
+    await adminDb.collection(COLLECTION).doc(docId).set(payload);
+    return res.status(201).json({ topic: payload });
+  } catch (err) {
+    console.error("[CurriculumStructurer POST /topics] error:", err);
+    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0627\u0644\u062C\u062F\u064A\u062F \u0641\u064A \u0627\u0644\u0645\u0646\u0647\u062C." });
+  }
+});
+curriculumStructurerRouter.post(
+  "/topics/reorder",
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({ error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Firestore \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+    }
+    const orderedIds = req.body?.orderedIds;
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0 || orderedIds.length > 200) {
+      return res.status(400).json({ error: "\u0642\u0627\u0626\u0645\u0629 \u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629." });
+    }
+    const validIds = orderedIds.map((id) => cleanText2(id, 80)).filter((id) => SAFE_ID_RE.test(id));
+    if (validIds.length === 0) {
+      return res.status(400).json({ error: "\u0644\u0645 \u064A\u062A\u0645 \u062A\u0645\u0631\u064A\u0631 \u0645\u0639\u0631\u0641\u0627\u062A \u0645\u0648\u0627\u0636\u064A\u0639 \u0635\u0627\u0644\u062D\u0629." });
+    }
+    try {
+      const batch = adminDb.batch();
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      validIds.forEach((id, index) => {
+        const ref = adminDb.collection(COLLECTION).doc(id);
+        batch.set(
+          ref,
+          { order: index, updatedAt: nowIso, updatedBy: String(req.user?.uid || "") },
+          { merge: true }
+        );
+      });
+      await batch.commit();
+      return res.json({ ok: true, count: validIds.length });
+    } catch (err) {
+      console.error("[CurriculumStructurer POST /topics/reorder] error:", err);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639." });
+    }
+  }
+);
+curriculumStructurerRouter.patch(
+  "/topics/:topicId",
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({ error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Firestore \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+    }
+    const topicId = cleanText2(req.params.topicId, 80);
+    if (!SAFE_ID_RE.test(topicId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0641 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    }
+    try {
+      const ref = adminDb.collection(COLLECTION).doc(topicId);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        return res.status(404).json({ error: "\u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      }
+      const patch = {
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        updatedBy: String(req.user?.uid || "")
+      };
+      if (typeof req.body?.title === "string") {
+        const title = cleanText2(req.body.title, 200);
+        if (!title) {
+          return res.status(400).json({ error: "\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0644\u0627 \u064A\u0645\u0643\u0646 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0641\u0627\u0631\u063A\u0627\u064B." });
+        }
+        patch.title = title;
+      }
+      if (typeof req.body?.summary === "string") {
+        patch.summary = cleanText2(req.body.summary, 1e3);
+      }
+      if (typeof req.body?.order === "number" && Number.isFinite(req.body.order)) {
+        patch.order = Math.max(0, Math.round(req.body.order));
+      }
+      if (req.body?.solvedExamples !== void 0) {
+        patch.solvedExamples = sanitizeSolvedExamples(req.body.solvedExamples);
+      }
+      if (req.body?.flashcards !== void 0) {
+        patch.flashcards = sanitizeFlashcards(req.body.flashcards);
+      }
+      if (req.body?.videoWalkthrough !== void 0) {
+        if (req.body.videoWalkthrough === null) {
+          patch.videoWalkthrough = null;
+        } else {
+          const urlRaw = cleanText2(req.body.videoWalkthrough?.url, 1e3);
+          if (urlRaw && !isSafeHttpUrl(urlRaw)) {
+            return res.status(400).json({
+              error: "\u0631\u0627\u0628\u0637 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D. \u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0631\u0627\u0628\u0637 \u064A\u0628\u062F\u0623 \u0628\u0640 https:// \u0623\u0648 http://"
+            });
+          }
+          patch.videoWalkthrough = sanitizeVideoWalkthrough(req.body.videoWalkthrough);
+        }
+      }
+      await ref.set(patch, { merge: true });
+      const updatedSnap = await ref.get();
+      return res.json({ topic: mapDocToTopic(updatedSnap.id, updatedSnap.data() || {}) });
+    } catch (err) {
+      console.error("[CurriculumStructurer PATCH /topics/:id] error:", err);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0645\u0648\u0636\u0648\u0639." });
+    }
+  }
+);
+curriculumStructurerRouter.delete(
+  "/topics/:topicId",
+  async (req, res) => {
+    if (!adminDb) {
+      return res.status(503).json({ error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Firestore \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+    }
+    const topicId = cleanText2(req.params.topicId, 80);
+    if (!SAFE_ID_RE.test(topicId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0641 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    }
+    try {
+      const ref = adminDb.collection(COLLECTION).doc(topicId);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        return res.status(404).json({ error: "\u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u062D\u0630\u0641\u0647 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+      }
+      await ref.delete();
+      return res.json({ ok: true, id: topicId });
+    } catch (err) {
+      console.error("[CurriculumStructurer DELETE /topics/:id] error:", err);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062D\u0630\u0641 \u0627\u0644\u0645\u0648\u0636\u0648\u0639." });
+    }
+  }
+);
+var AI_EXTRACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    topics: {
+      type: "array",
+      description: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639 \u0648\u0627\u0644\u062F\u0631\u0648\u0633 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C\u0629 \u0648\u0627\u0644\u0645\u0647\u064A\u0643\u0644\u0629 \u062D\u0633\u0628 \u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A",
+      items: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0645\u0648\u0636\u0648\u0639 \u0623\u0648 \u0627\u0644\u062F\u0631\u0633 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629" },
+          summary: { type: "string", description: "\u0645\u0644\u062E\u0635 \u062A\u0639\u0644\u064A\u0645\u064A \u0645\u0631\u0643\u0632 \u0641\u064A \u062C\u0645\u0644\u0629 \u0623\u0648 \u062C\u0645\u0644\u062A\u064A\u0646" },
+          solvedExamples: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                question: {
+                  type: "string",
+                  description: "\u0646\u0635 \u0627\u0644\u0645\u0633\u0623\u0644\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0635\u064A\u063A\u0629 LaTeX \u0645\u062D\u0627\u0637\u0629 \u0628\u0640 $...$ \u0644\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A"
+                },
+                ministerialYear: {
+                  type: "string",
+                  description: "\u0627\u0644\u0633\u0646\u0629 \u0623\u0648 \u0627\u0644\u062F\u0648\u0631 \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0625\u0646 \u0648\u062C\u062F\u060C \u0645\u062B\u0644 2023 \u062F\u0648\u0631 \u0623\u0648\u0644"
+                },
+                steps: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      title: { type: "string", description: "\u0639\u0646\u0648\u0627\u0646 \u0645\u062E\u062A\u0635\u0631 \u0644\u0644\u062E\u0637\u0648\u0629" },
+                      mathLatex: {
+                        type: "string",
+                        description: "\u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0644\u0647\u0630\u0647 \u0627\u0644\u062E\u0637\u0648\u0629 \u0628\u0635\u064A\u063A\u0629 LaTeX (\u062F\u0627\u062E\u0644 $$...$$ \u0623\u0648 $...$)"
+                      },
+                      whyExplanation: {
+                        type: "string",
+                        description: "\u062A\u0641\u0633\u064A\u0631 \u0648\u0627\u0636\u062D \u0644\u0633\u0628\u0628 \u062A\u0646\u0641\u064A\u0630 \u0647\u0630\u0647 \u0627\u0644\u062E\u0637\u0648\u0629 \u0628\u0623\u0633\u0644\u0648\u0628 \u0645\u0628\u0633\u0637 \u0644\u0644\u0637\u0627\u0644\u0628"
+                      }
+                    },
+                    required: ["title", "mathLatex", "whyExplanation"]
+                  }
+                },
+                commonMistake: {
+                  type: "string",
+                  description: "\u0623\u0643\u062B\u0631 \u062E\u0637\u0623 \u0634\u0627\u0626\u0639 \u064A\u0642\u0639 \u0641\u064A\u0647 \u0627\u0644\u0637\u0644\u0628\u0629 \u0641\u064A \u0647\u0630\u0647 \u0627\u0644\u0645\u0633\u0623\u0644\u0629 \u0648\u0643\u064A\u0641 \u064A\u062A\u062C\u0646\u0628\u0648\u0646\u0647"
+                }
+              },
+              required: ["question", "steps"]
+            }
+          },
+          flashcards: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                front: { type: "string", description: "\u0627\u0644\u0633\u0624\u0627\u0644 \u0623\u0648 \u0627\u0633\u0645 \u0627\u0644\u0642\u0627\u0646\u0648\u0646 \u0639\u0644\u0649 \u0648\u062C\u0647 \u0627\u0644\u0628\u0637\u0627\u0642\u0629" },
+                backLatex: {
+                  type: "string",
+                  description: "\u0627\u0644\u0642\u0627\u0646\u0648\u0646 \u0623\u0648 \u0627\u0644\u0642\u0627\u0639\u062F\u0629 \u0628\u0635\u064A\u063A\u0629 LaTeX \u0645\u062D\u0627\u0637\u0629 \u0628\u0640 $...$ \u0623\u0648 $$...$$"
+                },
+                example: { type: "string", description: "\u0645\u062B\u0627\u0644 \u062A\u0637\u0628\u064A\u0642\u064A \u0633\u0631\u064A\u0639 \u0639\u0644\u0649 \u0627\u0644\u0642\u0627\u0646\u0648\u0646" }
+              },
+              required: ["front", "backLatex"]
+            }
+          }
+        },
+        required: ["title", "summary", "solvedExamples", "flashcards"]
+      }
+    }
+  },
+  required: ["topics"]
+};
+function extractInteractionText(interaction) {
+  const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
+  for (let i = outputs.length - 1; i >= 0; i--) {
+    const out = outputs[i];
+    if (typeof out?.text === "string" && out.text.trim()) {
+      return out.text.trim();
+    }
+  }
+  return "";
+}
+function parseAiDraftTopics(rawJson) {
+  const trimmed = rawJson.trim();
+  const withoutFences = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const parsed = JSON.parse(withoutFences);
+  const rawTopics = Array.isArray(parsed?.topics) ? parsed.topics : [];
+  return rawTopics.slice(0, 12).map((t) => {
+    const title = cleanText2(t?.title, 200);
+    if (!title) return null;
+    const summary = cleanText2(t?.summary, 1e3);
+    const solvedExamples = sanitizeSolvedExamples(t?.solvedExamples).map(
+      ({ id: _id, ...rest }) => rest
+    );
+    const flashcards = sanitizeFlashcards(t?.flashcards).map(
+      ({ id: _id, ...rest }) => rest
+    );
+    return {
+      title,
+      summary,
+      solvedExamples,
+      flashcards
+    };
+  }).filter((x) => Boolean(x));
+}
+curriculumStructurerRouter.post(
+  "/ai-extract",
+  async (req, res) => {
+    if (!isGeminiConfigured()) {
+      return res.status(503).json({
+        error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0644\u0623\u0646 \u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
+        code: "GEMINI_NOT_CONFIGURED"
+      });
+    }
+    const chapterId = cleanText2(req.body?.chapterId, 60);
+    const chapterMeta = IRAQI_MATH_CHAPTERS.find((c) => c.id === chapterId) || IRAQI_MATH_CHAPTERS[0];
+    const rawText = cleanText2(req.body?.rawText, 3e4);
+    const fileName = cleanText2(req.body?.fileName, 180);
+    const mimeType = cleanText2(req.body?.mimeType, 100).toLowerCase();
+    const rawBase64 = typeof req.body?.fileBase64 === "string" ? req.body.fileBase64 : "";
+    const cleanedBase64 = rawBase64.includes(",") ? rawBase64.slice(rawBase64.indexOf(",") + 1).replace(/\s+/g, "") : rawBase64.replace(/\s+/g, "");
+    if (!rawText && !cleanedBase64) {
+      return res.status(400).json({
+        error: "\u064A\u0631\u062C\u0649 \u0644\u0635\u0642 \u0646\u0635 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0631\u0641\u0639 \u0635\u0648\u0631\u0629 / \u0645\u0644\u0641 PDF \u0644\u0635\u0641\u062D\u0629 \u0645\u0646 \u0627\u0644\u0645\u0644\u0632\u0645\u0629 \u0642\u0628\u0644 \u0628\u062F\u0621 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A."
+      });
+    }
+    if (cleanedBase64 && !ALLOWED_UPLOAD_MIMES.has(mimeType)) {
+      return res.status(400).json({
+        error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0643\u064A. \u0627\u0644\u0635\u064A\u063A \u0627\u0644\u0645\u062F\u0639\u0648\u0645\u0629: PDF\u060C PNG\u060C JPG\u060C WEBP."
+      });
+    }
+    try {
+      const ai = getGeminiClient();
+      const inputParts = [];
+      if (cleanedBase64) {
+        if (mimeType === "application/pdf") {
+          inputParts.push({
+            type: "document",
+            mime_type: "application/pdf",
+            data: cleanedBase64
+          });
+        } else {
+          inputParts.push({
+            type: "image",
+            mime_type: mimeType,
+            data: cleanedBase64
+          });
+        }
+      }
+      const promptLines = [
+        `\u062D\u0644\u0651\u0644 \u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u0640 \xAB${chapterMeta.title}\xBB \u0645\u0646 \u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A.`,
+        fileName ? `\u0627\u0633\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642: ${fileName}` : "",
+        rawText ? `\u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u064F\u0644\u0635\u0642 \u0645\u0646 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0627\u0644\u0645\u0644\u0632\u0645\u0629:
+"""
+${rawText}
+"""` : "",
+        "\u0627\u0633\u062A\u062E\u0631\u062C \u0645\u0646\u0647\u0627 \u0645\u062D\u062A\u0648\u0649 \u0645\u0646\u0638\u0645\u0627\u064B \u0628\u062F\u0642\u0629 \u0639\u0627\u0644\u064A\u0629 \u064A\u0634\u0645\u0644:",
+        "1) \u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639 \u0623\u0648 \u0627\u0644\u062F\u0631\u0648\u0633 \u0627\u0644\u0641\u0631\u0639\u064A\u0629 \u0628\u0639\u0646\u0627\u0648\u064A\u0646 \u0648\u0627\u0636\u062D\u0629 \u0648\u0645\u0644\u062E\u0635 \u0645\u0631\u0643\u0632.",
+        "2) \u0627\u0644\u0645\u0633\u0627\u0626\u0644 \u0627\u0644\u0645\u062D\u0644\u0648\u0644\u0629 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 (\u0645\u0639 \u0634\u0631\u062D \u0633\u0628\u0628 \u0643\u0644 \u062E\u0637\u0648\u0629 \u0648\u0623\u0628\u0631\u0632 \u062E\u0637\u0623 \u0634\u0627\u0626\u0639 \u0648\u0633\u0646\u0629 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0625\u0646 \u0630\u064F\u0643\u0631\u062A).",
+        "3) \u0628\u0637\u0627\u0642\u0627\u062A \u0642\u0648\u0627\u0646\u064A\u0646 \u0633\u0631\u064A\u0639\u0629 \u0644\u0644\u062D\u0641\u0638 \u0648\u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u0645\u0639 \u0645\u062B\u0627\u0644 \u062A\u0637\u0628\u064A\u0642\u064A \u0645\u0648\u062C\u0632.",
+        "\u0627\u0633\u062A\u062E\u062F\u0645 \u0635\u064A\u063A\u0629 LaTeX \u0635\u062D\u064A\u062D\u0629 \u0645\u062D\u0627\u0637\u0629 \u0628\u0640 $...$ \u0623\u0648 $$...$$ \u0644\u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0648\u0627\u0644\u0631\u0645\u0648\u0632 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629\u060C \u0648\u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0644\u063A\u0629 \u0639\u0631\u0628\u064A\u0629 \u0639\u0644\u0645\u064A\u0629 \u0648\u0627\u0636\u062D\u0629 \u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A."
+      ].filter(Boolean);
+      inputParts.push({
+        type: "text",
+        text: promptLines.join("\n\n")
+      });
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        system_instruction: "\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u062A\u0631\u0628\u0648\u064A \u0645\u062A\u062E\u0635\u0635 \u0641\u064A \u0647\u064A\u0643\u0644\u0629 \u0645\u0646\u0627\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0628\u0637\u0627\u0642\u0627\u062A \u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0648\u0627\u0636\u062D\u0629 \u0648\u0645\u0646\u0638\u0645\u0629 (Course Hero / Photomath / Quizlet). \u0627\u0644\u062A\u0632\u0645 \u062A\u0645\u0627\u0645\u0627\u064B \u0628\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 (JSON) \u0648\u0644\u0627 \u062A\u062E\u062A\u0644\u0642 \u0645\u0633\u0627\u0626\u0644 \u063A\u064A\u0631 \u0645\u0633\u062A\u0646\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0645\u0639\u0637\u0627\u0629\u060C \u0648\u0627\u0633\u062A\u062E\u062F\u0645 LaTeX \u0646\u0638\u064A\u0641\u0627\u064B \u062F\u0627\u062E\u0644 $...$ \u0623\u0648 $$...$$.",
+        input: inputParts,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: AI_EXTRACTION_SCHEMA
+        }
+      });
+      const textOut = extractInteractionText(interaction);
+      if (!textOut) {
+        return res.status(502).json({
+          error: "\u0644\u0645 \u064A\u064F\u0631\u062C\u0639 \u0646\u0645\u0648\u0630\u062C \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0643\u064A \u0623\u064A \u0645\u062D\u062A\u0648\u0649 \u0645\u0646\u0638\u0645. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0635\u0648\u0631\u0629 \u0623\u0648 \u0646\u0635 \u0623\u0648\u0636\u062D."
+        });
+      }
+      const topics = parseAiDraftTopics(textOut);
+      if (topics.length === 0) {
+        return res.status(422).json({
+          error: "\u062A\u0639\u0630\u0631 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0645\u0648\u0627\u0636\u064A\u0639 \u0648\u0627\u0636\u062D\u0629 \u0645\u0646 \u0627\u0644\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u0631\u0633\u0644. \u062A\u0623\u0643\u062F \u0645\u0646 \u0623\u0646 \u0627\u0644\u0646\u0635 \u0623\u0648 \u0627\u0644\u0635\u0648\u0631\u0629 \u0648\u0627\u0636\u062D\u0629 \u0648\u062A\u062E\u0635 \u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A."
+        });
+      }
+      return res.json({
+        chapterId: chapterMeta.id,
+        chapterTitle: chapterMeta.title,
+        topics
+      });
+    } catch (err) {
+      const msg = String(err?.message || "");
+      console.error("[CurriculumStructurer POST /ai-extract] error:", msg.slice(0, 300));
+      if (err instanceof SyntaxError) {
+        return res.status(502).json({
+          error: "\u0623\u0631\u062C\u0639 \u0646\u0645\u0648\u0630\u062C \u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0643\u064A \u0635\u064A\u063A\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629. \u064A\u0631\u062C\u0649 \u062A\u0642\u0644\u064A\u0644 \u062D\u062C\u0645 \u0627\u0644\u0646\u0635 \u0648\u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649."
+        });
+      }
+      return res.status(502).json({
+        error: "\u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A \u0639\u0628\u0631 \u0627\u0644\u062E\u0627\u062F\u0645 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0639\u062F \u0642\u0644\u064A\u0644."
+      });
+    }
+  }
+);
+
+// server/routes/supabase.ts
+var import_express16 = __toESM(require("express"), 1);
 
 // server/middleware/supabaseAuth.ts
 async function authenticateSupabaseUser(req, res, next) {
@@ -22368,8 +23428,8 @@ function requireSupabaseRoles(allowedRoles) {
 }
 
 // server/routes/supabase.ts
-var supabaseRouter = import_express15.default.Router();
-supabaseRouter.use(import_express15.default.json({ limit: "1mb" }));
+var supabaseRouter = import_express16.default.Router();
+supabaseRouter.use(import_express16.default.json({ limit: "1mb" }));
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 var VALID_ROLES = ["student", "teacher", "admin"];
 function getUserScopedClientOrAdmin(req) {
@@ -22662,16 +23722,16 @@ supabaseRouter.get(
 );
 
 // server/routes/cortex.ts
-var import_express16 = __toESM(require("express"), 1);
-var import_crypto7 = __toESM(require("crypto"), 1);
+var import_express17 = __toESM(require("express"), 1);
+var import_crypto8 = __toESM(require("crypto"), 1);
 var import_zod = require("zod");
 var import_firestore11 = require("firebase-admin/firestore");
-var cortexRouter = import_express16.default.Router();
+var cortexRouter = import_express17.default.Router();
 var CORTEX_PROFILES_COLLECTION = "cortex_student_profiles";
 var STAFF_PROFILE_READ_ROLES = /* @__PURE__ */ new Set(["teacher", "admin", "super_admin"]);
-var EPHEMERAL_FALLBACK_SALT = import_crypto7.default.randomBytes(32).toString("hex");
+var EPHEMERAL_FALLBACK_SALT = import_crypto8.default.randomBytes(32).toString("hex");
 var CORTEX_ANON_SALT = process.env.CORTEX_ANON_SALT || EPHEMERAL_FALLBACK_SALT;
-var SAFE_ID_RE = /^[a-zA-Z0-9_:\-]{1,80}$/;
+var SAFE_ID_RE2 = /^[a-zA-Z0-9_:\-]{1,80}$/;
 var EMAIL_RE2 = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 var PHONE_OR_LONG_NUM_RE = /(?:\+?\d[\d\s()-]{6,}\d)/g;
 var cortexRateLimiter = createRateLimiter({
@@ -22681,7 +23741,7 @@ var cortexRateLimiter = createRateLimiter({
   message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u0645\u0639\u062F\u0644 \u0625\u0631\u0633\u0627\u0644 \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u0639\u0644\u0645 \u0645\u0624\u0642\u062A\u0627\u064B.",
   keyGenerator: (req) => `cortex:${extractClientIp(req)}`
 });
-var safeIdSchema = import_zod.z.string().trim().min(1).max(80).regex(SAFE_ID_RE);
+var safeIdSchema = import_zod.z.string().trim().min(1).max(80).regex(SAFE_ID_RE2);
 var errorDnaSchema = import_zod.z.enum(ERROR_DNA_VALUES);
 var searchQueryEventSchema = import_zod.z.object({
   type: import_zod.z.literal("search_query"),
@@ -22775,10 +23835,10 @@ function scrubQuery(raw) {
   }).replace(/\s+/g, " ").trim().slice(0, 100);
 }
 function hashId(value, len = 24) {
-  return import_crypto7.default.createHash("sha256").update(value).digest("hex").slice(0, len);
+  return import_crypto8.default.createHash("sha256").update(value).digest("hex").slice(0, len);
 }
 function anonymizeActor(uid) {
-  return import_crypto7.default.createHmac("sha256", CORTEX_ANON_SALT).update(uid).digest("hex").slice(0, 24);
+  return import_crypto8.default.createHmac("sha256", CORTEX_ANON_SALT).update(uid).digest("hex").slice(0, 24);
 }
 cortexRouter.post("/events", cortexRateLimiter, async (req, res) => {
   if (!adminAuth || !adminDb) {
@@ -23089,7 +24149,7 @@ cortexRouter.get(
     if (!callerUid) {
       return res.status(401).json({ error: "Authentication required", code: "MISSING_TOKEN" });
     }
-    if (!SAFE_ID_RE.test(studentId)) {
+    if (!SAFE_ID_RE2.test(studentId)) {
       return res.status(400).json({ error: "Invalid student identifier", code: "INVALID_STUDENT_ID" });
     }
     try {
@@ -23275,7 +24335,7 @@ cortexRouter.patch(
       });
     }
     const proposalId = String(req.params.id || "").trim();
-    if (!SAFE_ID_RE.test(proposalId)) {
+    if (!SAFE_ID_RE2.test(proposalId)) {
       return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0642\u062A\u0631\u062D \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.", code: "INVALID_PROPOSAL_ID" });
     }
     const parsed = updateProposalSchema.safeParse(req.body);
@@ -23401,7 +24461,7 @@ cortexRouter.patch(
       });
     }
     const id = String(req.params.id || "").trim();
-    if (!SAFE_ID_RE.test(id)) {
+    if (!SAFE_ID_RE2.test(id)) {
       return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.", code: "INVALID_QA_ID" });
     }
     const parsed = qaMemoryUpdateSchema.safeParse(req.body);
@@ -23442,7 +24502,7 @@ cortexRouter.post(
       });
     }
     const id = String(req.params.id || "").trim();
-    if (!SAFE_ID_RE.test(id)) {
+    if (!SAFE_ID_RE2.test(id)) {
       return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.", code: "INVALID_QA_ID" });
     }
     try {
@@ -23510,14 +24570,14 @@ var ALLOWED_VOICE_NAMES = new Set(
 var SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 var SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
 function createApp() {
-  const app2 = (0, import_express17.default)();
+  const app2 = (0, import_express18.default)();
   app2.disable("x-powered-by");
   app2.set("trust proxy", 1);
   app2.use(securityHeadersMiddleware);
   if (!process.env.VERCEL) {
     app2.use(
       "/pdfjs/build",
-      import_express17.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
+      import_express18.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
         maxAge: "7d",
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".mjs")) {
@@ -23528,14 +24588,15 @@ function createApp() {
     );
     app2.use(
       "/pdfjs/cmaps",
-      import_express17.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
+      import_express18.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
         maxAge: "7d"
       })
     );
   }
   app2.use("/api/uploads", uploadsRouter);
   app2.use("/api/educational-files", educationalFilesRouter);
-  app2.use(import_express17.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
+  app2.use("/api/curriculum-structurer", aiEndpointLimiter, curriculumStructurerRouter);
+  app2.use(import_express18.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
   app2.use("/api", sanitizeIncomingPayloads);
   app2.use("/api", generalApiLimiter);
   app2.use("/api/auth", authRouter);

@@ -25,6 +25,17 @@ import {
   headObjectInR2,
   uploadFileStreamToR2,
 } from '../lib/r2Storage';
+import {
+  buildSupabaseObjectKey,
+  createSignedSupabaseDownloadUrl,
+  createSignedSupabaseUploadUrl,
+  deleteObjectFromSupabaseStorage,
+  getPreferredStorageMode,
+  headObjectInSupabaseStorage,
+  isSupabaseStoredFile,
+  SUPABASE_BUCKET_DB_MARKER,
+  uploadBufferToSupabaseStorage,
+} from '../lib/supabaseStorage';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
   authenticatePlatformUser,
@@ -249,6 +260,7 @@ interface PresignUploadTokenPayload {
   uploadId: string;
   objectKey: string;
   bucket: string;
+  storageProvider?: 'cloudflare_r2' | 'supabase';
   ownerUid: string;
   ownerRole: 'teacher' | 'admin';
   supabaseUserId: string | null;
@@ -366,7 +378,7 @@ const PUBLIC_FILE_COLUMN_LIST = [
 const PUBLIC_FILE_COLUMNS = PUBLIC_FILE_COLUMN_LIST.join(', ');
 
 const INTERNAL_MUTATION_FETCH_COLUMNS =
-  'id, title, subject_name, source_name, original_filename, visibility, uploaded_by_uid, r2_object_key, version';
+  'id, title, subject_name, source_name, original_filename, visibility, uploaded_by_uid, r2_bucket, r2_object_key, version';
 
 const INTERNAL_SIGNED_URL_FETCH_COLUMNS =
   'id, original_filename, sanitized_filename, file_category, file_extension, mime_type, storage_provider, r2_bucket, r2_object_key, is_private, integrity_verified, visibility, version, uploaded_by_uid';
@@ -409,17 +421,28 @@ export function validateStoredFileForSignedUrl(
   if (!fileRow) {
     return { ok: false, reason: 'missing_row' };
   }
-  if (fileRow.storage_provider !== 'cloudflare_r2') {
+  const isSb = isSupabaseStoredFile(fileRow);
+  if (fileRow.storage_provider !== 'cloudflare_r2' && !isSb) {
     return { ok: false, reason: 'invalid_storage_provider' };
   }
   if (fileRow.is_private !== true) {
     return { ok: false, reason: 'object_not_private' };
   }
-  if (!expectedBucket || fileRow.r2_bucket !== expectedBucket) {
-    return { ok: false, reason: 'bucket_mismatch' };
-  }
-  if (!isValidR2ObjectKey(fileRow.r2_object_key)) {
-    return { ok: false, reason: 'invalid_object_key' };
+  if (isSb) {
+    if (fileRow.r2_bucket && fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER && fileRow.r2_bucket !== expectedBucket) {
+      return { ok: false, reason: 'bucket_mismatch' };
+    }
+    const rawKey = String(fileRow.r2_object_key || '');
+    if (!rawKey || (!rawKey.startsWith('sb://') && !isValidR2ObjectKey(rawKey))) {
+      return { ok: false, reason: 'invalid_object_key' };
+    }
+  } else {
+    if (!expectedBucket || fileRow.r2_bucket !== expectedBucket) {
+      return { ok: false, reason: 'bucket_mismatch' };
+    }
+    if (!isValidR2ObjectKey(fileRow.r2_object_key)) {
+      return { ok: false, reason: 'invalid_object_key' };
+    }
   }
   if (
     !isCanonicalMimeForRecord({
@@ -802,10 +825,23 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         : Array.isArray(r2Status.missingKeys)
           ? r2Status.missingKeys
           : [];
+      const supabaseStorageReady = Boolean(resolveSupabase());
+      const preferredMode = getPreferredStorageMode();
+      const activeStorageProvider: 'cloudflare_r2' | 'supabase' | 'none' =
+        preferredMode === 'supabase' && supabaseStorageReady
+          ? 'supabase'
+          : r2Status.configured
+            ? 'cloudflare_r2'
+            : supabaseStorageReady
+              ? 'supabase'
+              : 'none';
       return res.json({
         enabled: checkEnabled(),
         studentPreviewsEnabled: checkPreviewsEnabled(),
         r2Configured: Boolean(r2Status.configured),
+        supabaseStorageReady,
+        activeStorageProvider,
+        preferredStorageMode: preferredMode,
         missingR2Env,
         allowedExtensions: ALLOWED_EXTENSIONS_LIST,
         limits: {
@@ -966,29 +1002,20 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
  * Supports creating a new file OR replacing an existing file (`replaceFileId`).
  */
   /**
-   * POST /api/educational-files/presign-upload
-   * Stateless direct browser-to-R2 upload initializer (bypasses Vercel's 4.5MB payload limit).
+   * POST /api/educational-files/upload-direct
+   * Zero-CORS direct server upload into private Supabase Storage bucket.
+   * Accepts JSON { fileName, mimeType, totalBytes, contentBase64, ...metadata }.
    */
   router.post(
-    '/presign-upload',
-    express.json({ limit: '128kb' }),
+    '/upload-direct',
+    express.json({ limit: process.env.VERCEL ? '4mb' : '25mb' }),
     requirePlatformRoles(['teacher', 'admin']),
     async (req: PlatformAuthenticatedRequest, res: Response) => {
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        const missingR2Env = Array.isArray(r2.missingEnvNames)
-          ? r2.missingEnvNames
-          : r2.missingKeys;
-        return res.status(503).json({
-          error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم.',
-          code: 'R2_NOT_CONFIGURED',
-          missingR2Env,
-        });
-      }
-
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
-        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+        return res.status(503).json({
+          error: 'خدمة التخزين السحابي (Supabase) غير مهيأة على الخادم.',
+        });
       }
 
       const user = req.platformUser!;
@@ -998,6 +1025,276 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       }
 
       const body = req.body || {};
+      const rawBase64 = typeof body.contentBase64 === 'string' ? body.contentBase64 : '';
+      const cleanedBase64 = rawBase64.includes(',')
+        ? rawBase64.slice(rawBase64.indexOf(',') + 1).replace(/\s+/g, '')
+        : rawBase64.replace(/\s+/g, '');
+
+      if (!cleanedBase64) {
+        return res.status(400).json({ error: 'بيانات الملف المرفوع فارغة.' });
+      }
+
+      const fileBuffer = Buffer.from(cleanedBase64, 'base64');
+      if (fileBuffer.length <= 0) {
+        return res.status(400).json({ error: 'تعذر فك ترميز الملف المرفوع.' });
+      }
+
+      const validation = validateDeclaredFile({
+        fileName: String(body.fileName || ''),
+        mimeType: String(body.mimeType || ''),
+        totalBytes: fileBuffer.length,
+      });
+      if ('error' in validation) {
+        return res.status(validation.status).json({ error: validation.error });
+      }
+
+      if (!verifyMagicHeader(validation.rule.extension, fileBuffer)) {
+        return res.status(400).json({
+          error: `تعذر التحقق من سلامة ترويسة الملف "${validation.originalFileName}" لصيغة ${validation.rule.extension.toUpperCase()}.`,
+        });
+      }
+
+      let replaceFileId: string | null = null;
+      let replaceExpectedVersion: number | null = null;
+      let existingRow: Record<string, any> | null = null;
+      if (body.replaceFileId) {
+        try {
+          replaceFileId = assertValidUuid(body.replaceFileId);
+        } catch {
+          return res.status(400).json({ error: 'معرف الملف المستهدف للاستبدال غير صالح.' });
+        }
+        const parsedExpected = parseOptionalExpectedVersion(body.expectedVersion);
+        if (!parsedExpected.ok) {
+          return res.status(400).json({ code: 'INVALID_EXPECTED_VERSION', error: parsedExpected.error });
+        }
+        replaceExpectedVersion = parsedExpected.value ?? null;
+
+        const { data: foundRow, error: fetchErr } = await supabaseAdmin
+          .from('educational_files')
+          .select(INTERNAL_MUTATION_FETCH_COLUMNS)
+          .eq('id', replaceFileId)
+          .maybeSingle();
+        if (fetchErr || !foundRow) {
+          return res.status(fetchErr ? 500 : 404).json({
+            error: fetchErr ? 'تعذر التحقق من الملف المستهدف للاستبدال.' : 'الملف المطلوب استبداله غير موجود.',
+          });
+        }
+        if (!canMutateFile(user, foundRow)) {
+          return res.status(403).json({ error: 'غير مصرح لك باستبدال هذا الملف.' });
+        }
+        existingRow = foundRow as Record<string, any>;
+      }
+
+      const subjectName = cleanText(body.subjectName, 120) || 'الرياضيات (السادس العلمي)';
+      const topic = cleanText(body.topic, 160) || 'عام';
+      const sourceName = cleanText(body.sourceName, 160) || 'المصدر الرسمي';
+      const rawSourceType = cleanText(body.sourceType, 40) || 'textbook';
+      const sourceType = VALID_SOURCE_TYPES.has(rawSourceType) ? rawSourceType : 'other';
+      const rawVisibility = cleanText(body.visibility, 20) || 'published';
+      const visibility = VALID_VISIBILITIES.has(rawVisibility)
+        ? (rawVisibility as 'private' | 'published' | 'archived')
+        : 'published';
+      const title =
+        cleanText(body.title, 200) ||
+        cleanText(validation.originalFileName.replace(/\.[^.]+$/, ''), 200) ||
+        'ملف تعليمي';
+
+      const objectKey = buildSupabaseObjectKey({
+        category: validation.rule.category,
+        subjectName,
+        sanitizedFileName: validation.sanitizedFileName,
+      });
+      const checksumSha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+
+      try {
+        const uploaded = await uploadBufferToSupabaseStorage(supabaseAdmin, {
+          objectKey,
+          buffer: fileBuffer,
+          mimeType: validation.rule.canonicalMime,
+        });
+
+        const safeAuditMetadata = buildSafeAuditMetadata({
+          uploadId: crypto.randomUUID(),
+          uploadMode: 'direct_supabase_storage',
+        });
+
+        if (replaceFileId && existingRow) {
+          const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+            'edu_file_replace_with_audit',
+            {
+              p_file_id: replaceFileId,
+              p_expected_version: replaceExpectedVersion ?? Number(existingRow.version || 1),
+              p_title: title,
+              p_description: cleanNullableText(body.description, 1000),
+              p_subject_id: cleanNullableText(body.subjectId, 120),
+              p_subject_name: subjectName,
+              p_chapter_id: cleanNullableText(body.chapterId, 120),
+              p_chapter_name: cleanNullableText(body.chapterName, 160),
+              p_unit_id: cleanNullableText(body.unitId, 120),
+              p_lesson_id: cleanNullableText(body.lessonId, 120),
+              p_lecture_name: cleanNullableText(body.lectureName, 160),
+              p_topic: topic,
+              p_source_type: sourceType,
+              p_source_name: sourceName,
+              p_original_filename: validation.originalFileName,
+              p_sanitized_filename: validation.sanitizedFileName,
+              p_page_number: parsePageNumber(body.pageNumber),
+              p_page_range: cleanNullableText(body.pageRange, 60),
+              p_file_category: validation.rule.category,
+              p_file_extension: validation.rule.extension,
+              p_mime_type: validation.rule.canonicalMime,
+              p_size_bytes: fileBuffer.length,
+              p_checksum_sha256: checksumSha256,
+              p_integrity_verified: true,
+              p_r2_bucket: uploaded.bucket,
+              p_r2_object_key: uploaded.objectKey,
+              p_r2_etag: uploaded.etag,
+              p_visibility: visibility,
+              p_actor_uid: user.uid,
+              p_actor_role: actorRole,
+              p_audit_metadata: safeAuditMetadata,
+            }
+          );
+
+          const rpcPayload = rpcData as Record<string, any> | null;
+          const updatedRow =
+            rpcPayload && typeof rpcPayload.file === 'object' && rpcPayload.file !== null
+              ? (rpcPayload.file as Record<string, any>)
+              : null;
+
+          if (rpcErr || !updatedRow) {
+            await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {});
+            const classified = classifyDbMutationError(
+              rpcErr || new Error('Invalid RPC response payload'),
+              'replace'
+            );
+            return res.status(classified.status).json({ code: classified.code, error: classified.error });
+          }
+
+          const prevKey =
+            typeof rpcPayload?.previous_object_key === 'string'
+              ? rpcPayload.previous_object_key
+              : existingRow.r2_object_key;
+          if (prevKey && prevKey !== uploaded.objectKey) {
+            if (isSupabaseStoredFile({ r2_bucket: existingRow.r2_bucket, r2_object_key: prevKey })) {
+              await deleteObjectFromSupabaseStorage(supabaseAdmin, prevKey).catch(() => {});
+            } else if (isValidR2ObjectKey(prevKey)) {
+              await runDeleteFromR2(prevKey).catch(() => {});
+            }
+          }
+
+          return res.status(200).json({
+            file: sanitizePublicFileRow(updatedRow, { canEdit: true, canDelete: true }),
+            replaced: true,
+            storageProvider: 'supabase',
+          });
+        }
+
+        const safeSupabaseUserId =
+          user.supabaseUserId && SAFE_UUID_RE.test(user.supabaseUserId) ? user.supabaseUserId : null;
+
+        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+          'edu_file_create_with_audit',
+          {
+            p_title: title,
+            p_description: cleanNullableText(body.description, 1000),
+            p_subject_id: cleanNullableText(body.subjectId, 120),
+            p_subject_name: subjectName,
+            p_chapter_id: cleanNullableText(body.chapterId, 120),
+            p_chapter_name: cleanNullableText(body.chapterName, 160),
+            p_unit_id: cleanNullableText(body.unitId, 120),
+            p_lesson_id: cleanNullableText(body.lessonId, 120),
+            p_lecture_name: cleanNullableText(body.lectureName, 160),
+            p_topic: topic,
+            p_source_type: sourceType,
+            p_source_name: sourceName,
+            p_original_filename: validation.originalFileName,
+            p_sanitized_filename: validation.sanitizedFileName,
+            p_page_number: parsePageNumber(body.pageNumber),
+            p_page_range: cleanNullableText(body.pageRange, 60),
+            p_file_category: validation.rule.category,
+            p_file_extension: validation.rule.extension,
+            p_mime_type: validation.rule.canonicalMime,
+            p_size_bytes: fileBuffer.length,
+            p_checksum_sha256: checksumSha256,
+            p_integrity_verified: true,
+            p_r2_bucket: uploaded.bucket,
+            p_r2_object_key: uploaded.objectKey,
+            p_r2_etag: uploaded.etag,
+            p_visibility: visibility,
+            p_actor_uid: user.uid,
+            p_actor_role: actorRole,
+            p_uploader_name: cleanNullableText(user.displayName, 160),
+            p_uploaded_by_supabase_id: safeSupabaseUserId,
+            p_audit_metadata: safeAuditMetadata,
+          }
+        );
+
+        const insertedRow =
+          rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
+            ? (rawInsertedRow as Record<string, any>)
+            : null;
+
+        if (rpcErr || !insertedRow || !insertedRow.id) {
+          await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {});
+          const classified = classifyDbMutationError(
+            rpcErr || new Error('Invalid RPC response payload'),
+            'insert'
+          );
+          return res.status(classified.status).json({ code: classified.code, error: classified.error });
+        }
+
+        return res.status(201).json({
+          file: sanitizePublicFileRow(insertedRow, { canEdit: true, canDelete: true }),
+          replaced: false,
+          storageProvider: 'supabase',
+        });
+      } catch (err) {
+        const summary = sanitizeErrorSummary(err);
+        console.error('[EducationalFiles DirectUpload] error:', JSON.stringify(summary));
+        return res.status(500).json({
+          error: `تعذر رفع الملف إلى Supabase Storage: ${summary.message}`,
+          debugCode: summary.code || summary.name || 'SUPABASE_UPLOAD_ERROR',
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/educational-files/presign-upload
+   * Stateless direct browser upload initializer with automatic R2 -> Supabase Storage fallback.
+   */
+  router.post(
+    '/presign-upload',
+    express.json({ limit: '128kb' }),
+    requirePlatformRoles(['teacher', 'admin']),
+    async (req: PlatformAuthenticatedRequest, res: Response) => {
+      const r2 = resolveR2Status();
+      const supabaseAdmin = resolveSupabase();
+      if (!supabaseAdmin) {
+        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+      }
+
+      const preferredMode = getPreferredStorageMode();
+      const body = req.body || {};
+
+      if (!r2.configured && preferredMode === 'r2') {
+        const missingR2Env = Array.isArray(r2.missingEnvNames)
+          ? r2.missingEnvNames
+          : r2.missingKeys;
+        return res.status(503).json({
+          error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم. تأكد من صحة R2_ACCOUNT_ID و R2_ENDPOINT.',
+          code: 'R2_NOT_CONFIGURED',
+          missingR2Env,
+        });
+      }
+
+      const user = req.platformUser!;
+      const actorRole = resolveVerifiedActorRole(user);
+      if (!actorRole) {
+        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+      }
+
       const validation = validateDeclaredFile({
         fileName: String(body.fileName || ''),
         mimeType: String(body.mimeType || ''),
@@ -1063,6 +1360,90 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
 
       const uploadId = crypto.randomUUID();
       const declaredBytes = Math.floor(Number(body.totalBytes));
+      const baseTokenFields = {
+        uploadId,
+        ownerUid: user.uid,
+        ownerRole: actorRole,
+        supabaseUserId: user.supabaseUserId,
+        originalFileName: validation.originalFileName,
+        sanitizedFileName: validation.sanitizedFileName,
+        fileExtension: validation.rule.extension,
+        fileCategory: validation.rule.category,
+        canonicalMime: validation.rule.canonicalMime,
+        declaredBytes,
+        title,
+        description: cleanNullableText(body.description, 1000),
+        subjectId: cleanNullableText(body.subjectId, 120),
+        subjectName,
+        chapterId: cleanNullableText(body.chapterId, 120),
+        chapterName: cleanNullableText(body.chapterName, 160),
+        unitId: cleanNullableText(body.unitId, 120),
+        lessonId: cleanNullableText(body.lessonId, 120),
+        lectureName: cleanNullableText(body.lectureName, 160),
+        topic,
+        sourceType,
+        sourceName,
+        pageNumber: parsePageNumber(body.pageNumber),
+        pageRange: cleanNullableText(body.pageRange, 60),
+        visibility,
+        replaceFileId,
+        replaceExpectedVersion,
+      };
+
+      const issueSupabasePresign = async (fallbackReason?: string) => {
+        const sbObjectKey = buildSupabaseObjectKey({
+          category: validation.rule.category,
+          subjectName,
+          sanitizedFileName: validation.sanitizedFileName,
+        });
+        const sbPresigned = await createSignedSupabaseUploadUrl(supabaseAdmin, {
+          objectKey: sbObjectKey,
+          mimeType: validation.rule.canonicalMime,
+        });
+        const uploadToken = signPresignToken({
+          ...baseTokenFields,
+          objectKey: sbPresigned.objectKey,
+          bucket: SUPABASE_BUCKET_DB_MARKER,
+          storageProvider: 'supabase',
+          exp: Date.now() + sbPresigned.expiresInSeconds * 1000,
+        });
+        return res.json({
+          uploadId,
+          uploadToken,
+          uploadUrl: sbPresigned.signedUrl,
+          objectKey: sbPresigned.objectKey,
+          storageProvider: 'supabase',
+          fallbackUsed: Boolean(fallbackReason),
+          ...(fallbackReason ? { fallbackReason } : {}),
+          expiresInSeconds: sbPresigned.expiresInSeconds,
+          expiresAt: sbPresigned.expiresAt,
+          requiredHeaders: {
+            'Content-Type': validation.rule.canonicalMime,
+            'x-upsert': 'true',
+          },
+          category: validation.rule.category,
+          maxBytesForType: validation.rule.maxBytes,
+          originalFileName: validation.originalFileName,
+        });
+      };
+
+      const clientRequestedSupabase = body.storageProvider === 'supabase';
+      if (clientRequestedSupabase || preferredMode === 'supabase' || !r2.configured) {
+        try {
+          return await issueSupabasePresign(
+            !r2.configured && preferredMode === 'auto' ? 'r2_unconfigured' : undefined
+          );
+        } catch (sbErr) {
+          const summary = sanitizeErrorSummary(sbErr);
+          console.error('[EducationalFiles Supabase Presign] error:', JSON.stringify(summary));
+          return res.status(500).json({
+            error: `تعذر إنشاء رابط الرفع في Supabase Storage: ${summary.message}`,
+            debugCode: summary.code || summary.name || 'SUPABASE_PRESIGN_ERROR',
+            detail: summary.message,
+          });
+        }
+      }
+
       const objectKey = buildR2ObjectKey({
         category: validation.rule.category,
         subjectName,
@@ -1078,35 +1459,10 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         });
 
         const uploadToken = signPresignToken({
-          uploadId,
+          ...baseTokenFields,
           objectKey: presigned.objectKey,
           bucket: presigned.bucket,
-          ownerUid: user.uid,
-          ownerRole: actorRole,
-          supabaseUserId: user.supabaseUserId,
-          originalFileName: validation.originalFileName,
-          sanitizedFileName: validation.sanitizedFileName,
-          fileExtension: validation.rule.extension,
-          fileCategory: validation.rule.category,
-          canonicalMime: validation.rule.canonicalMime,
-          declaredBytes,
-          title,
-          description: cleanNullableText(body.description, 1000),
-          subjectId: cleanNullableText(body.subjectId, 120),
-          subjectName,
-          chapterId: cleanNullableText(body.chapterId, 120),
-          chapterName: cleanNullableText(body.chapterName, 160),
-          unitId: cleanNullableText(body.unitId, 120),
-          lessonId: cleanNullableText(body.lessonId, 120),
-          lectureName: cleanNullableText(body.lectureName, 160),
-          topic,
-          sourceType,
-          sourceName,
-          pageNumber: parsePageNumber(body.pageNumber),
-          pageRange: cleanNullableText(body.pageRange, 60),
-          visibility,
-          replaceFileId,
-          replaceExpectedVersion,
+          storageProvider: 'cloudflare_r2',
           exp: Date.now() + presigned.expiresInSeconds * 1000,
         });
 
@@ -1115,6 +1471,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           uploadToken,
           uploadUrl: presigned.url,
           objectKey: presigned.objectKey,
+          storageProvider: 'cloudflare_r2',
           expiresInSeconds: presigned.expiresInSeconds,
           expiresAt: presigned.expiresAt,
           requiredHeaders: {
@@ -1128,11 +1485,25 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         const summary = sanitizeErrorSummary(err);
         const debugCode = summary.code || summary.name || 'R2_PRESIGN_ERROR';
         console.error(
-          '[EducationalFiles Presign] error:',
+          '[EducationalFiles Presign] R2 error:',
           JSON.stringify({ debugCode, ...summary })
         );
+
+        if (preferredMode === 'auto') {
+          try {
+            return await issueSupabasePresign(`r2_error:${debugCode}`);
+          } catch (sbErr) {
+            const sbSummary = sanitizeErrorSummary(sbErr);
+            return res.status(500).json({
+              error: `تعذر الرفع عبر Cloudflare R2 (${summary.message}) وعبر Supabase Storage (${sbSummary.message}).`,
+              debugCode,
+              detail: `${summary.message} | fallback: ${sbSummary.message}`,
+            });
+          }
+        }
+
         return res.status(500).json({
-          error: 'تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2.',
+          error: `تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2: ${summary.message}`,
           debugCode,
           detail: summary.message,
         });
@@ -1142,7 +1513,8 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
 
   /**
    * POST /api/educational-files/confirm-upload
-   * Verifies the signed uploadToken and actual R2 object size before committing atomically to Supabase.
+   * Verifies the signed uploadToken and actual stored object size (in R2 or Supabase Storage)
+   * before committing atomically to Supabase DB.
    */
   router.post(
     '/confirm-upload',
@@ -1167,9 +1539,21 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         return res.status(403).json({ error: 'غير مصرح لك بتأكيد عملية الرفع هذه.' });
       }
 
-      if (payload.bucket !== resolveR2Bucket()) {
+      const isSupabaseUpload =
+        payload.storageProvider === 'supabase' ||
+        isSupabaseStoredFile({ r2_bucket: payload.bucket, r2_object_key: payload.objectKey });
+
+      if (!isSupabaseUpload && payload.bucket !== resolveR2Bucket()) {
         return res.status(400).json({ error: 'وجهة التخزين غير متطابقة.' });
       }
+
+      const deleteUploaded = async (targetKey: string, targetBucket?: string) => {
+        if (isSupabaseStoredFile({ r2_bucket: targetBucket, r2_object_key: targetKey })) {
+          await deleteObjectFromSupabaseStorage(supabaseAdmin, targetKey).catch(() => {});
+        } else if (isValidR2ObjectKey(targetKey)) {
+          await runDeleteFromR2(targetKey).catch(() => {});
+        }
+      };
 
       const providedSha256 =
         typeof req.body?.checksumSha256 === 'string' && /^[a-f0-9]{64}$/i.test(req.body.checksumSha256.trim())
@@ -1177,15 +1561,17 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           : '';
 
       try {
-        const head = await headObjectInR2(payload.objectKey);
+        const head = isSupabaseUpload
+          ? await headObjectInSupabaseStorage(supabaseAdmin, payload.objectKey)
+          : await headObjectInR2(payload.objectKey);
         if (!head.exists) {
           return res.status(404).json({
-            code: 'R2_OBJECT_NOT_FOUND',
+            code: 'OBJECT_NOT_FOUND',
             error: 'لم يتم العثور على الملف في مساحة التخزين. يرجى إعادة المحاولة.',
           });
         }
         if (typeof head.contentLength === 'number' && head.contentLength !== payload.declaredBytes) {
-          await runDeleteFromR2(payload.objectKey).catch(() => {});
+          await deleteUploaded(payload.objectKey, payload.bucket);
           return res.status(400).json({
             code: 'SIZE_MISMATCH',
             error: 'حجم الملف المرفوع لا يطابق الحجم المعلن، وتم إلغاء العملية لأسباب أمنية.',
@@ -1205,13 +1591,13 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             .maybeSingle();
 
           if (fetchErr || !existingRow) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            await deleteUploaded(payload.objectKey, payload.bucket);
             return res.status(fetchErr ? 500 : 404).json({
               error: fetchErr ? 'تعذر التحقق من الملف المستهدف.' : 'الملف المطلوب استبداله غير موجود.',
             });
           }
           if (!canMutateFile(user, existingRow)) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            await deleteUploaded(payload.objectKey, payload.bucket);
             return res.status(403).json({ error: 'تعذر التحقق من صلاحية الاستبدال.' });
           }
 
@@ -1262,7 +1648,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
               : null;
 
           if (rpcErr || !updatedRow) {
-            await runDeleteFromR2(payload.objectKey).catch(() => {});
+            await deleteUploaded(payload.objectKey, payload.bucket);
             const classified = classifyDbMutationError(
               rpcErr || new Error('Invalid RPC response payload'),
               'replace'
@@ -1277,12 +1663,11 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             typeof rpcPayload?.previous_object_key === 'string'
               ? rpcPayload.previous_object_key
               : existingRow.r2_object_key;
-          if (
-            previousObjectKey &&
-            previousObjectKey !== payload.objectKey &&
-            isValidR2ObjectKey(previousObjectKey)
-          ) {
-            await runDeleteFromR2(previousObjectKey).catch(() => {});
+          if (previousObjectKey && previousObjectKey !== payload.objectKey) {
+            await deleteUploaded(
+              previousObjectKey,
+              typeof existingRow.r2_bucket === 'string' ? existingRow.r2_bucket : undefined
+            );
           }
 
           return res.status(200).json({
@@ -1339,7 +1724,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             : null;
 
         if (rpcErr || !insertedRow || !insertedRow.id) {
-          await runDeleteFromR2(payload.objectKey).catch(() => {});
+          await deleteUploaded(payload.objectKey, payload.bucket);
           const classified = classifyDbMutationError(
             rpcErr || new Error('Invalid RPC response payload'),
             'insert'
@@ -2082,11 +2467,6 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         return res.status(400).json({ error: 'معرف الملف غير صالح.' });
       }
 
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        return res.status(503).json({ error: 'خدمة التخزين Cloudflare R2 غير مهيأة على الخادم.' });
-      }
-
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
@@ -2116,6 +2496,14 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           fileRow.visibility !== 'published'
         ) {
           return res.status(403).json({ error: 'غير مصرح لك بالوصول إلى هذا الملف الخاص.' });
+        }
+
+        const isSbFile = isSupabaseStoredFile(fileRow);
+        if (!isSbFile) {
+          const r2 = resolveR2Status();
+          if (!r2.configured) {
+            return res.status(503).json({ error: 'خدمة التخزين Cloudflare R2 غير مهيأة على الخادم.' });
+          }
         }
 
         const expectedBucket = resolveR2Bucket();
@@ -2153,13 +2541,19 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           });
         }
 
-        const signed = await runCreateSignedUrl({
-          objectKey: fileRow.r2_object_key,
-          fileName: fileRow.original_filename || fileRow.sanitized_filename,
-          mimeType: fileRow.mime_type,
-          expectedBucket,
-          disposition: mode,
-        });
+        const signed = isSbFile
+          ? await createSignedSupabaseDownloadUrl(supabaseAdmin, {
+              objectKey: fileRow.r2_object_key,
+              fileName: fileRow.original_filename || fileRow.sanitized_filename,
+              disposition: mode,
+            })
+          : await runCreateSignedUrl({
+              objectKey: fileRow.r2_object_key,
+              fileName: fileRow.original_filename || fileRow.sanitized_filename,
+              mimeType: fileRow.mime_type,
+              expectedBucket,
+              disposition: mode,
+            });
 
         return res.json({
           url: signed.url,
@@ -2168,6 +2562,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           fileName: fileRow.original_filename,
           mimeType: fileRow.mime_type,
           fileCategory: fileRow.file_category,
+          storageProvider: isSbFile ? 'supabase' : 'cloudflare_r2',
         });
       } catch (err) {
         console.error('[EducationalFiles Signed URL] error:', JSON.stringify(sanitizeErrorSummary(err)));
@@ -2326,11 +2721,6 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         return res.status(400).json({ error: 'معرف الملف غير صالح.' });
       }
 
-      const r2 = resolveR2Status();
-      if (!r2.configured) {
-        return res.status(503).json({ error: 'خدمة التخزين Cloudflare R2 غير مهيأة على الخادم.' });
-      }
-
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
@@ -2410,23 +2800,31 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           });
         }
 
-        // Best-effort post-commit R2 deletion; never leak previous_object_key in HTTP response
+        // Best-effort post-commit deletion dispatching by provider
         const previousObjectKey =
           typeof rpcPayload.previous_object_key === 'string'
             ? rpcPayload.previous_object_key
             : existing.r2_object_key;
-        if (previousObjectKey && isValidR2ObjectKey(previousObjectKey)) {
-          await runDeleteFromR2(previousObjectKey).catch((e) => {
-            console.warn(
-              '[EducationalFiles DELETE] Post-commit R2 cleanup warning:',
-              JSON.stringify(sanitizeErrorSummary(e))
-            );
+        if (previousObjectKey) {
+          const isSbPrev = isSupabaseStoredFile({
+            r2_bucket: typeof existing.r2_bucket === 'string' ? existing.r2_bucket : null,
+            r2_object_key: previousObjectKey,
           });
-        } else if (previousObjectKey) {
-          console.warn(
-            '[EducationalFiles DELETE] Skipped invalid post-commit R2 key:',
-            JSON.stringify({ fileId })
-          );
+          if (isSbPrev) {
+            await deleteObjectFromSupabaseStorage(supabaseAdmin, previousObjectKey).catch((e) => {
+              console.warn(
+                '[EducationalFiles DELETE] Post-commit Supabase cleanup warning:',
+                JSON.stringify(sanitizeErrorSummary(e))
+              );
+            });
+          } else if (isValidR2ObjectKey(previousObjectKey) && resolveR2Status().configured) {
+            await runDeleteFromR2(previousObjectKey).catch((e) => {
+              console.warn(
+                '[EducationalFiles DELETE] Post-commit R2 cleanup warning:',
+                JSON.stringify(sanitizeErrorSummary(e))
+              );
+            });
+          }
         }
 
         return res.json({ success: true, id: fileId });

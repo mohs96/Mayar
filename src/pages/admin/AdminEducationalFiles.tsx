@@ -25,6 +25,7 @@ import { Card, CardContent } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { UploadProgressCard } from '../../components/ui/UploadProgressCard';
 import { EducationalFilePreviewModal } from '../../components/files/EducationalFilePreviewModal';
+import { CurriculumStructurerWorkspace } from '../../components/admin/CurriculumStructurerWorkspace';
 import { curriculumService } from '../../services/curriculumService';
 import { educationalFilesService, validateEducationalFileLocally } from '../../services/educationalFilesService';
 import { formatFileSizeAr } from '../../services/chunkedUploadService';
@@ -72,6 +73,10 @@ const SUBJECT_OPTIONS = [
 export interface SafeEducationalFilesStatus {
   enabled: boolean;
   studentPreviewsEnabled: boolean;
+  r2Configured?: boolean;
+  supabaseStorageReady?: boolean;
+  activeStorageProvider?: 'cloudflare_r2' | 'supabase' | 'none';
+  missingR2Env?: string[];
   allowedExtensions: string[];
   limits: {
     pdfMaxBytes: number | null;
@@ -85,8 +90,7 @@ function parsePositiveLimit(val: unknown): number | null {
 }
 
 /**
- * Strictly validates and extracts ONLY the hardened Phase E1 status fields.
- * Drops any unexpected or removed infrastructure fields and returns null on malformed payloads.
+ * Strictly validates and extracts ONLY the hardened status fields.
  */
 export function parseSafeEducationalFilesStatus(raw: unknown): SafeEducationalFilesStatus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -119,9 +123,24 @@ export function parseSafeEducationalFilesStatus(raw: unknown): SafeEducationalFi
       ? (obj.limits as Record<string, unknown>)
       : {};
 
+  const activeStorageProvider =
+    obj.activeStorageProvider === 'cloudflare_r2' ||
+    obj.activeStorageProvider === 'supabase' ||
+    obj.activeStorageProvider === 'none'
+      ? obj.activeStorageProvider
+      : undefined;
+
+  const missingR2Env = Array.isArray(obj.missingR2Env)
+    ? obj.missingR2Env.filter((k): k is string => typeof k === 'string' && /^[A-Z0-9_]{2,64}$/.test(k))
+    : undefined;
+
   return {
     enabled: obj.enabled,
     studentPreviewsEnabled,
+    ...(typeof obj.r2Configured === 'boolean' ? { r2Configured: obj.r2Configured } : {}),
+    ...(typeof obj.supabaseStorageReady === 'boolean' ? { supabaseStorageReady: obj.supabaseStorageReady } : {}),
+    ...(activeStorageProvider ? { activeStorageProvider } : {}),
+    ...(missingR2Env ? { missingR2Env } : {}),
     allowedExtensions,
     limits: {
       pdfMaxBytes: parsePositiveLimit(rawLimits.pdfMaxBytes),
@@ -136,6 +155,7 @@ function formatSafeLimit(bytes: number | null): string {
 }
 
 export function AdminEducationalFiles() {
+  const [viewMode, setViewMode] = useState<'structurer' | 'files'>('structurer');
   const [sysStatus, setSysStatus] = useState<SafeEducationalFilesStatus | null>(null);
   const [isLoadingStatus, setIsLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -615,43 +635,53 @@ export function AdminEducationalFiles() {
       />
 
       {/* Header */}
-      <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 sm:p-7 shadow-xl border border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="bg-gradient-to-l from-[#4D3C82] via-[#5d4b96] to-[#3B2E66] text-white rounded-3xl p-5 sm:p-7 shadow-xl border border-[#8B85C9]/30 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-2 min-w-0">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/30 text-xs font-bold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[#F0B775] border border-[#F0B775]/30 text-xs font-bold">
             <Cloud className="w-3.5 h-3.5" />
-            <span>إدارة الملفات التعليمية</span>
+            <span>منظم المنهج والملفات التعليمية</span>
           </div>
           <h1 className="text-xl sm:text-3xl font-black tracking-tight">
-            مستودع الملفات التعليمية الآمن
+            هيكلة المنهج ومستودع الملفات الآمن
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-            رفع متعدد لملفات PDF وDOCX والصور مع فحص السلامة والمحتوى عبر الخادم، وتصنيفها حسب المادة والفصل والمحاضرة والموضوع، والوصول إليها عبر روابط مؤقتة محمية.
+          <p className="text-xs sm:text-sm text-white/80 max-w-2xl leading-relaxed">
+            نظّم فصول الرياضيات الستة ومواضيعها ومسائلها المحلولة وبطاقات القوانين، وارفع ملفات PDF وDOCX والصور مع تحويل تلقائي آمن إلى Supabase Storage عند تعذر R2.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {isLoadingStatus ? (
-            <div className="px-3 py-2 rounded-xl border border-slate-600/60 bg-slate-800/60 text-slate-200 text-xs font-bold flex items-center gap-1.5">
+            <div className="px-3 py-2 rounded-xl border border-white/20 bg-white/10 text-white text-xs font-bold flex items-center gap-1.5">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>جاري التحقق من الحالة...</span>
             </div>
           ) : statusError ? (
-            <div className="px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-500/15 text-rose-200 text-xs font-bold flex items-center gap-1.5">
+            <div className="px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-500/20 text-rose-100 text-xs font-bold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4" />
               <span>تعذر قراءة حالة الميزة</span>
             </div>
           ) : sysStatus?.enabled ? (
             <>
-              <div className="px-3 py-2 rounded-xl border bg-sky-500/15 border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5">
+              <div className="px-3 py-2 rounded-xl border bg-emerald-500/20 border-emerald-300/40 text-emerald-100 text-xs font-bold flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" />
                 <span>الميزة مفعلة</span>
               </div>
+              {sysStatus.activeStorageProvider && sysStatus.activeStorageProvider !== 'none' && (
+                <div className="px-3 py-2 rounded-xl border bg-white/10 border-[#F0B775]/40 text-[#F0B775] text-xs font-bold flex items-center gap-1.5">
+                  <Cloud className="w-4 h-4" />
+                  <span>
+                    {sysStatus.activeStorageProvider === 'supabase'
+                      ? 'Supabase Storage'
+                      : 'Cloudflare R2'}
+                  </span>
+                </div>
+              )}
               <div
                 className={cn(
                   'px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5',
                   sysStatus.studentPreviewsEnabled
-                    ? 'bg-indigo-500/15 border-indigo-400/40 text-indigo-200'
-                    : 'bg-slate-700/50 border-slate-500/40 text-slate-200'
+                    ? 'bg-indigo-500/20 border-indigo-300/40 text-indigo-100'
+                    : 'bg-white/10 border-white/20 text-white/80'
                 )}
               >
                 <Lock className="w-4 h-4" />
@@ -661,12 +691,42 @@ export function AdminEducationalFiles() {
               </div>
             </>
           ) : (
-            <div className="px-3 py-2 rounded-xl border bg-amber-500/15 border-amber-400/40 text-amber-200 text-xs font-bold flex items-center gap-1.5">
+            <div className="px-3 py-2 rounded-xl border bg-amber-500/20 border-amber-300/40 text-amber-100 text-xs font-bold flex items-center gap-1.5">
               <Lock className="w-4 h-4" />
               <span>الميزة معطلة حالياً</span>
             </div>
           )}
         </div>
+      </div>
+
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-[#8B85C9]/25 shadow-xs w-fit">
+        <button
+          type="button"
+          onClick={() => setViewMode('structurer')}
+          className={cn(
+            'inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition-all',
+            viewMode === 'structurer'
+              ? 'bg-[#4D3C82] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-[#4D3C82]'
+          )}
+        >
+          <Layers className="w-4 h-4" />
+          <span>هيكلة المنهج والمحتوى</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('files')}
+          className={cn(
+            'inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition-all',
+            viewMode === 'files'
+              ? 'bg-[#4D3C82] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-[#4D3C82]'
+          )}
+        >
+          <FolderKanban className="w-4 h-4" />
+          <span>إدارة الملفات الكاملة ({files.length})</span>
+        </button>
       </div>
 
       {/* Status Error State with Retry */}
@@ -790,7 +850,28 @@ export function AdminEducationalFiles() {
         />
       )}
 
+      {viewMode === 'structurer' && (
+        <CurriculumStructurerWorkspace
+          files={files}
+          onRefreshFiles={() => refreshFilesList()}
+          onPreviewFile={(file) => void handleOpenPreview(file)}
+          onDownloadFile={(file) => void handleTemporaryDownload(file)}
+          onDeleteFile={async (fileId) => {
+            const target = files.find((f) => f.id === fileId);
+            if (target) {
+              await handleDeleteFile(target);
+            } else {
+              await educationalFilesService.deleteFile(fileId);
+              await refreshFilesList();
+            }
+          }}
+          activeStorageProvider={sysStatus?.activeStorageProvider}
+        />
+      )}
+
       {/* Multi-file Upload & Classification Panel */}
+      {viewMode === 'files' && (
+      <>
       <Card className="border-slate-200 shadow-sm">
         <CardContent className="p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1394,6 +1475,8 @@ export function AdminEducationalFiles() {
           )}
         </CardContent>
       </Card>
+      </>
+      )}
 
       {/* Edit Metadata Modal */}
       {editingFile && (

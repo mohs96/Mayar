@@ -22,14 +22,30 @@ function cleanEnvValue(raw: unknown): string {
   return value;
 }
 
+function stripRepeatedProtocols(input: string): string {
+  let out = input.trim();
+  while (/^https?:\/\//i.test(out)) {
+    out = out.replace(/^https?:\/\//i, '').trim();
+  }
+  // Also handle malformed values like "https:abc" or "https:/abc"
+  out = out.replace(/^https?:\/+/i, '').replace(/^https?:/i, '').trim();
+  return out;
+}
+
 function normalizeAccountId(rawAccountId: string): string {
   let cleaned = cleanEnvValue(rawAccountId);
   if (!cleaned) return '';
-  // Guard against pasting a full endpoint URL into R2_ACCOUNT_ID
-  cleaned = cleaned.replace(/^https?:\/\//i, '');
-  cleaned = cleaned.split('/')[0] || '';
+  // Guard against pasting a full endpoint URL (even with repeated https://) into R2_ACCOUNT_ID
+  cleaned = stripRepeatedProtocols(cleaned);
+  cleaned = cleaned.split(/[/?#]/)[0] || '';
   cleaned = cleaned.replace(/\.r2\.cloudflarestorage\.com$/i, '');
-  return cleaned.trim();
+  cleaned = cleaned.replace(/\.eu\.r2\.cloudflarestorage\.com$/i, '');
+  cleaned = cleaned.trim();
+  // Valid Cloudflare account IDs are alphanumeric (typically 32-char hex); reject protocol fragments like "https:"
+  if (!cleaned || !/^[a-zA-Z0-9-]+$/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
 }
 
 function normalizeR2Endpoint(rawEndpoint: string, normalizedAccountId: string, bucketName: string): string {
@@ -40,15 +56,22 @@ function normalizeR2Endpoint(rawEndpoint: string, normalizedAccountId: string, b
       : '';
   }
 
-  let candidate = cleanedEndpoint.replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(candidate)) {
-    candidate = `https://${candidate}`;
+  const stripped = stripRepeatedProtocols(cleanedEndpoint).replace(/\/+$/, '');
+  if (!stripped) {
+    return normalizedAccountId
+      ? `https://${normalizedAccountId}.r2.cloudflarestorage.com`
+      : '';
   }
+
+  const candidate = `https://${stripped}`;
 
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return candidate;
+      return '';
+    }
+    if (!parsed.hostname || parsed.hostname === 'https' || parsed.hostname === 'http') {
+      return '';
     }
 
     // Standard Cloudflare R2 S3 API endpoints must never include a bucket path suffix
@@ -64,7 +87,7 @@ function normalizeR2Endpoint(rawEndpoint: string, normalizedAccountId: string, b
     }
     return `${parsed.origin}${pathname}`.replace(/\/+$/, '');
   } catch {
-    return candidate;
+    return '';
   }
 }
 
