@@ -443,7 +443,14 @@ export function validateStoredFileForSignedUrl(
 export interface EducationalFilesRouterDeps {
   authenticateMiddleware?: express.RequestHandler;
   getSupabaseAdmin?: typeof getSupabaseAdminClient;
-  getR2Status?: typeof getR2ConfigurationStatus;
+  getR2Status?: () => {
+    configured: boolean;
+    bucketConfigured: boolean;
+    endpointValid: boolean;
+    signedUrlTtlSeconds: number;
+    missingKeys: string[];
+    missingEnvNames?: string[];
+  };
   getR2Bucket?: typeof getR2BucketName;
   uploadToR2?: typeof uploadFileStreamToR2;
   deleteFromR2?: typeof deleteObjectFromR2;
@@ -504,20 +511,38 @@ export function buildSafeAuditMetadata(
 }
 
 function sanitizeErrorSummary(err: any): {
+  name: string | null;
   code: string | null;
   message: string;
   details: string | null;
   hint: string | null;
 } {
-  const scrub = (val: unknown, max = 240): string =>
-    String(val ?? '')
+  const secretValues = [
+    process.env.R2_SECRET_ACCESS_KEY,
+    process.env.R2_ACCESS_KEY_ID,
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter((v) => v.length >= 6);
+
+  const scrub = (val: unknown, max = 240): string => {
+    let out = String(val ?? '')
       .replace(CONTROL_CHARS_RE, ' ')
       .replace(/\s+/g, ' ')
       .replace(/(bearer\s+|sb_secret_|eyJ)[A-Za-z0-9._-]+/gi, '[REDACTED]')
-      .trim()
-      .slice(0, max);
+      .replace(/X-Amz-Signature=[A-Za-z0-9]+/gi, 'X-Amz-Signature=[REDACTED]')
+      .replace(/X-Amz-Credential=[^&\s]+/gi, 'X-Amz-Credential=[REDACTED]');
+    for (const secret of secretValues) {
+      if (out.includes(secret)) {
+        out = out.split(secret).join('[REDACTED]');
+      }
+    }
+    return out.trim().slice(0, max);
+  };
 
   return {
+    name: err?.name ? scrub(err.name, 80) : null,
     code: err?.code ? scrub(err.code, 40) : null,
     message: scrub(err?.message || 'Unknown error', 240),
     details: err?.details ? scrub(err.details, 180) : null,
@@ -771,9 +796,17 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
     '/status',
     requirePlatformRoles(['teacher', 'admin']),
     (_req: PlatformAuthenticatedRequest, res: Response) => {
+      const r2Status = resolveR2Status();
+      const missingR2Env = Array.isArray(r2Status.missingEnvNames)
+        ? r2Status.missingEnvNames
+        : Array.isArray(r2Status.missingKeys)
+          ? r2Status.missingKeys
+          : [];
       return res.json({
         enabled: checkEnabled(),
         studentPreviewsEnabled: checkPreviewsEnabled(),
+        r2Configured: Boolean(r2Status.configured),
+        missingR2Env,
         allowedExtensions: ALLOWED_EXTENSIONS_LIST,
         limits: {
           pdfMaxBytes: EDUCATIONAL_FILE_RULES['.pdf'].maxBytes,
@@ -943,9 +976,13 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
     async (req: PlatformAuthenticatedRequest, res: Response) => {
       const r2 = resolveR2Status();
       if (!r2.configured) {
+        const missingR2Env = Array.isArray(r2.missingEnvNames)
+          ? r2.missingEnvNames
+          : r2.missingKeys;
         return res.status(503).json({
           error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم.',
           code: 'R2_NOT_CONFIGURED',
+          missingR2Env,
         });
       }
 
@@ -1088,8 +1125,17 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           originalFileName: validation.originalFileName,
         });
       } catch (err) {
-        console.error('[EducationalFiles Presign] error:', JSON.stringify(sanitizeErrorSummary(err)));
-        return res.status(500).json({ error: 'تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2.' });
+        const summary = sanitizeErrorSummary(err);
+        const debugCode = summary.code || summary.name || 'R2_PRESIGN_ERROR';
+        console.error(
+          '[EducationalFiles Presign] error:',
+          JSON.stringify({ debugCode, ...summary })
+        );
+        return res.status(500).json({
+          error: 'تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2.',
+          debugCode,
+          detail: summary.message,
+        });
       }
     }
   );

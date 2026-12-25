@@ -20238,70 +20238,154 @@ var import_node_fs2 = __toESM(require("node:fs"), 1);
 var import_client_s3 = require("@aws-sdk/client-s3");
 var import_lib_storage = require("@aws-sdk/lib-storage");
 var import_s3_request_presigner = require("@aws-sdk/s3-request-presigner");
-var R2_ACCOUNT_ID = String(process.env.R2_ACCOUNT_ID || "").trim();
-var R2_ACCESS_KEY_ID = String(process.env.R2_ACCESS_KEY_ID || "").trim();
-var R2_SECRET_ACCESS_KEY = String(process.env.R2_SECRET_ACCESS_KEY || "").trim();
-var R2_BUCKET_NAME = String(process.env.R2_BUCKET_NAME || "").trim();
-var RAW_R2_ENDPOINT = String(process.env.R2_ENDPOINT || "").trim();
-var R2_ENDPOINT = (RAW_R2_ENDPOINT || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "")).replace(/\/+$/, "");
-var DEFAULT_SIGNED_TTL_SECONDS = Math.min(
-  3600,
-  Math.max(60, Number(process.env.R2_SIGNED_URL_TTL_SECONDS || 300) || 300)
-);
+function cleanEnvValue(raw) {
+  let value = String(raw ?? "").replace(/[\r\n\uFEFF]/g, "").trim();
+  while (value.length >= 2 && (value.startsWith('"') && value.endsWith('"') || value.startsWith("'") && value.endsWith("'"))) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+function normalizeAccountId(rawAccountId) {
+  let cleaned = cleanEnvValue(rawAccountId);
+  if (!cleaned) return "";
+  cleaned = cleaned.replace(/^https?:\/\//i, "");
+  cleaned = cleaned.split("/")[0] || "";
+  cleaned = cleaned.replace(/\.r2\.cloudflarestorage\.com$/i, "");
+  return cleaned.trim();
+}
+function normalizeR2Endpoint(rawEndpoint, normalizedAccountId, bucketName) {
+  const cleanedEndpoint = cleanEnvValue(rawEndpoint);
+  if (!cleanedEndpoint) {
+    return normalizedAccountId ? `https://${normalizedAccountId}.r2.cloudflarestorage.com` : "";
+  }
+  let candidate = cleanedEndpoint.replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return candidate;
+    }
+    if (/\.r2\.cloudflarestorage\.com$/i.test(parsed.hostname)) {
+      return parsed.origin;
+    }
+    let pathname = parsed.pathname.replace(/\/+$/, "");
+    if (bucketName) {
+      const escapedBucket = bucketName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      pathname = pathname.replace(new RegExp(`/${escapedBucket}$`), "");
+    }
+    return `${parsed.origin}${pathname}`.replace(/\/+$/, "");
+  } catch {
+    return candidate;
+  }
+}
+function readR2Env() {
+  const accountId = normalizeAccountId(process.env.R2_ACCOUNT_ID || "");
+  const accessKeyId = cleanEnvValue(process.env.R2_ACCESS_KEY_ID);
+  const secretAccessKey = cleanEnvValue(process.env.R2_SECRET_ACCESS_KEY);
+  const bucketName = cleanEnvValue(process.env.R2_BUCKET_NAME);
+  const rawEndpoint = cleanEnvValue(process.env.R2_ENDPOINT);
+  const endpoint = normalizeR2Endpoint(rawEndpoint, accountId, bucketName);
+  const rawTtl = cleanEnvValue(process.env.R2_SIGNED_URL_TTL_SECONDS);
+  const signedUrlTtlSeconds = Math.min(
+    3600,
+    Math.max(60, Number(rawTtl || 300) || 300)
+  );
+  const fingerprint = `${endpoint}|${bucketName}|${accessKeyId.length}|${secretAccessKey.length}`;
+  return {
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    bucketName,
+    endpoint,
+    rawEndpointProvided: Boolean(rawEndpoint),
+    signedUrlTtlSeconds,
+    fingerprint
+  };
+}
 var cachedR2Client = null;
+var cachedR2Fingerprint = "";
 function isValidHttpsEndpoint(urlStr) {
   if (!urlStr) return false;
   try {
     const parsed = new URL(urlStr);
-    return parsed.protocol === "https:";
+    return parsed.protocol === "https:" && Boolean(parsed.hostname) && !parsed.search && !parsed.hash;
   } catch {
     return false;
   }
 }
 function getR2ConfigurationStatus() {
+  const env = readR2Env();
   const missingKeys = [];
-  if (!R2_ENDPOINT) missingKeys.push("R2_ACCOUNT_ID (\u0623\u0648 R2_ENDPOINT)");
-  if (!R2_ACCESS_KEY_ID) missingKeys.push("R2_ACCESS_KEY_ID");
-  if (!R2_SECRET_ACCESS_KEY) missingKeys.push("R2_SECRET_ACCESS_KEY");
-  if (!R2_BUCKET_NAME) missingKeys.push("R2_BUCKET_NAME");
-  const endpointValid = isValidHttpsEndpoint(R2_ENDPOINT);
-  const configured = Boolean(R2_ENDPOINT && R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY && R2_BUCKET_NAME) && endpointValid;
+  const missingEnvNames = [];
+  if (!env.endpoint) {
+    missingKeys.push("R2_ACCOUNT_ID (\u0623\u0648 R2_ENDPOINT)");
+    missingEnvNames.push("R2_ACCOUNT_ID");
+    missingEnvNames.push("R2_ENDPOINT");
+  } else if (!isValidHttpsEndpoint(env.endpoint)) {
+    missingKeys.push(env.rawEndpointProvided ? "R2_ENDPOINT (\u0635\u064A\u063A\u0629 HTTPS \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629)" : "R2_ACCOUNT_ID (\u0635\u064A\u063A\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629)");
+    missingEnvNames.push(env.rawEndpointProvided ? "R2_ENDPOINT" : "R2_ACCOUNT_ID");
+  }
+  if (!env.accessKeyId) {
+    missingKeys.push("R2_ACCESS_KEY_ID");
+    missingEnvNames.push("R2_ACCESS_KEY_ID");
+  }
+  if (!env.secretAccessKey) {
+    missingKeys.push("R2_SECRET_ACCESS_KEY");
+    missingEnvNames.push("R2_SECRET_ACCESS_KEY");
+  }
+  if (!env.bucketName) {
+    missingKeys.push("R2_BUCKET_NAME");
+    missingEnvNames.push("R2_BUCKET_NAME");
+  }
+  const endpointValid = isValidHttpsEndpoint(env.endpoint);
+  const configured = Boolean(env.endpoint && env.accessKeyId && env.secretAccessKey && env.bucketName) && endpointValid;
   return {
     configured,
-    bucketConfigured: Boolean(R2_BUCKET_NAME),
+    bucketConfigured: Boolean(env.bucketName),
     endpointValid,
-    signedUrlTtlSeconds: DEFAULT_SIGNED_TTL_SECONDS,
-    missingKeys
+    signedUrlTtlSeconds: env.signedUrlTtlSeconds,
+    missingKeys,
+    missingEnvNames
   };
 }
 function getR2BucketName() {
-  return R2_BUCKET_NAME;
+  return readR2Env().bucketName;
 }
 function getR2Client() {
+  const env = readR2Env();
   const status = getR2ConfigurationStatus();
   if (!status.configured) {
-    throw new Error("\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 Cloudflare R2 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0628\u0639\u062F \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
+    const err = new Error(
+      `R2_NOT_CONFIGURED: missing or invalid env [${status.missingEnvNames.join(", ")}]`
+    );
+    err.name = "R2ConfigurationError";
+    throw err;
   }
-  if (!cachedR2Client) {
+  if (!cachedR2Client || cachedR2Fingerprint !== env.fingerprint) {
     cachedR2Client = new import_client_s3.S3Client({
       region: "auto",
-      endpoint: R2_ENDPOINT,
+      endpoint: env.endpoint,
       forcePathStyle: true,
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
       credentials: {
-        accessKeyId: R2_ACCESS_KEY_ID,
-        secretAccessKey: R2_SECRET_ACCESS_KEY
+        accessKeyId: env.accessKeyId,
+        secretAccessKey: env.secretAccessKey
       }
     });
+    cachedR2Fingerprint = env.fingerprint;
   }
-  return cachedR2Client;
+  return { client: cachedR2Client, env };
 }
 async function uploadFileStreamToR2(params) {
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   const stream = import_node_fs2.default.createReadStream(params.filePath);
   const uploader = new import_lib_storage.Upload({
     client,
     params: {
-      Bucket: R2_BUCKET_NAME,
+      Bucket: env.bucketName,
       Key: params.objectKey,
       Body: stream,
       ContentType: params.contentType,
@@ -20315,17 +20399,17 @@ async function uploadFileStreamToR2(params) {
   });
   const result = await uploader.done();
   return {
-    bucket: R2_BUCKET_NAME,
+    bucket: env.bucketName,
     objectKey: params.objectKey,
     etag: typeof result?.ETag === "string" ? result.ETag.replace(/"/g, "") : null
   };
 }
 async function headObjectInR2(objectKey) {
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   try {
     const res = await client.send(
       new import_client_s3.HeadObjectCommand({
-        Bucket: R2_BUCKET_NAME,
+        Bucket: env.bucketName,
         Key: objectKey
       })
     );
@@ -20343,10 +20427,10 @@ async function headObjectInR2(objectKey) {
 }
 async function deleteObjectFromR2(objectKey) {
   if (!objectKey) return;
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   await client.send(
     new import_client_s3.DeleteObjectCommand({
-      Bucket: R2_BUCKET_NAME,
+      Bucket: env.bucketName,
       Key: objectKey
     })
   );
@@ -20359,20 +20443,20 @@ async function createPresignedR2DownloadUrl(params) {
   if (!CANONICAL_MIME_ALLOWLIST.has(normalizedMime)) {
     throw new Error("INVALID_MIME_TYPE");
   }
-  if (params.expectedBucket !== void 0 && params.expectedBucket !== R2_BUCKET_NAME) {
+  const { client, env } = getR2Client();
+  if (params.expectedBucket !== void 0 && params.expectedBucket !== env.bucketName) {
     throw new Error("INVALID_R2_BUCKET");
   }
-  const client = getR2Client();
   const ttl = Math.min(
     900,
-    Math.max(60, Number(params.expiresInSeconds || DEFAULT_SIGNED_TTL_SECONDS) || DEFAULT_SIGNED_TTL_SECONDS)
+    Math.max(60, Number(params.expiresInSeconds || env.signedUrlTtlSeconds) || env.signedUrlTtlSeconds)
   );
   const mode = params.disposition === "attachment" ? "attachment" : "inline";
   const cleanedDisplayName = String(params.fileName || "").replace(/[\x00-\x1F\x7F-\x9F]+/g, "_").trim() || "file";
   const safeAsciiName = cleanedDisplayName.replace(/[^\x20-\x7E]/g, "_").replace(/["\\;\r\n]/g, "_").trim() || "file";
   const encodedUtf8Name = encodeURIComponent(cleanedDisplayName);
   const command = new import_client_s3.GetObjectCommand({
-    Bucket: R2_BUCKET_NAME,
+    Bucket: env.bucketName,
     Key: params.objectKey,
     ResponseContentType: normalizedMime,
     ResponseContentDisposition: `${mode}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedUtf8Name}`,
@@ -20396,13 +20480,13 @@ async function createPresignedR2UploadUrl(params) {
   if (!Number.isFinite(params.contentLength) || params.contentLength <= 0) {
     throw new Error("INVALID_CONTENT_LENGTH");
   }
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   const ttl = Math.min(
     900,
     Math.max(120, Number(params.expiresInSeconds || 600) || 600)
   );
   const command = new import_client_s3.PutObjectCommand({
-    Bucket: R2_BUCKET_NAME,
+    Bucket: env.bucketName,
     Key: params.objectKey,
     ContentType: normalizedMime,
     ContentLength: Math.floor(params.contentLength),
@@ -20411,7 +20495,7 @@ async function createPresignedR2UploadUrl(params) {
   const url = await (0, import_s3_request_presigner.getSignedUrl)(client, command, { expiresIn: ttl });
   return {
     url,
-    bucket: R2_BUCKET_NAME,
+    bucket: env.bucketName,
     objectKey: params.objectKey,
     expiresInSeconds: ttl,
     expiresAt: new Date(Date.now() + ttl * 1e3).toISOString()
@@ -20731,8 +20815,23 @@ function buildSafeAuditMetadata(raw) {
   return safe;
 }
 function sanitizeErrorSummary(err) {
-  const scrub = (val, max = 240) => String(val ?? "").replace(CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").replace(/(bearer\s+|sb_secret_|eyJ)[A-Za-z0-9._-]+/gi, "[REDACTED]").trim().slice(0, max);
+  const secretValues = [
+    process.env.R2_SECRET_ACCESS_KEY,
+    process.env.R2_ACCESS_KEY_ID,
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.SUPABASE_SERVICE_ROLE_KEY
+  ].map((v) => String(v || "").trim()).filter((v) => v.length >= 6);
+  const scrub = (val, max = 240) => {
+    let out = String(val ?? "").replace(CONTROL_CHARS_RE, " ").replace(/\s+/g, " ").replace(/(bearer\s+|sb_secret_|eyJ)[A-Za-z0-9._-]+/gi, "[REDACTED]").replace(/X-Amz-Signature=[A-Za-z0-9]+/gi, "X-Amz-Signature=[REDACTED]").replace(/X-Amz-Credential=[^&\s]+/gi, "X-Amz-Credential=[REDACTED]");
+    for (const secret of secretValues) {
+      if (out.includes(secret)) {
+        out = out.split(secret).join("[REDACTED]");
+      }
+    }
+    return out.trim().slice(0, max);
+  };
   return {
+    name: err?.name ? scrub(err.name, 80) : null,
     code: err?.code ? scrub(err.code, 40) : null,
     message: scrub(err?.message || "Unknown error", 240),
     details: err?.details ? scrub(err.details, 180) : null,
@@ -20894,9 +20993,13 @@ function createEducationalFilesRouter(deps = {}) {
     "/status",
     requirePlatformRoles(["teacher", "admin"]),
     (_req, res) => {
+      const r2Status = resolveR2Status();
+      const missingR2Env = Array.isArray(r2Status.missingEnvNames) ? r2Status.missingEnvNames : Array.isArray(r2Status.missingKeys) ? r2Status.missingKeys : [];
       return res.json({
         enabled: checkEnabled(),
         studentPreviewsEnabled: checkPreviewsEnabled(),
+        r2Configured: Boolean(r2Status.configured),
+        missingR2Env,
         allowedExtensions: ALLOWED_EXTENSIONS_LIST,
         limits: {
           pdfMaxBytes: EDUCATIONAL_FILE_RULES[".pdf"].maxBytes,
@@ -21021,9 +21124,11 @@ function createEducationalFilesRouter(deps = {}) {
     async (req, res) => {
       const r2 = resolveR2Status();
       if (!r2.configured) {
+        const missingR2Env = Array.isArray(r2.missingEnvNames) ? r2.missingEnvNames : r2.missingKeys;
         return res.status(503).json({
           error: "\u0625\u0639\u062F\u0627\u062F\u0627\u062A Cloudflare R2 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
-          code: "R2_NOT_CONFIGURED"
+          code: "R2_NOT_CONFIGURED",
+          missingR2Env
         });
       }
       const supabaseAdmin = resolveSupabase();
@@ -21146,8 +21251,17 @@ function createEducationalFilesRouter(deps = {}) {
           originalFileName: validation.originalFileName
         });
       } catch (err) {
-        console.error("[EducationalFiles Presign] error:", JSON.stringify(sanitizeErrorSummary(err)));
-        return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0625\u0644\u0649 Cloudflare R2." });
+        const summary = sanitizeErrorSummary(err);
+        const debugCode = summary.code || summary.name || "R2_PRESIGN_ERROR";
+        console.error(
+          "[EducationalFiles Presign] error:",
+          JSON.stringify({ debugCode, ...summary })
+        );
+        return res.status(500).json({
+          error: "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0625\u0644\u0649 Cloudflare R2.",
+          debugCode,
+          detail: summary.message
+        });
       }
     }
   );

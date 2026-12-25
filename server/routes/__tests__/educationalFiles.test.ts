@@ -824,7 +824,6 @@ describe('Phase E2.2 Hardened Educational Files Backend Integration (mocked Supa
       const res = await apiRequest(actor, '/status');
       assert.equal(res.status, 200);
       for (const secretKey of [
-        'r2Configured',
         'missingR2Keys',
         'supabaseConfigured',
         'schemaReady',
@@ -834,6 +833,8 @@ describe('Phase E2.2 Hardened Educational Files Backend Integration (mocked Supa
       }
       assert.equal(typeof res.json.enabled, 'boolean');
       assert.equal(typeof res.json.studentPreviewsEnabled, 'boolean');
+      assert.equal(typeof res.json.r2Configured, 'boolean');
+      assert.ok(Array.isArray(res.json.missingR2Env));
       assert.ok(Array.isArray(res.json.allowedExtensions));
     }
   });

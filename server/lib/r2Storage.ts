@@ -10,28 +10,111 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { CANONICAL_MIME_ALLOWLIST, isValidR2ObjectKey } from './fileValidator';
 
-const R2_ACCOUNT_ID = String(process.env.R2_ACCOUNT_ID || '').trim();
-const R2_ACCESS_KEY_ID = String(process.env.R2_ACCESS_KEY_ID || '').trim();
-const R2_SECRET_ACCESS_KEY = String(process.env.R2_SECRET_ACCESS_KEY || '').trim();
-const R2_BUCKET_NAME = String(process.env.R2_BUCKET_NAME || '').trim();
-const RAW_R2_ENDPOINT = String(process.env.R2_ENDPOINT || '').trim();
+function cleanEnvValue(raw: unknown): string {
+  let value = String(raw ?? '').replace(/[\r\n\uFEFF]/g, '').trim();
+  while (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
 
-const R2_ENDPOINT = (
-  RAW_R2_ENDPOINT || (R2_ACCOUNT_ID ? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : '')
-).replace(/\/+$/, '');
+function normalizeAccountId(rawAccountId: string): string {
+  let cleaned = cleanEnvValue(rawAccountId);
+  if (!cleaned) return '';
+  // Guard against pasting a full endpoint URL into R2_ACCOUNT_ID
+  cleaned = cleaned.replace(/^https?:\/\//i, '');
+  cleaned = cleaned.split('/')[0] || '';
+  cleaned = cleaned.replace(/\.r2\.cloudflarestorage\.com$/i, '');
+  return cleaned.trim();
+}
 
-const DEFAULT_SIGNED_TTL_SECONDS = Math.min(
-  3600,
-  Math.max(60, Number(process.env.R2_SIGNED_URL_TTL_SECONDS || 300) || 300)
-);
+function normalizeR2Endpoint(rawEndpoint: string, normalizedAccountId: string, bucketName: string): string {
+  const cleanedEndpoint = cleanEnvValue(rawEndpoint);
+  if (!cleanedEndpoint) {
+    return normalizedAccountId
+      ? `https://${normalizedAccountId}.r2.cloudflarestorage.com`
+      : '';
+  }
+
+  let candidate = cleanedEndpoint.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return candidate;
+    }
+
+    // Standard Cloudflare R2 S3 API endpoints must never include a bucket path suffix
+    if (/\.r2\.cloudflarestorage\.com$/i.test(parsed.hostname)) {
+      return parsed.origin;
+    }
+
+    // For custom S3 endpoints, strip trailing slashes and any accidental trailing bucket suffix
+    let pathname = parsed.pathname.replace(/\/+$/, '');
+    if (bucketName) {
+      const escapedBucket = bucketName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      pathname = pathname.replace(new RegExp(`/${escapedBucket}$`), '');
+    }
+    return `${parsed.origin}${pathname}`.replace(/\/+$/, '');
+  } catch {
+    return candidate;
+  }
+}
+
+interface ResolvedR2Env {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucketName: string;
+  endpoint: string;
+  rawEndpointProvided: boolean;
+  signedUrlTtlSeconds: number;
+  fingerprint: string;
+}
+
+function readR2Env(): ResolvedR2Env {
+  const accountId = normalizeAccountId(process.env.R2_ACCOUNT_ID || '');
+  const accessKeyId = cleanEnvValue(process.env.R2_ACCESS_KEY_ID);
+  const secretAccessKey = cleanEnvValue(process.env.R2_SECRET_ACCESS_KEY);
+  const bucketName = cleanEnvValue(process.env.R2_BUCKET_NAME);
+  const rawEndpoint = cleanEnvValue(process.env.R2_ENDPOINT);
+  const endpoint = normalizeR2Endpoint(rawEndpoint, accountId, bucketName);
+  const rawTtl = cleanEnvValue(process.env.R2_SIGNED_URL_TTL_SECONDS);
+  const signedUrlTtlSeconds = Math.min(
+    3600,
+    Math.max(60, Number(rawTtl || 300) || 300)
+  );
+
+  // Safe non-secret fingerprint used only to refresh cached S3Client if config changes
+  const fingerprint = `${endpoint}|${bucketName}|${accessKeyId.length}|${secretAccessKey.length}`;
+
+  return {
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    bucketName,
+    endpoint,
+    rawEndpointProvided: Boolean(rawEndpoint),
+    signedUrlTtlSeconds,
+    fingerprint,
+  };
+}
 
 let cachedR2Client: S3Client | null = null;
+let cachedR2Fingerprint = '';
 
 function isValidHttpsEndpoint(urlStr: string): boolean {
   if (!urlStr) return false;
   try {
     const parsed = new URL(urlStr);
-    return parsed.protocol === 'https:';
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.search && !parsed.hash;
   } catch {
     return false;
   }
@@ -43,53 +126,83 @@ export function getR2ConfigurationStatus(): {
   endpointValid: boolean;
   signedUrlTtlSeconds: number;
   missingKeys: string[];
+  missingEnvNames: string[];
 } {
+  const env = readR2Env();
   const missingKeys: string[] = [];
-  if (!R2_ENDPOINT) missingKeys.push('R2_ACCOUNT_ID (أو R2_ENDPOINT)');
-  if (!R2_ACCESS_KEY_ID) missingKeys.push('R2_ACCESS_KEY_ID');
-  if (!R2_SECRET_ACCESS_KEY) missingKeys.push('R2_SECRET_ACCESS_KEY');
-  if (!R2_BUCKET_NAME) missingKeys.push('R2_BUCKET_NAME');
+  const missingEnvNames: string[] = [];
 
-  const endpointValid = isValidHttpsEndpoint(R2_ENDPOINT);
+  if (!env.endpoint) {
+    missingKeys.push('R2_ACCOUNT_ID (أو R2_ENDPOINT)');
+    missingEnvNames.push('R2_ACCOUNT_ID');
+    missingEnvNames.push('R2_ENDPOINT');
+  } else if (!isValidHttpsEndpoint(env.endpoint)) {
+    missingKeys.push(env.rawEndpointProvided ? 'R2_ENDPOINT (صيغة HTTPS غير صالحة)' : 'R2_ACCOUNT_ID (صيغة غير صالحة)');
+    missingEnvNames.push(env.rawEndpointProvided ? 'R2_ENDPOINT' : 'R2_ACCOUNT_ID');
+  }
+
+  if (!env.accessKeyId) {
+    missingKeys.push('R2_ACCESS_KEY_ID');
+    missingEnvNames.push('R2_ACCESS_KEY_ID');
+  }
+  if (!env.secretAccessKey) {
+    missingKeys.push('R2_SECRET_ACCESS_KEY');
+    missingEnvNames.push('R2_SECRET_ACCESS_KEY');
+  }
+  if (!env.bucketName) {
+    missingKeys.push('R2_BUCKET_NAME');
+    missingEnvNames.push('R2_BUCKET_NAME');
+  }
+
+  const endpointValid = isValidHttpsEndpoint(env.endpoint);
   const configured =
-    Boolean(R2_ENDPOINT && R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY && R2_BUCKET_NAME) &&
+    Boolean(env.endpoint && env.accessKeyId && env.secretAccessKey && env.bucketName) &&
     endpointValid;
 
   return {
     configured,
-    bucketConfigured: Boolean(R2_BUCKET_NAME),
+    bucketConfigured: Boolean(env.bucketName),
     endpointValid,
-    signedUrlTtlSeconds: DEFAULT_SIGNED_TTL_SECONDS,
+    signedUrlTtlSeconds: env.signedUrlTtlSeconds,
     missingKeys,
+    missingEnvNames,
   };
 }
 
 export function getR2BucketName(): string {
-  return R2_BUCKET_NAME;
+  return readR2Env().bucketName;
 }
 
 /**
  * Strictly server-only Cloudflare R2 S3-compatible client.
  * Credentials never leave the server process.
  */
-function getR2Client(): S3Client {
+function getR2Client(): { client: S3Client; env: ResolvedR2Env } {
+  const env = readR2Env();
   const status = getR2ConfigurationStatus();
   if (!status.configured) {
-    throw new Error('خدمة التخزين Cloudflare R2 غير مهيأة بعد على الخادم.');
+    const err = new Error(
+      `R2_NOT_CONFIGURED: missing or invalid env [${status.missingEnvNames.join(', ')}]`
+    );
+    err.name = 'R2ConfigurationError';
+    throw err;
   }
 
-  if (!cachedR2Client) {
+  if (!cachedR2Client || cachedR2Fingerprint !== env.fingerprint) {
     cachedR2Client = new S3Client({
       region: 'auto',
-      endpoint: R2_ENDPOINT,
+      endpoint: env.endpoint,
       forcePathStyle: true,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: {
-        accessKeyId: R2_ACCESS_KEY_ID,
-        secretAccessKey: R2_SECRET_ACCESS_KEY,
+        accessKeyId: env.accessKeyId,
+        secretAccessKey: env.secretAccessKey,
       },
     });
+    cachedR2Fingerprint = env.fingerprint;
   }
-  return cachedR2Client;
+  return { client: cachedR2Client, env };
 }
 
 export async function uploadFileStreamToR2(params: {
@@ -99,13 +212,13 @@ export async function uploadFileStreamToR2(params: {
   contentLength: number;
   metadata?: Record<string, string>;
 }): Promise<{ bucket: string; objectKey: string; etag: string | null }> {
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   const stream = fs.createReadStream(params.filePath);
 
   const uploader = new Upload({
     client,
     params: {
-      Bucket: R2_BUCKET_NAME,
+      Bucket: env.bucketName,
       Key: params.objectKey,
       Body: stream,
       ContentType: params.contentType,
@@ -119,7 +232,7 @@ export async function uploadFileStreamToR2(params: {
 
   const result = await uploader.done();
   return {
-    bucket: R2_BUCKET_NAME,
+    bucket: env.bucketName,
     objectKey: params.objectKey,
     etag: typeof result?.ETag === 'string' ? result.ETag.replace(/"/g, '') : null,
   };
@@ -130,11 +243,11 @@ export async function headObjectInR2(objectKey: string): Promise<{
   contentLength?: number;
   etag?: string | null;
 }> {
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   try {
     const res = await client.send(
       new HeadObjectCommand({
-        Bucket: R2_BUCKET_NAME,
+        Bucket: env.bucketName,
         Key: objectKey,
       })
     );
@@ -153,10 +266,10 @@ export async function headObjectInR2(objectKey: string): Promise<{
 
 export async function deleteObjectFromR2(objectKey: string): Promise<void> {
   if (!objectKey) return;
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   await client.send(
     new DeleteObjectCommand({
-      Bucket: R2_BUCKET_NAME,
+      Bucket: env.bucketName,
       Key: objectKey,
     })
   );
@@ -184,14 +297,15 @@ export async function createPresignedR2DownloadUrl(params: {
   if (!CANONICAL_MIME_ALLOWLIST.has(normalizedMime)) {
     throw new Error('INVALID_MIME_TYPE');
   }
-  if (params.expectedBucket !== undefined && params.expectedBucket !== R2_BUCKET_NAME) {
+
+  const { client, env } = getR2Client();
+  if (params.expectedBucket !== undefined && params.expectedBucket !== env.bucketName) {
     throw new Error('INVALID_R2_BUCKET');
   }
 
-  const client = getR2Client();
   const ttl = Math.min(
     900,
-    Math.max(60, Number(params.expiresInSeconds || DEFAULT_SIGNED_TTL_SECONDS) || DEFAULT_SIGNED_TTL_SECONDS)
+    Math.max(60, Number(params.expiresInSeconds || env.signedUrlTtlSeconds) || env.signedUrlTtlSeconds)
   );
   const mode = params.disposition === 'attachment' ? 'attachment' : 'inline';
 
@@ -204,7 +318,7 @@ export async function createPresignedR2DownloadUrl(params: {
   const encodedUtf8Name = encodeURIComponent(cleanedDisplayName);
 
   const command = new GetObjectCommand({
-    Bucket: R2_BUCKET_NAME,
+    Bucket: env.bucketName,
     Key: params.objectKey,
     ResponseContentType: normalizedMime,
     ResponseContentDisposition: `${mode}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedUtf8Name}`,
@@ -247,14 +361,14 @@ export async function createPresignedR2UploadUrl(params: {
     throw new Error('INVALID_CONTENT_LENGTH');
   }
 
-  const client = getR2Client();
+  const { client, env } = getR2Client();
   const ttl = Math.min(
     900,
     Math.max(120, Number(params.expiresInSeconds || 600) || 600)
   );
 
   const command = new PutObjectCommand({
-    Bucket: R2_BUCKET_NAME,
+    Bucket: env.bucketName,
     Key: params.objectKey,
     ContentType: normalizedMime,
     ContentLength: Math.floor(params.contentLength),
@@ -264,10 +378,11 @@ export async function createPresignedR2UploadUrl(params: {
   const url = await getSignedUrl(client, command, { expiresIn: ttl });
   return {
     url,
-    bucket: R2_BUCKET_NAME,
+    bucket: env.bucketName,
     objectKey: params.objectKey,
     expiresInSeconds: ttl,
     expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
   };
 }
+
 
