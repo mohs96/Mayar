@@ -6,6 +6,8 @@ import { aiLearningService } from '../../services/aiLearningService';
 import { Question, StudentMistakeRecord, StudentSubmission, SubmissionPage } from '../../types';
 import { useAuthStore } from '../../store/authStore';
 import { submissionService } from '../../services/submissionService';
+import { cortexTelemetry } from '../../services/cortexTelemetry';
+import { inferPrimarySkillId, mapMistakeCategoryToErrorDna } from '../../lib/cortex/knowledgeGraph';
 import { SolutionPaperUploader } from '../../components/ui/SolutionPaperUploader';
 import { 
   Loader2, 
@@ -75,13 +77,21 @@ export function QuestionView() {
   const [socraticInput, setSocraticInput] = useState('');
   const [isSocraticLoading, setIsSocraticLoading] = useState(false);
 
+  const firstInteractionAtRef = React.useRef<number | null>(null);
+  const questionEnteredAtRef = React.useRef<number>(Date.now());
+  const activeQuestionRef = React.useRef<Question | null>(null);
+  activeQuestionRef.current = question;
+
   useEffect(() => {
     async function load() {
       if (!id) return;
       try {
         const data = await questionBankService.getQuestion(id);
         setQuestion(data);
-        setStartTime(Date.now());
+        const now = Date.now();
+        setStartTime(now);
+        questionEnteredAtRef.current = now;
+        firstInteractionAtRef.current = null;
 
         if (user) {
           const uid = user.uid || user.id;
@@ -98,6 +108,26 @@ export function QuestionView() {
       }
     }
     load();
+    return () => {
+      const q = activeQuestionRef.current;
+      if (q && id) {
+        const activeSeconds = Math.round((Date.now() - questionEnteredAtRef.current) / 1000);
+        if (activeSeconds >= 3) {
+          const skillId = inferPrimarySkillId({
+            chapterId: q.chapterId,
+            topic: q.topic,
+            tags: q.tags,
+            text: q.questionText,
+          });
+          cortexTelemetry.track('focus_hotspot', {
+            entityType: q.isMinisterial ? 'ministerial' : 'question',
+            entityId: id,
+            skillId,
+            activeSeconds,
+          });
+        }
+      }
+    };
   }, [id, user]);
 
   const handlePaperSubmit = async () => {
@@ -202,18 +232,54 @@ export function QuestionView() {
       setIsSubmitted(true);
 
       const uid = user.uid || user.id;
+      const totalTimeMs = Math.max(0, Date.now() - startTime);
+      const hesitationMs = firstInteractionAtRef.current
+        ? Math.max(0, firstInteractionAtRef.current - startTime)
+        : totalTimeMs;
+      const skillId = inferPrimarySkillId({
+        chapterId: updatedQuestion.chapterId,
+        topic: updatedQuestion.topic,
+        tags: updatedQuestion.tags,
+        text: updatedQuestion.questionText,
+      });
+
       if (checkRes.isCorrect) {
+        cortexTelemetry.track('question_attempt_signal', {
+          questionId: id,
+          skillId,
+          isCorrect: true,
+          hesitationMs,
+          totalTimeMs,
+          hintUsed: hintTier > 0,
+          source: 'question_view',
+        });
         await mistakeService.resolveMistake(uid, id);
       } else {
         setIsDiagnosing(true);
+        let inferredCategory: string | undefined;
         try {
           const rec = await mistakeService.recordMistake(uid, updatedQuestion, selectedAnswer);
           setMistakeRecord(rec);
+          inferredCategory = rec?.mistakeCategory;
         } catch (e) {
           console.error('Mistake record error:', e);
         } finally {
           setIsDiagnosing(false);
         }
+        cortexTelemetry.track('question_attempt_signal', {
+          questionId: id,
+          skillId,
+          isCorrect: false,
+          hesitationMs,
+          totalTimeMs,
+          hintUsed: hintTier > 0,
+          errorDna: mapMistakeCategoryToErrorDna(inferredCategory, {
+            hesitationMs,
+            totalTimeMs,
+            skillId,
+          }),
+          source: 'question_view',
+        });
       }
     } catch (error) {
       console.error('Failed to check answer on server:', error);
@@ -414,7 +480,14 @@ export function QuestionView() {
                 return (
                   <div 
                     key={idx}
-                    onClick={() => !isSubmitted && setSelectedAnswer(opt)}
+                    onClick={() => {
+                      if (!isSubmitted) {
+                        if (firstInteractionAtRef.current === null) {
+                          firstInteractionAtRef.current = Date.now();
+                        }
+                        setSelectedAnswer(opt);
+                      }
+                    }}
                     className={cn(
                       "p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center gap-3",
                       optionClass
@@ -445,7 +518,12 @@ export function QuestionView() {
               <Input 
                 label={t('questions.yourAnswerLabel')}
                 value={selectedAnswer}
-                onChange={(e) => setSelectedAnswer(e.target.value)}
+                onChange={(e) => {
+                  if (firstInteractionAtRef.current === null) {
+                    firstInteractionAtRef.current = Date.now();
+                  }
+                  setSelectedAnswer(e.target.value);
+                }}
                 disabled={isSubmitted}
                 placeholder={t('questions.writeYourAnswerPlaceholder')}
                 className={cn(

@@ -7,6 +7,7 @@ import { db } from '../../firebase/config';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Lesson, Question, Flashcard } from '../../types';
 import { questionBankService } from '../../services/questionBankService';
+import { cortexTelemetry } from '../../services/cortexTelemetry';
 import { useTranslation, getLocalizedField } from '../../i18n';
 
 export function StudentSearch() {
@@ -79,11 +80,23 @@ export function StudentSearch() {
           f.aiExplanation?.whatToRemember?.toLowerCase().includes(qLower)
         ).slice(0, 8);
 
-        setResults({
+        const nextResults = {
           lessons: filteredLessons,
           ministerial,
           flashcards: filteredCards,
           questions: regularQuestions
+        };
+        setResults(nextResults);
+
+        const totalFound =
+          nextResults.lessons.length +
+          nextResults.ministerial.length +
+          nextResults.flashcards.length +
+          nextResults.questions.length;
+        cortexTelemetry.track('search_query', {
+          query: searchQuery.trim(),
+          resultCount: totalFound,
+          language,
         });
       } catch(err) {
         console.error(err);
@@ -148,7 +161,19 @@ export function StudentSearch() {
                   </h3>
                   <div className="grid gap-3">
                     {results.lessons.map(l => (
-                      <Link key={l.id} to={`/student/lesson/${l.id}`}>
+                      <Link
+                        key={l.id}
+                        to={`/student/lesson/${l.id}`}
+                        onClick={() =>
+                          cortexTelemetry.track('search_query', {
+                            query: searchQuery.trim(),
+                            resultCount: totalResultsCount,
+                            clickedResultId: l.id,
+                            clickedResultType: 'lesson',
+                            language,
+                          })
+                        }
+                      >
                         <div className="p-4 bg-white border border-slate-200 rounded-xl hover:border-primary-400 hover:shadow-sm transition-all flex justify-between items-center group">
                           <div>
                             <h4 className="font-bold text-slate-900 group-hover:text-primary-600 transition-colors text-sm">
@@ -175,7 +200,19 @@ export function StudentSearch() {
                   </h3>
                   <div className="grid gap-3">
                     {results.ministerial.map(q => (
-                      <Link key={q.id} to={`/student/question/${q.id}`}>
+                      <Link
+                        key={q.id}
+                        to={`/student/question/${q.id}`}
+                        onClick={() =>
+                          cortexTelemetry.track('search_query', {
+                            query: searchQuery.trim(),
+                            resultCount: totalResultsCount,
+                            clickedResultId: q.id,
+                            clickedResultType: 'ministerial',
+                            language,
+                          })
+                        }
+                      >
                         <div className="p-4 bg-emerald-50/40 border border-emerald-200 rounded-xl hover:border-emerald-400 hover:bg-emerald-50/70 transition-all flex flex-col gap-2">
                           <div className="flex justify-between items-center">
                             <span className="text-xs bg-emerald-700 text-white px-2.5 py-0.5 rounded-full font-bold">
@@ -204,7 +241,19 @@ export function StudentSearch() {
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {results.flashcards.map(f => (
-                      <Link key={f.id} to="/student/flashcards">
+                      <Link
+                        key={f.id}
+                        to="/student/flashcards"
+                        onClick={() =>
+                          cortexTelemetry.track('search_query', {
+                            query: searchQuery.trim(),
+                            resultCount: totalResultsCount,
+                            clickedResultId: f.id,
+                            clickedResultType: 'flashcard',
+                            language,
+                          })
+                        }
+                      >
                         <div className="p-4 bg-amber-50/40 border border-amber-200 rounded-xl hover:border-amber-400 hover:bg-amber-50/70 transition-all flex gap-3 items-center">
                           <div className="w-16 h-16 rounded-lg overflow-hidden bg-slate-100 shrink-0 border border-slate-200 flex items-center justify-center">
                             <img src={f.originalImageUrl} alt={f.title} className="w-full h-full object-cover" />
@@ -238,7 +287,19 @@ export function StudentSearch() {
                   </h3>
                   <div className="grid gap-3">
                     {results.questions.map(q => (
-                      <Link key={q.id} to={`/student/question/${q.id}`}>
+                      <Link
+                        key={q.id}
+                        to={`/student/question/${q.id}`}
+                        onClick={() =>
+                          cortexTelemetry.track('search_query', {
+                            query: searchQuery.trim(),
+                            resultCount: totalResultsCount,
+                            clickedResultId: q.id,
+                            clickedResultType: 'question',
+                            language,
+                          })
+                        }
+                      >
                         <div className="p-4 bg-white border border-slate-200 rounded-xl hover:border-indigo-300 transition-all flex flex-col gap-1.5">
                           <div className="flex justify-between items-start">
                             <span className="text-xs bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-medium">

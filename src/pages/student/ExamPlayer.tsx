@@ -3,6 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { examService } from '../../services/examService';
 import { submissionService } from '../../services/submissionService';
+import { cortexTelemetry } from '../../services/cortexTelemetry';
+import { inferPrimarySkillId } from '../../lib/cortex/knowledgeGraph';
 import { Exam, Attempt, ExamQuestion, Question, StudentAnswer, SubmissionPage } from '../../types';
 import {
   Loader2,
@@ -55,6 +57,57 @@ export function ExamPlayer() {
   const submitLockRef = useRef(false);
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const questionEnteredAtRef = useRef<number>(Date.now());
+  const firstInteractionByQRef = useRef<Record<string, number>>({});
+  const questionDwellMsByQRef = useRef<Record<string, number>>({});
+  const activeQIdRef = useRef<string | null>(null);
+  const examStateRef = useRef({
+    examId: '',
+    currentIndex: 0,
+    totalQuestions: 0,
+    timeLeft: 0,
+    markedCount: 0,
+    inProgress: false,
+  });
+
+  useEffect(() => {
+    examStateRef.current = {
+      examId: exam?.id || '',
+      currentIndex,
+      totalQuestions: questions.length,
+      timeLeft,
+      markedCount: Object.values(markedForReview).filter(Boolean).length,
+      inProgress: Boolean(attempt && attempt.status === 'in_progress' && !submitLockRef.current),
+    };
+  }, [exam?.id, currentIndex, questions.length, timeLeft, markedForReview, attempt?.status]);
+
+  useEffect(() => {
+    const now = Date.now();
+    if (activeQIdRef.current) {
+      const prevId = activeQIdRef.current;
+      questionDwellMsByQRef.current[prevId] =
+        (questionDwellMsByQRef.current[prevId] || 0) + Math.max(0, now - questionEnteredAtRef.current);
+    }
+    questionEnteredAtRef.current = now;
+    activeQIdRef.current = questions[currentIndex]?.question?.id || null;
+  }, [currentIndex, questions]);
+
+  useEffect(() => {
+    return () => {
+      const s = examStateRef.current;
+      if (s.inProgress && s.examId && s.totalQuestions > 0) {
+        const answeredCount = Object.values(answersRef.current).filter(isAnswerFilled).length;
+        cortexTelemetry.track('exam_friction_signal', {
+          examId: s.examId,
+          droppedAtQuestionIndex: s.currentIndex,
+          totalQuestions: s.totalQuestions,
+          timeRemainingSec: s.timeLeft,
+          answeredCount,
+          markedCount: s.markedCount,
+        });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -269,6 +322,34 @@ export function ExamPlayer() {
         Math.round((Date.now() - new Date(attempt?.startedAt || Date.now()).getTime()) / 1000)
       );
 
+      // Flush active question dwell window before emitting per-question telemetry
+      if (activeQIdRef.current) {
+        const activeId = activeQIdRef.current;
+        questionDwellMsByQRef.current[activeId] =
+          (questionDwellMsByQRef.current[activeId] || 0) +
+          Math.max(0, Date.now() - questionEnteredAtRef.current);
+      }
+
+      // Emit anonymized per-question focus hotspot signals (correctness stays server-side)
+      qList.forEach((item) => {
+        const qId = item.question.id;
+        const measuredMs = questionDwellMsByQRef.current[qId] || 0;
+        const activeSeconds = Math.round(measuredMs / 1000);
+        if (activeSeconds < 3) return;
+        const skillId = inferPrimarySkillId({
+          chapterId: item.question.chapterId,
+          topic: item.question.topic,
+          tags: item.question.tags,
+          text: item.question.questionText,
+        });
+        cortexTelemetry.track('focus_hotspot', {
+          entityType: item.question.isMinisterial ? 'ministerial' : 'question',
+          entityId: qId,
+          skillId,
+          activeSeconds,
+        });
+      });
+
       const finalAttempt = await examService.submitAttempt(attId, payloadAnswers, elapsedSeconds);
       navigate(`/student/result/${finalAttempt.id}`, { replace: true });
     } catch (error: any) {
@@ -287,6 +368,10 @@ export function ExamPlayer() {
       ...updates,
       answeredAt: new Date().toISOString(),
     };
+
+    if (!firstInteractionByQRef.current[questionId]) {
+      firstInteractionByQRef.current[questionId] = Date.now();
+    }
 
     const nextAnswers = { ...answersRef.current, [questionId]: merged };
     setAnswers(nextAnswers);

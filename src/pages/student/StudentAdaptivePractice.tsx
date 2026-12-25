@@ -9,6 +9,9 @@ import { curriculumService } from '../../services/curriculumService';
 import { questionBankService } from '../../services/questionBankService';
 import { mistakeService } from '../../services/mistakeService';
 import { aiLearningService } from '../../services/aiLearningService';
+import { cortexProfileService } from '../../services/cortexProfileService';
+import { mapToSkillNodes } from '../../lib/cortex/knowledgeGraph';
+import type { StudentCognitiveProfile, ZpdRecommendation } from '../../lib/cortex/neuralEngine';
 import { Chapter, CommonMistakeGuidanceItem, Difficulty, Question } from '../../types';
 import { useAuthStore } from '../../store/authStore';
 import { useTranslation, getLocalizedField } from '../../i18n';
@@ -45,6 +48,7 @@ export function StudentAdaptivePractice() {
   const isEn = language === 'en';
 
   const [profile, setProfile] = useState<StudentAcademicProfile | null>(null);
+  const [cortexProfile, setCortexProfile] = useState<StudentCognitiveProfile | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [allQuestions, setAllQuestions] = useState<PracticeQuestion[]>([]);
   const [selectedChapterId, setSelectedChapterId] = useState<string>('all');
@@ -93,15 +97,68 @@ export function StudentAdaptivePractice() {
     return Array.from(set);
   }, [allQuestions, selectedChapterId]);
 
+  const matchZpdTarget = (
+    question: PracticeQuestion | null,
+    activeCortex: StudentCognitiveProfile | null
+  ): ZpdRecommendation | null => {
+    if (!question || !activeCortex?.focusTopics?.length) return null;
+    const mappedIds = new Set(
+      mapToSkillNodes({
+        chapterId: question.chapterId,
+        topic: question.topic,
+        text: question.questionText,
+      })
+        .slice(0, 3)
+        .map((n) => n.id)
+    );
+    if (mappedIds.size === 0) return null;
+    return activeCortex.focusTopics.find((t) => mappedIds.has(t.skillId)) || null;
+  };
+
+  const selectSmartQuestion = (
+    poolSource: PracticeQuestion[],
+    nextState: AdaptiveSessionState,
+    nextAnswered: Set<string>,
+    useWeakPriority: boolean,
+    academicProf: StudentAcademicProfile | null,
+    activeCortex: StudentCognitiveProfile | null
+  ): PracticeQuestion | null => {
+    const zpdTargets = activeCortex?.focusTopics || [];
+    const mergedPreferredTopics = Array.from(
+      new Set([
+        ...(academicProf?.weakTopics || []),
+        ...zpdTargets.slice(0, 3).map((t) => t.chapterTitleAr),
+        ...zpdTargets.slice(0, 3).map((t) => t.titleAr),
+      ])
+    );
+
+    if (useWeakPriority && zpdTargets.length > 0) {
+      const unasked = poolSource.filter((q) => !nextAnswered.has(q.id));
+      const zpdCandidates = unasked.filter((q) => Boolean(matchZpdTarget(q, activeCortex)));
+      if (zpdCandidates.length > 0) {
+        return adaptivePracticeService.selectNextQuestion(zpdCandidates, nextState, nextAnswered, {
+          preferredTopics: mergedPreferredTopics,
+          prioritizeWeakTopics: true,
+        });
+      }
+    }
+
+    return adaptivePracticeService.selectNextQuestion(poolSource, nextState, nextAnswered, {
+      preferredTopics: mergedPreferredTopics,
+      prioritizeWeakTopics: useWeakPriority,
+    });
+  };
+
   useEffect(() => {
     let active = true;
     async function init() {
       setIsLoading(true);
       try {
-        const [studentProfile, loadedChapters, loadedQuestions] = await Promise.all([
+        const [studentProfile, loadedCortex, loadedChapters, loadedQuestions] = await Promise.all([
           user?.uid
             ? adaptivePracticeService.getStudentAcademicProfile(user.uid)
             : Promise.resolve(null),
+          user?.uid ? cortexProfileService.getMyCortexProfile() : Promise.resolve(null),
           curriculumService.getChapters(false).catch(() => []),
           adaptivePracticeService.getQuestionsForTopic(),
         ]);
@@ -109,13 +166,17 @@ export function StudentAdaptivePractice() {
         if (!active) return;
 
         setProfile(studentProfile);
+        setCortexProfile(loadedCortex);
         setChapters(loadedChapters);
         setAllQuestions(loadedQuestions);
 
         const initialDifficulty: Difficulty =
           studentProfile?.recommendedDifficulty || 'medium';
         const initialState: AdaptiveSessionState = {
-          topic: studentProfile?.weakTopics?.[0] || 'رياضيات السادس الإعدادي',
+          topic:
+            studentProfile?.weakTopics?.[0] ||
+            loadedCortex?.focusTopics?.[0]?.chapterTitleAr ||
+            'رياضيات السادس الإعدادي',
           currentDifficulty: initialDifficulty,
           currentStreak: 0,
           totalAnswered: 0,
@@ -126,14 +187,13 @@ export function StudentAdaptivePractice() {
         setSessionState(initialState);
 
         if (loadedQuestions.length > 0) {
-          const firstQ = adaptivePracticeService.selectNextQuestion(
+          const firstQ = selectSmartQuestion(
             loadedQuestions,
             initialState,
             new Set(),
-            {
-              preferredTopics: studentProfile?.weakTopics || [],
-              prioritizeWeakTopics: true,
-            }
+            true,
+            studentProfile,
+            loadedCortex
           );
           setCurrentQuestion(firstQ);
         }
@@ -155,11 +215,20 @@ export function StudentAdaptivePractice() {
     nextAnswered: Set<string>,
     useWeakPriority: boolean
   ) => {
-    return adaptivePracticeService.selectNextQuestion(poolSource, nextState, nextAnswered, {
-      preferredTopics: profile?.weakTopics || [],
-      prioritizeWeakTopics: useWeakPriority,
-    });
+    return selectSmartQuestion(
+      poolSource,
+      nextState,
+      nextAnswered,
+      useWeakPriority,
+      profile,
+      cortexProfile
+    );
   };
+
+  const activeZpdMatch = useMemo(
+    () => matchZpdTarget(currentQuestion, cortexProfile),
+    [currentQuestion, cortexProfile]
+  );
 
   const handleFilterChange = (
     nextChapterId: string,
@@ -637,6 +706,16 @@ export function StudentAdaptivePractice() {
                 {currentQuestion.isAiGenerated && (
                   <span className="text-xs font-bold px-2.5 py-1 rounded-md bg-indigo-100 text-indigo-800">
                     {isEn ? 'AI Tailored' : 'تدريب ذكي مخصص لمستواك'}
+                  </span>
+                )}
+                {activeZpdMatch && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md bg-[#4D3C82]/10 border border-[#8B85C9]/30 text-[#4D3C82]">
+                    <Target className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isEn
+                        ? `Precision-picked to close gap: ${activeZpdMatch.titleEn}`
+                        : `مختار لك بدقة لسد فجوة: ${activeZpdMatch.titleAr}`}
+                    </span>
                   </span>
                 )}
               </div>

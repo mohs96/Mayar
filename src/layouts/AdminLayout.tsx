@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
   Cloud,
   Languages,
+  BrainCircuit,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -116,6 +117,13 @@ export function AdminLayout() {
         icon: CheckSquare,
         label: t('admin.gradingCenter'),
         path: '/admin/grading',
+        roles: TEACHER_AND_ADMIN,
+        section: 'core',
+      },
+      {
+        icon: BrainCircuit,
+        label: isEn ? 'Miyar Cortex' : 'نواة مِعيار العصبية',
+        path: '/admin/cortex',
         roles: TEACHER_AND_ADMIN,
         section: 'core',
       },

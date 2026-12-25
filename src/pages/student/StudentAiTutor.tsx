@@ -17,6 +17,8 @@ import {
   TutorContextResponse,
   WhiteboardCommand,
 } from '../../services/aiTutorService';
+import { cortexTelemetry } from '../../services/cortexTelemetry';
+import { classifyAiTopicCluster, inferPrimarySkillId } from '../../lib/cortex/knowledgeGraph';
 import { CurriculumContextSelector } from '../../components/ai-tutor/CurriculumContextSelector';
 import { MathEquationEditor } from '../../components/ai-tutor/MathEquationEditor';
 import { DigitalWhiteboard } from '../../components/ai-tutor/DigitalWhiteboard';
@@ -121,6 +123,7 @@ export function StudentAiTutor() {
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const topicTurnCountsRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (!user) return;
@@ -366,6 +369,36 @@ export function StudentAiTutor() {
     if (!overrideText) setInputValue('');
     if (!overrideImage) setAttachedImage(null);
     setIsTyping(true);
+
+    // Emit PII-free normalized topic cluster signal (never sends raw chat text)
+    const activeMode = overrideMode || teachingMode;
+    const topicCluster = classifyAiTopicCluster(
+      text,
+      eduContext.lessonTitle,
+      eduContext.chapterTitle
+    );
+    const prevTurns = topicTurnCountsRef.current[topicCluster] || 0;
+    const turnCount = prevTurns + 1;
+    topicTurnCountsRef.current[topicCluster] = turnCount;
+    const confusionLevel: 1 | 2 | 3 =
+      turnCount >= 3 || activeMode === 'mistake_check'
+        ? 3
+        : turnCount === 2 || activeMode === 'simple'
+          ? 2
+          : 1;
+    cortexTelemetry.track('ai_tutor_topic_signal', {
+      lessonId: eduContext.lessonId,
+      chapterId: eduContext.chapterId,
+      skillId: inferPrimarySkillId({
+        chapterId: eduContext.chapterId,
+        chapterTitle: eduContext.chapterTitle,
+        lessonTitle: eduContext.lessonTitle,
+        text,
+      }),
+      topicCluster,
+      confusionLevel,
+      teachingMode: activeMode,
+    });
 
     try {
       const response = await aiTutorService.askTutor({

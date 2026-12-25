@@ -15,6 +15,7 @@ import { studentsRouter } from './routes/students';
 import { uploadsRouter } from './routes/uploads';
 import { educationalFilesRouter } from './routes/educationalFiles';
 import { supabaseRouter } from './routes/supabase';
+import { cortexRouter } from './routes/cortex';
 import {
   getLiveTranslateWsUrl,
   isLiveTranslateConfigured,
@@ -94,6 +95,7 @@ export function createApp(): express.Express {
   app.use('/api/drive', driveRouter);
   app.use('/api/drive-pdf', aiEndpointLimiter, drivePdfRouter);
   app.use('/api/supabase', supabaseRouter);
+  app.use('/api/cortex', cortexRouter);
 
   // API Routes
   app.get('/api/health', (_req, res) => {

@@ -91,6 +91,7 @@ const AdminCalendar = lazy(() => import('./pages/admin/AdminCalendar').then((m) 
 const AdminContentStudio = lazy(() => import('./pages/admin/AdminContentStudio').then((m) => ({ default: m.AdminContentStudio })));
 const AdminEducationalFiles = lazy(() => import('./pages/admin/AdminEducationalFiles').then((m) => ({ default: m.AdminEducationalFiles })));
 const AdminAiMonitoring = lazy(() => import('./pages/admin/AdminAiMonitoring').then((m) => ({ default: m.AdminAiMonitoring })));
+const AdminCortex = lazy(() => import('./pages/admin/AdminCortex').then((m) => ({ default: m.AdminCortex })));
 const AdminSupervisors = lazy(() => import('./pages/admin/AdminSupervisors').then((m) => ({ default: m.AdminSupervisors })));
 
 function RouteLoadingFallback() {
@@ -216,6 +217,14 @@ export default function App() {
                 <Route path="groups/:id" element={<AdminGroupDetails />} />
                 <Route path="integrations/google-sheets" element={<AdminGoogleSheets />} />
                 <Route path="ai" element={<AdminAiMonitoring />} />
+                <Route
+                  path="cortex"
+                  element={
+                    <RoleGuard allowedRoles={['admin', 'super_admin', 'teacher']}>
+                      <AdminCortex />
+                    </RoleGuard>
+                  }
+                />
                 <Route path="curriculum" element={<AdminCurriculum />} />
                 <Route path="curriculum-completion" element={<AdminCurriculumCompletion />} />
                 <Route path="lessons/:action/:id" element={<AdminLessonEditor />} />

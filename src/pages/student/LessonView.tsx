@@ -39,6 +39,8 @@ import { textbookService } from '../../services/textbookService';
 import { ministerialService } from '../../services/ministerialService';
 import { flashcardService } from '../../services/flashcardService';
 import { questionBankService } from '../../services/questionBankService';
+import { cortexTelemetry } from '../../services/cortexTelemetry';
+import { inferPrimarySkillId } from '../../lib/cortex/knowledgeGraph';
 import { Flashcard, Lesson, Question, TextbookPage } from '../../types';
 import { useAuthStore } from '../../store/authStore';
 import { useTranslation, getLocalizedField } from '../../i18n';
@@ -179,6 +181,82 @@ export function LessonView() {
       isMountedRef.current = false;
     };
   }, []);
+
+  // Miyar Cortex silent dwell & scroll-back re-read sensor (zero UI impact)
+  const cortexLessonRef = useRef<{
+    enteredAt: number;
+    maxScrollY: number;
+    lastScrollY: number;
+    scrollBackCount: number;
+    sectionIndex: number;
+    lessonId: string;
+    chapterId?: string;
+    skillId?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!lesson) return;
+    const skillId = inferPrimarySkillId({
+      chapterId: lesson.chapterId,
+      lessonTitle: lesson.title,
+      text: lesson.description,
+    });
+    const tabIndex = Math.max(0, LESSON_TABS.findIndex((tb) => tb.id === activeTab));
+
+    cortexLessonRef.current = {
+      enteredAt: Date.now(),
+      maxScrollY: window.scrollY || 0,
+      lastScrollY: window.scrollY || 0,
+      scrollBackCount: 0,
+      sectionIndex: tabIndex,
+      lessonId: lesson.id,
+      chapterId: lesson.chapterId,
+      skillId,
+    };
+
+    let lastSample = 0;
+    const onScroll = () => {
+      const now = Date.now();
+      if (now - lastSample < 250) return;
+      lastSample = now;
+      const state = cortexLessonRef.current;
+      if (!state) return;
+      const y = window.scrollY || 0;
+      if (y > state.maxScrollY) {
+        state.maxScrollY = y;
+      } else if (state.lastScrollY - y >= 220 && state.maxScrollY >= 400) {
+        state.scrollBackCount += 1;
+      }
+      state.lastScrollY = y;
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      const state = cortexLessonRef.current;
+      if (!state) return;
+      const dwellMs = Date.now() - state.enteredAt;
+      if (dwellMs >= 4000) {
+        const activeSeconds = Math.round(dwellMs / 1000);
+        cortexTelemetry.track('focus_hotspot', {
+          entityType: 'lesson',
+          entityId: state.lessonId,
+          skillId: state.skillId,
+          activeSeconds,
+        });
+        if (state.scrollBackCount >= 2 || dwellMs >= 60_000) {
+          cortexTelemetry.track('lesson_section_reread', {
+            lessonId: state.lessonId,
+            chapterId: state.chapterId,
+            skillId: state.skillId,
+            sectionIndex: state.sectionIndex,
+            dwellMs,
+            scrollBackCount: state.scrollBackCount,
+          });
+        }
+      }
+    };
+  }, [lesson?.id, activeTab]);
 
   const toggleReadingMode = useCallback(() => {
     setIsReadingMode((prev) => {

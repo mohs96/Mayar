@@ -4,6 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../..
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { parentService } from '../../services/parentService';
+import { cortexProfileService } from '../../services/cortexProfileService';
+import type { StudentCognitiveProfile } from '../../lib/cortex/neuralEngine';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -48,6 +50,7 @@ export function ParentDashboard() {
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [overview, setOverview] = useState<any>(null);
+  const [cortexProfile, setCortexProfile] = useState<StudentCognitiveProfile | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [reportPeriod, setReportPeriod] = useState<'weekly' | 'monthly'>('weekly');
   const [reportData, setReportData] = useState<any>(null);
@@ -101,11 +104,15 @@ export function ParentDashboard() {
     if (!selectedStudentId) return;
     let mounted = true;
     setLoadingOverview(true);
-    parentService
-      .getChildOverview(selectedStudentId)
-      .then((data) => {
+    setCortexProfile(null);
+    Promise.all([
+      parentService.getChildOverview(selectedStudentId),
+      cortexProfileService.getStudentCortexProfile(selectedStudentId).catch(() => null),
+    ])
+      .then(([data, insight]) => {
         if (mounted) {
           setOverview(data);
+          setCortexProfile(insight);
           // refresh notifications silently in case overdue alerts were generated
           parentService.getNotifications().then((nr) => {
             if (mounted) setNotifications(nr.notifications || []);
@@ -369,6 +376,63 @@ export function ParentDashboard() {
               {/* TAB 1: Overview & Charts */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
+                  {/* Miyar Smart Insight — Calm, Human-Readable Summary */}
+                  {cortexProfile && cortexProfile.totalInteractions > 0 && (
+                    <Card className="border-[#8B85C9]/35 bg-gradient-to-br from-[#F8F7FC] via-white to-[#F0B775]/10 shadow-sm">
+                      <CardContent className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="space-y-2 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <div className="w-8 h-8 rounded-lg bg-[#4D3C82]/10 text-[#4D3C82] flex items-center justify-center shrink-0">
+                              <Sparkles className="w-4 h-4" />
+                            </div>
+                            <h3 className="text-sm sm:text-base font-bold font-cairo text-[#1E1B3A]">
+                              {isEn ? 'Miyar Smart Insight' : 'رؤية مِعيار الذكية'}
+                            </h3>
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
+                            {isEn
+                              ? `Based on recent practice and lesson review, ${overview.student.fullName}'s estimated ministerial readiness falls within the range below.`
+                              : `بناءً على التدريب والمراجعة الأخيرة، يقع نطاق الجاهزية التقديري للطالب ${overview.student.fullName} للامتحان الوزاري ضمن المؤشر الموضح.`}
+                          </p>
+                          {(cortexProfile.focusTopics?.length > 0 || cortexProfile.rootCauseWeaknesses?.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <span className="text-xs font-bold text-[#4D3C82]">
+                                {isEn ? 'Top focus areas:' : 'أبرز أولويات التركيز:'}
+                              </span>
+                              {(cortexProfile.rootCauseWeaknesses?.length > 0
+                                ? cortexProfile.rootCauseWeaknesses.slice(0, 2).map((w) => ({
+                                    id: w.skillId,
+                                    label: isEn ? `${w.chapterTitleEn}: ${w.titleEn}` : `${w.chapterTitleAr}: ${w.titleAr}`,
+                                  }))
+                                : cortexProfile.focusTopics.slice(0, 2).map((t) => ({
+                                    id: t.skillId,
+                                    label: isEn ? `${t.chapterTitleEn}: ${t.titleEn}` : `${t.chapterTitleAr}: ${t.titleAr}`,
+                                  }))
+                              ).map((area) => (
+                                <span
+                                  key={area.id}
+                                  className="text-xs font-medium px-2.5 py-1 rounded-lg bg-white border border-[#8B85C9]/30 text-[#1E1B3A]"
+                                >
+                                  {area.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="shrink-0 bg-white border border-[#8B85C9]/30 rounded-xl px-4 py-3 text-center min-w-[160px]">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            {isEn ? 'Estimated Readiness' : 'نطاق الجاهزية التقديري'}
+                          </p>
+                          <p className="text-2xl font-black text-[#4D3C82] tabular-nums mt-0.5" dir="ltr">
+                            {cortexProfile.predictedMinisterialScore.low}–{cortexProfile.predictedMinisterialScore.high}
+                            <span className="text-sm font-bold text-slate-400"> / 100</span>
+                          </p>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 min-w-0">
                     <Card className="min-w-0">
                       <CardContent className="p-3.5 sm:p-4">
