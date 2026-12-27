@@ -36,6 +36,7 @@ import {
   SUPABASE_BUCKET_DB_MARKER,
   uploadBufferToSupabaseStorage,
 } from '../lib/supabaseStorage';
+import { getStorageDriverStatus } from '../lib/storageDriver';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
   authenticatePlatformUser,
@@ -835,13 +836,17 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             : supabaseStorageReady
               ? 'supabase'
               : 'none';
+      const driverStatus = getStorageDriverStatus(resolveSupabase());
       return res.json({
         enabled: checkEnabled(),
         studentPreviewsEnabled: checkPreviewsEnabled(),
         r2Configured: Boolean(r2Status.configured),
+        r2EndpointValid: driverStatus.r2EndpointValid,
         supabaseStorageReady,
+        supabaseBucket: driverStatus.supabaseBucket,
         activeStorageProvider,
         preferredStorageMode: preferredMode,
+        fallbackActive: driverStatus.fallbackActive,
         missingR2Env,
         allowedExtensions: ALLOWED_EXTENSIONS_LIST,
         limits: {

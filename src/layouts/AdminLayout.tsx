@@ -181,6 +181,13 @@ export function AdminLayout() {
         section: 'content',
       },
       {
+        icon: Sparkles,
+        label: isEn ? 'Ingestion Studio' : 'استوديو استيعاب المناهج',
+        path: '/admin/curriculum-studio',
+        roles: TEACHER_AND_ADMIN,
+        section: 'content',
+      },
+      {
         icon: Layers,
         label: t('admin.curriculumCompletion'),
         path: '/admin/curriculum-completion',

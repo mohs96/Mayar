@@ -196,6 +196,16 @@ export function getR2BucketName(): string {
   return readR2Env().bucketName;
 }
 
+export function getR2SanitizedHostOnly(): string | null {
+  const endpoint = readR2Env().endpoint;
+  if (!endpoint) return null;
+  try {
+    return new URL(endpoint).hostname;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Strictly server-only Cloudflare R2 S3-compatible client.
  * Credentials never leave the server process.

@@ -11,6 +11,7 @@ interface MathMarkdownProps {
   className?: string;
   inline?: boolean;
   mathOnlyDisplay?: boolean;
+  forceDir?: 'rtl' | 'ltr';
 }
 
 function safeUrlTransform(url: string): string {
@@ -83,8 +84,10 @@ export function MathMarkdown({
   className = '',
   inline = false,
   mathOnlyDisplay = false,
+  forceDir,
 }: MathMarkdownProps) {
-  const dir = useLanguageStore((s) => s.dir);
+  const storeDir = useLanguageStore((s) => s.dir);
+  const dir = forceDir ?? storeDir;
   const prepared = mathOnlyDisplay
     ? ensureLatexDelimited(content, true)
     : normalizeMathMarkdown(content);

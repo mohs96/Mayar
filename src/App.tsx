@@ -50,6 +50,12 @@ const StudentProfile = lazy(() => import('./pages/student/StudentProfile').then(
 // Lazy-loaded Shared pages
 const LiveTranslatePage = lazy(() => import('./pages/shared/LiveTranslatePage').then((m) => ({ default: m.LiveTranslatePage })));
 
+// Lazy-loaded Universal Textbook Solutions Portal (Phase 2)
+const CurriculumLibraryPage = lazy(() => import('./pages/curriculum/CurriculumLibraryPage').then((m) => ({ default: m.CurriculumLibraryPage })));
+const TextbookHubPage = lazy(() => import('./pages/curriculum/TextbookHubPage').then((m) => ({ default: m.TextbookHubPage })));
+const ExerciseSolutionPage = lazy(() => import('./pages/curriculum/ExerciseSolutionPage').then((m) => ({ default: m.ExerciseSolutionPage })));
+const MiyarStudioPage = lazy(() => import('./pages/studio/MiyarStudioPage').then((m) => ({ default: m.MiyarStudioPage })));
+
 // Lazy-loaded Parent & Supervisor pages
 const ParentDashboard = lazy(() => import('./pages/parent/ParentDashboard').then((m) => ({ default: m.ParentDashboard })));
 const SupervisorDashboard = lazy(() => import('./pages/supervisor/SupervisorDashboard').then((m) => ({ default: m.SupervisorDashboard })));
@@ -92,6 +98,7 @@ const AdminContentStudio = lazy(() => import('./pages/admin/AdminContentStudio')
 const AdminEducationalFiles = lazy(() => import('./pages/admin/AdminEducationalFiles').then((m) => ({ default: m.AdminEducationalFiles })));
 const AdminAiMonitoring = lazy(() => import('./pages/admin/AdminAiMonitoring').then((m) => ({ default: m.AdminAiMonitoring })));
 const AdminCortex = lazy(() => import('./pages/admin/AdminCortex').then((m) => ({ default: m.AdminCortex })));
+const AdminCurriculumStudio = lazy(() => import('./pages/admin/AdminCurriculumStudio').then((m) => ({ default: m.AdminCurriculumStudio })));
 const AdminSupervisors = lazy(() => import('./pages/admin/AdminSupervisors').then((m) => ({ default: m.AdminSupervisors })));
 
 function RouteLoadingFallback() {
@@ -117,6 +124,13 @@ export default function App() {
               <Route path="/login/staff" element={<StaffLogin />} />
               <Route path="/activate" element={<Activate />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
+
+              {/* Universal Textbook Solutions Hub & Verified Step-by-Step Solutions */}
+              <Route path="/library" element={<CurriculumLibraryPage />} />
+              <Route path="/curriculum" element={<CurriculumLibraryPage />} />
+              <Route path="/curriculum/textbooks/:textbookId" element={<TextbookHubPage />} />
+              <Route path="/curriculum/exercises/:exerciseId" element={<ExerciseSolutionPage />} />
+              <Route path="/studio/:textbookId" element={<MiyarStudioPage />} />
 
               {/* Student Routes */}
               <Route
@@ -227,6 +241,14 @@ export default function App() {
                   }
                 />
                 <Route path="curriculum" element={<AdminCurriculum />} />
+                <Route
+                  path="curriculum-studio"
+                  element={
+                    <RoleGuard allowedRoles={['admin', 'super_admin', 'teacher']}>
+                      <AdminCurriculumStudio />
+                    </RoleGuard>
+                  }
+                />
                 <Route path="curriculum-completion" element={<AdminCurriculumCompletion />} />
                 <Route path="lessons/:action/:id" element={<AdminLessonEditor />} />
                 <Route path="lessons/:action/:unitId/:chapterId" element={<AdminLessonEditor />} />

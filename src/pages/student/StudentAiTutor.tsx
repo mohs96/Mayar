@@ -143,13 +143,15 @@ export function StudentAiTutor() {
       setTutorCtxData(ctxRes);
       setConversations(convList);
 
-      // Apply URL query deep linking from Textbook Reader or LessonView
+      // Apply URL query deep linking from Textbook Reader, LessonView, or Curriculum Workspace
       const paramBookId = searchParams.get('textbookId');
       const paramPage = searchParams.get('page');
       const paramLessonId = searchParams.get('lessonId');
       const paramChapterId = searchParams.get('chapterId');
+      const paramTopic = searchParams.get('topic');
+      const paramQuestion = searchParams.get('question');
 
-      if (paramBookId || paramLessonId || paramChapterId || paramPage) {
+      if (paramBookId || paramLessonId || paramChapterId || paramPage || paramTopic) {
         const matchedBook = ctxRes.catalog.textbooks.find((t: any) => t.id === paramBookId);
         const matchedLesson = ctxRes.catalog.lessons.find((l: any) => l.id === paramLessonId);
         const matchedChapter = ctxRes.catalog.chapters.find(
@@ -163,11 +165,15 @@ export function StudentAiTutor() {
           chapterId: matchedChapter?.id || paramChapterId || prev.chapterId,
           chapterTitle: matchedChapter?.title || prev.chapterTitle,
           lessonId: matchedLesson?.id || paramLessonId || prev.lessonId,
-          lessonTitle: matchedLesson?.title || prev.lessonTitle,
+          lessonTitle: matchedLesson?.title || paramTopic || prev.lessonTitle,
         }));
       }
 
-      if (convList.length > 0 && !paramBookId && !paramLessonId) {
+      if (paramQuestion) {
+        setInputValue(paramQuestion);
+      }
+
+      if (convList.length > 0 && !paramBookId && !paramLessonId && !paramTopic && !paramQuestion) {
         await selectConversation(convList[0].id);
       }
     } catch (err: any) {

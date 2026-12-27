@@ -15,8 +15,12 @@ import { studentsRouter } from './routes/students';
 import { uploadsRouter } from './routes/uploads';
 import { educationalFilesRouter } from './routes/educationalFiles';
 import { curriculumStructurerRouter } from './routes/curriculumStructurer';
+import { studentCurriculumRouter } from './routes/studentCurriculum';
+import { curriculumRouter } from './routes/curriculum';
 import { supabaseRouter } from './routes/supabase';
 import { cortexRouter } from './routes/cortex';
+import { cortexIngestionRouter } from './routes/cortexIngestion';
+import { cortexReasonRouter, miyarStudioRouter } from './routes/miyarStudio';
 import {
   getLiveTranslateWsUrl,
   isLiveTranslateConfigured,
@@ -97,6 +101,11 @@ export function createApp(): express.Express {
   app.use('/api/drive', driveRouter);
   app.use('/api/drive-pdf', aiEndpointLimiter, drivePdfRouter);
   app.use('/api/supabase', supabaseRouter);
+  app.use('/api/curriculum', curriculumRouter);
+  app.use('/api/student-curriculum', studentCurriculumRouter);
+  app.use('/api/cortex', aiEndpointLimiter, cortexReasonRouter);
+  app.use('/api/studio', aiEndpointLimiter, miyarStudioRouter);
+  app.use('/api/cortex', cortexIngestionRouter);
   app.use('/api/cortex', cortexRouter);
 
   // API Routes
