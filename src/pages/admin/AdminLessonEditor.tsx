@@ -161,7 +161,7 @@ export function AdminLessonEditor() {
                 name="content" 
                 value={formData.content} 
                 onChange={handleChange}
-                placeholder="اكتب محتوى الدرس هنا باستخدام Markdown. للمعادلات الرياضية استخدم $$ أو $ مثل: $x^2$"
+                placeholder={'اكتب محتوى الدرس هنا باستخدام Markdown. للمعادلات الرياضية استخدم \u2066$$\u2069 أو \u2066$\u2069 مثل: \u2066$x^2$\u2069'}
                 className="w-full p-4 rounded-xl border border-slate-200 focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none resize-y min-h-[400px] font-mono text-left rtl:text-right"
                 dir="auto"
               />

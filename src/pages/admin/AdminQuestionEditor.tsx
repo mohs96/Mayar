@@ -490,9 +490,11 @@ export function AdminQuestionEditor() {
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                {isEn
-                  ? 'Question Text (supports Markdown & KaTeX such as $x^2$)'
-                  : 'نص السؤال (يدعم Markdown ومعادلات KaTeX مثل $x^2$)'}
+                {isEn ? (
+                  <>Question Text (supports Markdown & KaTeX such as <span dir="ltr" className="inline-block font-mono text-xs">$x^2$</span>)</>
+                ) : (
+                  <>نص السؤال (يدعم Markdown ومعادلات KaTeX مثل <span dir="ltr" className="inline-block font-mono text-xs">$x^2$</span>)</>
+                )}
               </label>
               <textarea
                 name="questionText"

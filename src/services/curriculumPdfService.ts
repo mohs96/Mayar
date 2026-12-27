@@ -175,9 +175,10 @@ export const curriculumPdfService = {
     signal?: AbortSignal;
   }): Promise<PdfCurriculumExtractionResult> {
     const preparedPayload: Array<Record<string, any>> = [];
+    const MAX_INLINE_BYTES = 3.5 * 1024 * 1024;
     for (const { file, integrity } of params.files) {
       const pagesSample = await samplePdfPagesWithPdfJs(file, 24).catch(() => []);
-      if (file.size <= 10 * 1024 * 1024) {
+      if (file.size <= MAX_INLINE_BYTES) {
         const buffer = await file.arrayBuffer();
         preparedPayload.push({
           fileName: file.name,
@@ -187,16 +188,40 @@ export const curriculumPdfService = {
           pagesSample,
         });
       } else {
-        const uploaded = await chunkedUploadService.uploadFile(file, {
-          purpose: 'curriculum_pdf',
-          onProgress: params.onUploadProgress,
-          signal: params.signal,
-        });
+        const { uploadLocalFileToMiyar } = await import('./unifiedUploadService');
+        const uploaded = await uploadLocalFileToMiyar(
+          file,
+          {
+            title: file.name.replace(/\.pdf$/i, ''),
+            subjectName: params.subjectName || 'الرياضيات',
+            topic: 'تحليل هيكل المنهج',
+            sourceType: 'textbook',
+            sourceName: 'الكتاب الرسمي',
+            visibility: 'staff_only',
+          },
+          {
+            signal: params.signal,
+            onProgress: (p) => {
+              params.onUploadProgress?.({
+                phase: p.phase === 'completed' ? 'completed' : 'uploading',
+                percent: p.percent,
+                uploadedBytes: p.uploadedBytes,
+                totalBytes: p.totalBytes,
+                speedBytesPerSec: p.speedBytesPerSec,
+                etaSeconds: p.etaSeconds,
+                currentChunk: 1,
+                totalChunks: 1,
+                stageLabel: p.stageLabel,
+              } as ChunkedUploadProgress);
+            },
+          }
+        );
         preparedPayload.push({
           fileName: file.name,
           fileHashSha256: integrity.fileHashSha256,
           totalPages: integrity.numPages,
-          uploadId: uploaded.uploadId,
+          fileId: uploaded.fileId,
+          storageKey: uploaded.objectKey,
           pagesSample,
         });
       }
@@ -218,7 +243,8 @@ export const curriculumPdfService = {
 
     const data = await parseJsonResponse(res);
     if (!res.ok) {
-      throw new Error(data?.error || 'تعذر استخراج هيكل المنهج من PDF عبر Gemini AI.');
+      const codeSuffix = data?.errorCode ? ` [${data.errorCode}]` : '';
+      throw new Error((data?.error || 'تعذر استخراج هيكل المنهج من PDF عبر Gemini AI.') + codeSuffix);
     }
     return data as PdfCurriculumExtractionResult;
   },

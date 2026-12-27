@@ -1109,7 +1109,7 @@ export function CurriculumStructurerWorkspace({
                                       prev.map((s, i) => (i === sIdx ? { ...s, mathLatex: e.target.value } : s))
                                     )
                                   }
-                                  placeholder="المعادلة بصيغة LaTeX (مثل $$x^2 - y^2 = 8$$)"
+                                  placeholder={'المعادلة بصيغة LaTeX (مثل \u2066$$x^2 - y^2 = 8$$\u2069)'}
                                   className="p-2 rounded-lg border border-slate-200 text-xs font-mono"
                                   dir="ltr"
                                 />

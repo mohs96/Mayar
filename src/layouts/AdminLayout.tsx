@@ -116,20 +116,6 @@ export function AdminLayout() {
         roles: TEACHER_AND_ADMIN,
         section: 'core',
       },
-      {
-        icon: CheckSquare,
-        label: t('admin.gradingCenter'),
-        path: '/admin/grading',
-        roles: TEACHER_AND_ADMIN,
-        section: 'core',
-      },
-      {
-        icon: BrainCircuit,
-        label: isEn ? 'Miyar Cortex' : 'نواة مِعيار العصبية',
-        path: '/admin/cortex',
-        roles: TEACHER_AND_ADMIN,
-        section: 'core',
-      },
 
       // Teaching & Classroom
       {
@@ -175,24 +161,24 @@ export function AdminLayout() {
         section: 'teaching',
       },
 
-      // Curriculum & Content (Single Clear Workflow)
+      // Curriculum & Content (Single Clear 3-Step Workflow)
       {
         icon: Cloud,
-        label: isEn ? 'Files & Books Library' : 'مكتبة الملفات والكتب (رفع من الحاسبة)',
+        label: isEn ? '1. Files & Books Library' : '1. مكتبة الملفات والكتب',
         path: '/admin/educational-files',
         roles: TEACHING_AND_EDITORIAL,
         section: 'content',
       },
       {
         icon: Sparkles,
-        label: isEn ? 'Curriculum & Solutions Studio' : 'استوديو المنهج والحلول التفاعلية',
+        label: isEn ? '2. Curriculum & Solutions Studio' : '2. استوديو المنهج والحلول',
         path: '/admin/curriculum-studio',
         roles: TEACHER_AND_ADMIN,
         section: 'content',
       },
       {
         icon: BookOpen,
-        label: isEn ? 'Curriculum & Exercises' : 'إدارة المنهج والتمارين',
+        label: isEn ? '3. Curriculum & Exercises' : '3. إدارة المنهج والتمارين',
         path: '/admin/curriculum',
         roles: TEACHING_AND_EDITORIAL,
         section: 'content',
@@ -212,7 +198,21 @@ export function AdminLayout() {
         section: 'content',
       },
 
-      // Legacy / Secondary Tools (Collapsed Archive)
+      // Extra / Legacy / Beta Tools (Collapsed Archive)
+      {
+        icon: BrainCircuit,
+        label: isEn ? 'Miyar Cortex (Beta)' : 'نواة مِعيار العصبية',
+        path: '/admin/cortex',
+        roles: TEACHER_AND_ADMIN,
+        section: 'archive',
+      },
+      {
+        icon: CheckSquare,
+        label: t('admin.gradingCenter'),
+        path: '/admin/grading',
+        roles: TEACHER_AND_ADMIN,
+        section: 'archive',
+      },
       {
         icon: Layers,
         label: t('admin.curriculumCompletion'),
@@ -343,7 +343,7 @@ export function AdminLayout() {
       { key: 'teaching', title: isEn ? 'Classroom' : 'التدريس والطلاب', items: [] },
       { key: 'content', title: isEn ? 'Curriculum & Studio' : 'المنهج والمحتوى', items: [] },
       { key: 'admin', title: isEn ? 'Platform Admin' : 'إدارة النظام', items: [] },
-      { key: 'archive', title: isEn ? 'Legacy Tools (Archive)' : 'أدوات قديمة (الأرشيف)', items: [] },
+      { key: 'archive', title: isEn ? 'Extra Tools / Archive' : 'أدوات إضافية / الأرشيف', items: [] },
     ];
     for (const item of navItems) {
       const target = sections.find((s) => s.key === item.section);

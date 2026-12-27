@@ -684,16 +684,25 @@ export function AdminCurriculum() {
                     خدمة استيراد وتحليل هيكل المنهج من PDF عبر Gemini AI
                   </h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    ارفع ملفات PDF لكتاب الرياضيات (يدعم الملفات الضخمة حتى 1 جيجابايت) ليقوم Gemini بتفكيك الفصول والوحدات والدروس والعلاقات المفاهيمية ومعاينتها قبل التخزين في Firestore.
+                    ارفع ملفات PDF لكتاب الرياضيات (الحد الفعلي عبر Supabase Storage حتى 50 ميجابايت — 50 MB) أو استخدم استوديو المنهج والحلول لتفكيك الصفحات بصرياً بدقة أعلى ومعاينتها قبل الاعتماد.
                   </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
+                  <Link
+                    to="/admin/curriculum-studio"
+                    className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4D3C82] hover:bg-[#3E306B] text-white text-xs font-bold transition-colors shadow-xs"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#F0B775]" />
+                    <span>الانتقال إلى استوديو المنهج والحلول (المستخرج الرئيسي)</span>
+                  </Link>
+
                   <Button
                     type="button"
                     onClick={() => setDrivePickerOpen(true)}
                     disabled={isValidatingPdfs}
-                    className="w-full sm:w-auto min-h-[44px] bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold gap-2 px-4 py-2.5 rounded-xl justify-center"
+                    variant="outline"
+                    className="w-full sm:w-auto min-h-[44px] border-blue-200 text-blue-700 hover:bg-blue-50 text-xs font-bold gap-2 px-4 py-2.5 rounded-xl justify-center"
                   >
                     <HardDrive className="w-4 h-4" />
                     <span>استيراد PDF من Google Drive</span>
@@ -705,7 +714,7 @@ export function AdminCurriculum() {
                     ) : (
                       <Upload className="w-4 h-4" />
                     )}
-                    <span>اختيار ملفات PDF من الجهاز</span>
+                    <span>اختيار ملفات PDF (حتى 50MB)</span>
                     <input
                       type="file"
                       accept="application/pdf"

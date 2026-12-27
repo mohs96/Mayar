@@ -390,10 +390,18 @@ async function insertEducationalFileRecordWithFallback(
     }
   );
 
-  const rpcRow =
-    rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
-      ? (rawInsertedRow as Record<string, any>)
-      : null;
+  const unwrapRpcFileRow = (raw: unknown): Record<string, any> | null => {
+    if (!raw) return null;
+    const candidate = Array.isArray(raw) ? raw[0] : raw;
+    if (!candidate || typeof candidate !== 'object') return null;
+    const rec = candidate as Record<string, any>;
+    if (rec.file && typeof rec.file === 'object' && !Array.isArray(rec.file)) {
+      return rec.file as Record<string, any>;
+    }
+    return rec;
+  };
+
+  const rpcRow = unwrapRpcFileRow(rawInsertedRow);
 
   if (!rpcErr && rpcRow?.id) {
     // Best-effort link of optional textbook_id / storage_key / storage_bucket columns
@@ -415,13 +423,14 @@ async function insertEducationalFileRecordWithFallback(
   }
 
   const errCode = String(rpcErr?.code || '').toUpperCase();
-  const shouldFallbackDirectInsert =
+  const isMissingRpcOrSchemaMismatch =
     errCode === 'PGRST202' ||
     errCode === '42883' ||
     errCode === 'PGRST204' ||
     errCode === '42703' ||
-    errCode === '22P02' ||
-    !rpcRow?.id;
+    errCode === '22P02';
+  const shouldFallbackDirectInsert =
+    isMissingRpcOrSchemaMismatch || (!rpcErr && !rpcRow?.id);
 
   if (!shouldFallbackDirectInsert) {
     return { row: null, error: rpcErr };
@@ -887,11 +896,22 @@ function classifyDbMutationError(
     };
   }
 
+  const extractSafeConstraintHint = (): string => {
+    const rawCombined = `${summary.message || ''} ${summary.details || ''}`;
+    const constraintMatch = rawCombined.match(/constraint\s+"([a-zA-Z0-9_]+)"/i);
+    if (constraintMatch?.[1]) return ` (${pgCode}: ${constraintMatch[1]})`;
+    const keyMatch = rawCombined.match(/Key\s+\(([a-zA-Z0-9_,\s]+)\)=/i);
+    if (keyMatch?.[1]) return ` (${pgCode}: ${keyMatch[1].trim()})`;
+    const colMatch = rawCombined.match(/column\s+"([a-zA-Z0-9_]+)"/i);
+    if (colMatch?.[1]) return ` (${pgCode}: ${colMatch[1]})`;
+    return pgCode ? ` (${pgCode})` : '';
+  };
+
   if (pgCode === '23505') {
     return {
       status: 409,
       code: 'DUPLICATE_FILE',
-      error: 'يوجد سجل مطابق لهذا الملف مسبقاً في قاعدة البيانات.',
+      error: `يوجد سجل مطابق لهذا الملف مسبقاً في قاعدة البيانات${extractSafeConstraintHint()}.`,
       summary,
     };
   }
@@ -900,7 +920,7 @@ function classifyDbMutationError(
     return {
       status: 400,
       code: 'REFERENCE_ERROR',
-      error: 'تعذر ربط بيانات الملف بمرجع غير موجود في قاعدة البيانات (تحقق من حساب المالك أو التصنيف).',
+      error: `تعذر ربط بيانات الملف بمرجع غير موجود في قاعدة البيانات${extractSafeConstraintHint()}.`,
       summary,
     };
   }
@@ -929,17 +949,18 @@ function classifyDbMutationError(
     msgUpper.includes('EDU_FILE_AUDIT_METADATA_TOO_LARGE') ||
     msgUpper.includes('EDU_FILE_STALE_PREVIEW_REJECTED')
   ) {
+    const hint = extractSafeConstraintHint();
     return {
       status: 400,
       code: 'INVALID_RECORD',
       error:
-        action === 'replace'
-          ? 'بيانات تحديث الملف غير مطابقة لقيود قاعدة البيانات.'
+        (action === 'replace'
+          ? 'بيانات تحديث الملف غير مطابقة لقيود قاعدة البيانات'
           : action === 'update'
-            ? 'بيانات تعديل الملف غير مطابقة لقيود قاعدة البيانات.'
+            ? 'بيانات تعديل الملف غير مطابقة لقيود قاعدة البيانات'
             : action === 'delete'
-              ? 'تعذر تنفيذ طلب الحذف بسبب معاملات غير صالحة.'
-              : 'بيانات الملف المرفوع غير مطابقة لقيود قاعدة البيانات.',
+              ? 'تعذر تنفيذ طلب الحذف بسبب معاملات غير صالحة'
+              : 'بيانات الملف المرفوع غير مطابقة لقيود قاعدة البيانات') + `${hint}.`,
       summary,
     };
   }
@@ -1875,11 +1896,17 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             }
           );
 
-          const rpcPayload = rpcData as Record<string, any> | null;
+          const rpcCandidate = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+          const rpcPayload =
+            rpcCandidate && typeof rpcCandidate === 'object'
+              ? (rpcCandidate as Record<string, any>)
+              : null;
           const updatedRow =
             rpcPayload && typeof rpcPayload.file === 'object' && rpcPayload.file !== null
               ? (rpcPayload.file as Record<string, any>)
-              : null;
+              : rpcPayload?.id
+                ? rpcPayload
+                : null;
 
           if (rpcErr || !updatedRow) {
             await deleteUploaded(payload.objectKey, payload.bucket);
@@ -1890,6 +1917,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             return res.status(classified.status).json({
               code: classified.code,
               error: classified.error,
+              pgCode: classified.summary.code || undefined,
             });
           }
 
@@ -1963,6 +1991,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           return res.status(classified.status).json({
             code: classified.code,
             error: classified.error,
+            pgCode: classified.summary.code || undefined,
           });
         }
 
@@ -2598,9 +2627,14 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             }
           );
 
+          const rawCandidate = Array.isArray(rawInsertedRow) ? rawInsertedRow[0] : rawInsertedRow;
           const insertedRow =
-            rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
-              ? (rawInsertedRow as Record<string, any>)
+            rawCandidate && typeof rawCandidate === 'object'
+              ? ((rawCandidate as Record<string, any>).file &&
+                typeof (rawCandidate as Record<string, any>).file === 'object' &&
+                !Array.isArray((rawCandidate as Record<string, any>).file)
+                  ? ((rawCandidate as Record<string, any>).file as Record<string, any>)
+                  : (rawCandidate as Record<string, any>))
               : null;
 
           if (rpcErr || !insertedRow || !insertedRow.id) {
@@ -2625,6 +2659,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
               body: {
                 code: classified.code,
                 error: classified.error,
+                pgCode: classified.summary.code || undefined,
               },
             };
           }

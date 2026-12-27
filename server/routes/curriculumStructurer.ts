@@ -6,7 +6,10 @@ import {
   authenticateFirebaseUser,
   requireRoles,
 } from '../middleware/auth';
+import { ThinkingLevel, Type } from '@google/genai';
 import {
+  FALLBACK_GEMINI_MODEL,
+  PRIMARY_GEMINI_MODEL,
   getGeminiClient,
   isGeminiConfigured,
 } from '../services/aiEngine/geminiClient';
@@ -403,41 +406,41 @@ curriculumStructurerRouter.delete(
 );
 
 const AI_EXTRACTION_SCHEMA = {
-  type: 'object',
+  type: Type.OBJECT,
   properties: {
     topics: {
-      type: 'array',
+      type: Type.ARRAY,
       description: 'قائمة المواضيع والدروس المستخرجة والمهيكلة حسب المنهج العراقي',
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
-          title: { type: 'string', description: 'عنوان الموضوع أو الدرس باللغة العربية' },
-          summary: { type: 'string', description: 'ملخص تعليمي مركز في جملة أو جملتين' },
+          title: { type: Type.STRING, description: 'عنوان الموضوع أو الدرس باللغة العربية' },
+          summary: { type: Type.STRING, description: 'ملخص تعليمي مركز في جملة أو جملتين' },
           solvedExamples: {
-            type: 'array',
+            type: Type.ARRAY,
             items: {
-              type: 'object',
+              type: Type.OBJECT,
               properties: {
                 question: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'نص المسألة الرياضية باستخدام صيغة LaTeX محاطة بـ $...$ للمعادلات',
                 },
                 ministerialYear: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'السنة أو الدور الوزاري إن وجد، مثل 2023 دور أول',
                 },
                 steps: {
-                  type: 'array',
+                  type: Type.ARRAY,
                   items: {
-                    type: 'object',
+                    type: Type.OBJECT,
                     properties: {
-                      title: { type: 'string', description: 'عنوان مختصر للخطوة' },
+                      title: { type: Type.STRING, description: 'عنوان مختصر للخطوة' },
                       mathLatex: {
-                        type: 'string',
+                        type: Type.STRING,
                         description: 'المعادلة الرياضية لهذه الخطوة بصيغة LaTeX (داخل $$...$$ أو $...$)',
                       },
                       whyExplanation: {
-                        type: 'string',
+                        type: Type.STRING,
                         description: 'تفسير واضح لسبب تنفيذ هذه الخطوة بأسلوب مبسط للطالب',
                       },
                     },
@@ -445,7 +448,7 @@ const AI_EXTRACTION_SCHEMA = {
                   },
                 },
                 commonMistake: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'أكثر خطأ شائع يقع فيه الطلبة في هذه المسألة وكيف يتجنبونه',
                 },
               },
@@ -453,16 +456,16 @@ const AI_EXTRACTION_SCHEMA = {
             },
           },
           flashcards: {
-            type: 'array',
+            type: Type.ARRAY,
             items: {
-              type: 'object',
+              type: Type.OBJECT,
               properties: {
-                front: { type: 'string', description: 'السؤال أو اسم القانون على وجه البطاقة' },
+                front: { type: Type.STRING, description: 'السؤال أو اسم القانون على وجه البطاقة' },
                 backLatex: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'القانون أو القاعدة بصيغة LaTeX محاطة بـ $...$ أو $$...$$',
                 },
-                example: { type: 'string', description: 'مثال تطبيقي سريع على القانون' },
+                example: { type: Type.STRING, description: 'مثال تطبيقي سريع على القانون' },
               },
               required: ['front', 'backLatex'],
             },
@@ -473,17 +476,95 @@ const AI_EXTRACTION_SCHEMA = {
     },
   },
   required: ['topics'],
-} as const;
+};
 
-function extractInteractionText(interaction: any): string {
-  const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
-  for (let i = outputs.length - 1; i >= 0; i--) {
-    const out = outputs[i];
-    if (typeof out?.text === 'string' && out.text.trim()) {
-      return out.text.trim();
-    }
+function classifyAiExtractError(err: any): {
+  status: number;
+  errorCode: string;
+  statusDetail: string;
+  error: string;
+} {
+  if (err instanceof SyntaxError) {
+    return {
+      status: 502,
+      errorCode: 'INVALID_JSON_RESPONSE',
+      statusDetail: 'JSON_PARSE_ERROR',
+      error: 'أرجع نموذج التحليل الذكي صيغة غير مكتملة. يرجى تقليل حجم النص أو عدد الصفحات والمحاولة مرة أخرى.',
+    };
   }
-  return '';
+
+  const rawStatus = Number(err?.status || err?.code || err?.error?.code || 0);
+  const rawMsg = String(err?.message || '').toLowerCase();
+
+  if (rawMsg.includes('gemini_api_key') || rawMsg.includes('api key not valid') || rawStatus === 401) {
+    return {
+      status: 503,
+      errorCode: 'GEMINI_AUTH_ERROR',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'API_KEY_INVALID',
+      error: 'مفتاح GEMINI_API_KEY غير مضبوط أو غير صالح على الخادم. يرجى التحقق من إعدادات البيئة.',
+    };
+  }
+
+  if (rawStatus === 403 || rawMsg.includes('permission') || rawMsg.includes('forbidden')) {
+    return {
+      status: 502,
+      errorCode: 'GEMINI_FORBIDDEN',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'FORBIDDEN',
+      error: 'رفضت خدمة Gemini الطلب بسبب صلاحيات المفتاح أو المنطقة الجغرافية.',
+    };
+  }
+
+  if (rawStatus === 429 || rawMsg.includes('quota') || rawMsg.includes('resource_exhausted') || rawMsg.includes('rate limit')) {
+    return {
+      status: 429,
+      errorCode: 'GEMINI_QUOTA_EXCEEDED',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'QUOTA_EXCEEDED',
+      error: 'تم تجاوز حصة طلبات Gemini مؤقتاً (429). يرجى الانتظار دقيقة ثم إعادة المحاولة.',
+    };
+  }
+
+  if (rawStatus === 404 || rawMsg.includes('not found') || rawMsg.includes('not_found')) {
+    return {
+      status: 502,
+      errorCode: 'GEMINI_MODEL_NOT_FOUND',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'MODEL_NOT_FOUND',
+      error: 'نموذج Gemini المطلوب غير متوفر لهذا المفتاح (404). يرجى مراجعة إعدادات النموذج.',
+    };
+  }
+
+  if (rawStatus === 400 || rawMsg.includes('invalid argument') || rawMsg.includes('payload') || rawMsg.includes('size')) {
+    return {
+      status: 400,
+      errorCode: 'GEMINI_BAD_PAYLOAD',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'INVALID_ARGUMENT',
+      error: 'حجم أو صيغة الملف/النص المرسل غير مقبول من خدمة Gemini (400). جرّب ملفاً أصغر أو صفحة واحدة.',
+    };
+  }
+
+  if (rawStatus === 504 || rawMsg.includes('timeout') || rawMsg.includes('deadline') || err?.name === 'AbortError') {
+    return {
+      status: 504,
+      errorCode: 'GEMINI_TIMEOUT',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'TIMEOUT',
+      error: 'انتهت مهلة تحليل الصفحة في خدمة Gemini. جرّب إرسال نص أقصر أو صورة بدقة متوسطة.',
+    };
+  }
+
+  if (rawStatus === 503 || rawMsg.includes('unavailable') || rawMsg.includes('overloaded')) {
+    return {
+      status: 503,
+      errorCode: 'GEMINI_UNAVAILABLE',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'UNAVAILABLE',
+      error: 'خدمة Gemini مزدحمة مؤقتاً (503). يرجى إعادة المحاولة بعد لحظات.',
+    };
+  }
+
+  return {
+    status: 502,
+    errorCode: 'GEMINI_REQUEST_FAILED',
+    statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'UPSTREAM_ERROR',
+    error: `تعذر إتمام التفصيل الذكي عبر Gemini حالياً (${rawStatus ? `HTTP ${rawStatus}` : 'خطأ اتصال'}). يرجى المحاولة بعد قليل.`,
+  };
 }
 
 function parseAiDraftTopics(rawJson: string): AiExtractedTopicDraft[] {
@@ -554,22 +635,15 @@ curriculumStructurerRouter.post(
 
     try {
       const ai = getGeminiClient();
-      const inputParts: Array<Record<string, any>> = [];
+      const parts: Array<Record<string, any>> = [];
 
       if (cleanedBase64) {
-        if (mimeType === 'application/pdf') {
-          inputParts.push({
-            type: 'document',
-            mime_type: 'application/pdf',
+        parts.push({
+          inlineData: {
+            mimeType: mimeType === 'application/pdf' ? 'application/pdf' : mimeType,
             data: cleanedBase64,
-          });
-        } else {
-          inputParts.push({
-            type: 'image',
-            mime_type: mimeType,
-            data: cleanedBase64,
-          });
-        }
+          },
+        });
       }
 
       const promptLines = [
@@ -583,27 +657,78 @@ curriculumStructurerRouter.post(
         'استخدم صيغة LaTeX صحيحة محاطة بـ $...$ أو $$...$$ لجميع المعادلات والرموز الرياضية، وحافظ على لغة عربية علمية واضحة مطابقة للمنهج العراقي.',
       ].filter(Boolean);
 
-      inputParts.push({
-        type: 'text',
+      parts.push({
         text: promptLines.join('\n\n'),
       });
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        system_instruction:
-          'أنت خبير تربوي متخصص في هيكلة مناهج الرياضيات للصف السادس العلمي العراقي بأسلوب بطاقات تعليمية واضحة ومنظمة (Course Hero / Photomath / Quizlet). التزم تماماً بالصيغة المطلوبة (JSON) ولا تختلق مسائل غير مستندة إلى المادة المعطاة، واستخدم LaTeX نظيفاً داخل $...$ أو $$...$$.',
-        input: inputParts as any,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: AI_EXTRACTION_SCHEMA as any,
-        } as any,
-      });
+      const systemInstruction =
+        'أنت خبير تربوي متخصص في هيكلة مناهج الرياضيات للصف السادس العلمي العراقي بأسلوب بطاقات تعليمية واضحة ومنظمة (Course Hero / Photomath / Quizlet). التزم تماماً بالصيغة المطلوبة (JSON) ولا تختلق مسائل غير مستندة إلى المادة المعطاة، واستخدم LaTeX نظيفاً داخل $...$ أو $$...$$.';
 
-      const textOut = extractInteractionText(interaction);
+      const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
+      let textOut = '';
+      let modelUsed = PRIMARY_GEMINI_MODEL;
+      let lastErr: any = null;
+
+      for (let i = 0; i < models.length; i++) {
+        const candidateModel = models[i];
+        try {
+          const response = await ai.models.generateContent({
+            model: candidateModel,
+            contents: [{ role: 'user', parts }],
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: AI_EXTRACTION_SCHEMA,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          textOut = String(response.text || '').trim();
+          modelUsed = candidateModel;
+          if (textOut) break;
+        } catch (modelErr: any) {
+          lastErr = modelErr;
+          const status = Number(modelErr?.status || 0);
+          const msgLower = String(modelErr?.message || '').toLowerCase();
+          const shouldTryFallback =
+            i < models.length - 1 &&
+            (status === 404 ||
+              status === 429 ||
+              status === 503 ||
+              status === 504 ||
+              msgLower.includes('not found') ||
+              msgLower.includes('quota') ||
+              msgLower.includes('unavailable') ||
+              msgLower.includes('thinking'));
+          if (shouldTryFallback) {
+            continue;
+          }
+          // Retry once without thinkingConfig if model rejects it
+          if (msgLower.includes('thinking')) {
+            const retryResponse = await ai.models.generateContent({
+              model: candidateModel,
+              contents: [{ role: 'user', parts }],
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: AI_EXTRACTION_SCHEMA,
+              },
+            });
+            textOut = String(retryResponse.text || '').trim();
+            modelUsed = candidateModel;
+            if (textOut) break;
+          }
+          throw modelErr;
+        }
+      }
+
+      if (!textOut && lastErr) {
+        throw lastErr;
+      }
+
       if (!textOut) {
         return res.status(502).json({
+          errorCode: 'EMPTY_AI_OUTPUT',
+          statusDetail: 'EMPTY_RESPONSE',
           error: 'لم يُرجع نموذج التحليل الذكي أي محتوى منظم. يرجى المحاولة بصورة أو نص أوضح.',
         });
       }
@@ -611,6 +736,8 @@ curriculumStructurerRouter.post(
       const topics = parseAiDraftTopics(textOut);
       if (topics.length === 0) {
         return res.status(422).json({
+          errorCode: 'NO_TOPICS_EXTRACTED',
+          statusDetail: 'EMPTY_TOPICS',
           error:
             'تعذر استخراج مواضيع واضحة من المحتوى المرسل. تأكد من أن النص أو الصورة واضحة وتخص مادة الرياضيات.',
         });
@@ -619,18 +746,19 @@ curriculumStructurerRouter.post(
       return res.json({
         chapterId: chapterMeta.id,
         chapterTitle: chapterMeta.title,
+        modelUsed,
         topics,
       });
     } catch (err: any) {
-      const msg = String(err?.message || '');
-      console.error('[CurriculumStructurer POST /ai-extract] error:', msg.slice(0, 300));
-      if (err instanceof SyntaxError) {
-        return res.status(502).json({
-          error: 'أرجع نموذج التحليل الذكي صيغة غير مكتملة. يرجى تقليل حجم النص والمحاولة مرة أخرى.',
-        });
-      }
-      return res.status(502).json({
-        error: 'تعذر إتمام التفصيل الذكي عبر الخادم حالياً. يرجى المحاولة بعد قليل.',
+      const classified = classifyAiExtractError(err);
+      console.error(
+        `[CurriculumStructurer POST /ai-extract] ${classified.errorCode} (${classified.statusDetail}):`,
+        String(err?.message || '').slice(0, 240)
+      );
+      return res.status(classified.status).json({
+        error: classified.error,
+        errorCode: classified.errorCode,
+        statusDetail: classified.statusDetail,
       });
     }
   }

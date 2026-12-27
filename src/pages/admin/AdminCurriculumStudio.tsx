@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   ExternalLink,
@@ -8,11 +9,13 @@ import {
   FileUp,
   Loader2,
   Plus,
+  RefreshCw,
   ScanText,
   ShieldCheck,
   Sparkles,
   Upload,
 } from 'lucide-react';
+import { getAuthHeaders, parseJsonResponse } from '../../lib/api';
 import { pdfjsLib, PDFJS_CMAP_URL } from '../../lib/pdfjsSetup';
 import { renderPdfPageToOptimizedImage } from '../../lib/pdfPageRenderer';
 import {
@@ -47,6 +50,8 @@ export function AdminCurriculumStudio() {
 
   const [catalog, setCatalog] = useState<CurriculumCatalogResponse | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [seedingDefault, setSeedingDefault] = useState(false);
+  const [seedFeedback, setSeedFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [stageId, setStageId] = useState('');
   const [gradeId, setGradeId] = useState('');
   const [subjectId, setSubjectId] = useState('');
@@ -57,6 +62,7 @@ export function AdminCurriculumStudio() {
 
   // Shared Library PDFs (reuse already-uploaded files without re-uploading)
   const [libraryPdfs, setLibraryPdfs] = useState<EducationalFileRecord[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [selectedBookLibraryFileId, setSelectedBookLibraryFileId] = useState('');
   const [selectedSolLibraryFileId, setSelectedSolLibraryFileId] = useState('');
 
@@ -91,27 +97,37 @@ export function AdminCurriculumStudio() {
   } | null>(null);
   const [solMatches, setSolMatches] = useState<SolutionIngestMatchItem[]>([]);
 
+  const applyPreferredSelection = (data: CurriculumCatalogResponse) => {
+    const preferredStage =
+      data.stages.find((s) => s.id === 'stage-preparatory-iq') || data.stages[0];
+    if (!preferredStage) return;
+    setStageId(preferredStage.id);
+    const preferredGrade =
+      preferredStage.grades.find((g) => g.id === 'grade-6th-scientific-iq') ||
+      preferredStage.grades[0];
+    if (!preferredGrade) return;
+    setGradeId(preferredGrade.id);
+    const preferredSubject =
+      preferredGrade.subjects.find(
+        (s) => s.id === 'subject-math-6th-sci-iq' || s.title.includes('الرياضيات')
+      ) || preferredGrade.subjects[0];
+    if (!preferredSubject) return;
+    setSubjectId(preferredSubject.id);
+    const preferredBook =
+      preferredSubject.textbooks.find((tb) => tb.id === 'textbook-math-6th-sci-2025-ed13') ||
+      preferredSubject.textbooks[0];
+    if (preferredBook) {
+      setTextbookId(preferredBook.id);
+    }
+  };
+
   const loadCatalog = async (keepSelection = true) => {
     setLoadingCatalog(true);
     try {
       const data = await fetchCurriculumCatalog();
       setCatalog(data);
-      if (!keepSelection || !stageId) {
-        const firstStage = data.stages[0];
-        if (firstStage) {
-          setStageId(firstStage.id);
-          const firstGrade = firstStage.grades[0];
-          if (firstGrade) {
-            setGradeId(firstGrade.id);
-            const firstSubject = firstGrade.subjects[0];
-            if (firstSubject) {
-              setSubjectId(firstSubject.id);
-              if (firstSubject.textbooks[0]) {
-                setTextbookId(firstSubject.textbooks[0].id);
-              }
-            }
-          }
-        }
+      if (!keepSelection || !stageId || !textbookId) {
+        applyPreferredSelection(data);
       }
     } catch {
       // Quiet empty state when catalog unavailable
@@ -120,9 +136,45 @@ export function AdminCurriculumStudio() {
     }
   };
 
+  const handleSeedDefaultCurriculum = async () => {
+    setSeedingDefault(true);
+    setSeedFeedback(null);
+    try {
+      const res = await fetch('/api/curriculum/seed-default', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok) {
+        throw new Error(data?.error || 'تعذر تهيئة المنهج العراقي الافتراضي.');
+      }
+      await loadCatalog(false);
+      if (data?.stage?.id) setStageId(data.stage.id);
+      if (data?.grade?.id) setGradeId(data.grade.id);
+      if (data?.subject?.id) setSubjectId(data.subject.id);
+      if (data?.textbook?.id) setTextbookId(data.textbook.id);
+      setSeedFeedback({
+        type: 'success',
+        text: 'تمت تهيئة واختيار كتاب الرياضيات للصف السادس العلمي العراقي بنجاح.',
+      });
+    } catch (err: any) {
+      setSeedFeedback({
+        type: 'error',
+        text: err?.message || 'تعذر تهيئة المنهج الافتراضي. تحقق من صلاحيات المدير واتصال Supabase.',
+      });
+    } finally {
+      setSeedingDefault(false);
+    }
+  };
+
   const loadLibraryPdfs = async () => {
-    const files = await fetchLibraryPdfsForStudio();
-    setLibraryPdfs(files);
+    setLoadingLibrary(true);
+    try {
+      const files = await fetchLibraryPdfsForStudio();
+      setLibraryPdfs(files);
+    } finally {
+      setLoadingLibrary(false);
+    }
   };
 
   useEffect(() => {
@@ -148,6 +200,29 @@ export function AdminCurriculumStudio() {
   const subjects = selectedGrade?.subjects || catalog?.unassignedSubjects || [];
   const selectedSubject = useMemo(() => subjects.find((s) => s.id === subjectId) || null, [subjects, subjectId]);
   const textbooks = selectedSubject?.textbooks || [];
+  const hasAnyTextbooksInCatalog = useMemo(
+    () =>
+      stages.some((st) =>
+        st.grades.some((g) => g.subjects.some((subj) => (subj.textbooks || []).length > 0))
+      ) || (catalog?.unassignedSubjects || []).some((subj) => (subj.textbooks || []).length > 0),
+    [stages, catalog]
+  );
+
+  const bookMissingReasons = useMemo(() => {
+    const missing: string[] = [];
+    if (!textbookId) missing.push('اختر الكتاب أولاً من الشريط العلوي');
+    if (!bookFile && !selectedBookLibraryFileId) missing.push('اختر ملف PDF من جهازك أو من المكتبة');
+    return missing;
+  }, [textbookId, bookFile, selectedBookLibraryFileId]);
+
+  const solMissingReasons = useMemo(() => {
+    const missing: string[] = [];
+    if (!textbookId) missing.push('اختر الكتاب أولاً من الشريط العلوي');
+    if (!solutionFiles.length && !selectedSolLibraryFileId) {
+      missing.push('اختر ملف PDF أو صوراً للحلول من جهازك أو من المكتبة');
+    }
+    return missing;
+  }, [textbookId, solutionFiles.length, selectedSolLibraryFileId]);
 
   const handleBookFileSelected = async (file: File | null) => {
     setBookFile(file);
@@ -516,7 +591,51 @@ export function AdminCurriculumStudio() {
         </header>
 
         {/* Cascading Selector Bar: Stage -> Grade -> Subject -> Textbook */}
-        <section className="rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-4 shadow-[0_2px_12px_-4px_rgba(77,60,130,0.05)] sm:p-5">
+        <section className="rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-4 shadow-[0_2px_12px_-4px_rgba(77,60,130,0.05)] sm:p-5 space-y-4">
+          {!loadingCatalog && (stages.length === 0 || !hasAnyTextbooksInCatalog) ? (
+            <div className="flex flex-col gap-3 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5 text-sm text-[#5C3408]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B9721B]" />
+                <div>
+                  <p className="font-bold">جداول الهيكل المنهجي في Supabase فارغة حالياً</p>
+                  <p className="mt-0.5 text-xs text-[#7A4A12]">
+                    اضغط الزر التالي لتهيئة المرحلة الإعدادية، الصف السادس العلمي، مادة الرياضيات، وكتاب الطبعة الثالثة عشرة تلقائياً.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={seedingDefault}
+                onClick={() => void handleSeedDefaultCurriculum()}
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#4D3C82] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#3E306B] disabled:opacity-60"
+              >
+                {seedingDefault ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4 text-[#F0B775]" />
+                )}
+                <span>تهيئة المنهج العراقي الافتراضي</span>
+              </button>
+            </div>
+          ) : null}
+
+          {seedFeedback ? (
+            <div
+              className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                seedFeedback.type === 'success'
+                  ? 'border-[#CFE7DA] bg-[#EFF8F3] text-[#1C5D3B]'
+                  : 'border-[#E8C5BF] bg-[#FDF2F0] text-[#9A3C2E]'
+              }`}
+            >
+              {seedFeedback.type === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{seedFeedback.text}</span>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {/* Stage */}
             <div>
@@ -698,27 +817,47 @@ export function AdminCurriculumStudio() {
               />
             </label>
 
-            {libraryPdfs.length > 0 ? (
-              <div className="mt-4">
-                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">
-                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة
+            <div className="mt-4">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-[#4A4561]">
+                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة (دون إعادة الرفع)
                 </label>
-                <select
-                  value={selectedBookLibraryFileId}
-                  onChange={(e) => void handleBookLibrarySelected(e.target.value)}
-                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+                <button
+                  type="button"
+                  onClick={() => void loadLibraryPdfs()}
+                  disabled={loadingLibrary}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-50"
                 >
-                  <option value="">-- اختر من مكتبة الملفات (دون إعادة الرفع) --</option>
-                  {libraryPdfs.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.title} ({f.original_filename})
-                    </option>
-                  ))}
-                </select>
+                  <RefreshCw className={`h-3 w-3 ${loadingLibrary ? 'animate-spin' : ''}`} />
+                  <span>تحديث المكتبة</span>
+                </button>
+              </div>
+              <select
+                value={selectedBookLibraryFileId}
+                onChange={(e) => void handleBookLibrarySelected(e.target.value)}
+                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+              >
+                <option value="">
+                  {libraryPdfs.length > 0
+                    ? '-- اختر ملف PDF من مكتبة الملفات --'
+                    : '-- لا توجد ملفات PDF مرفوعة في المكتبة بعد --'}
+                </option>
+                {libraryPdfs.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.title} ({f.original_filename})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {!bookRunning && bookMissingReasons.length > 0 ? (
+              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] px-3.5 py-2.5 text-xs font-semibold text-[#5C3408]">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#B9721B]" />
+                <span>لبدء التفكيك البصري: {bookMissingReasons.join(' · ')}</span>
               </div>
             ) : null}
 
-            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#4A4561]">من صفحة</label>
                 <input
@@ -744,7 +883,7 @@ export function AdminCurriculumStudio() {
               <div className="flex items-end">
                 <button
                   type="button"
-                  disabled={bookRunning || (!bookFile && !selectedBookLibraryFileId) || !textbookId}
+                  disabled={bookRunning || bookMissingReasons.length > 0}
                   onClick={() => void handleStartTextbookIngestion()}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#4D3C82] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3E306B] disabled:opacity-50"
                 >
@@ -870,33 +1009,53 @@ export function AdminCurriculumStudio() {
               />
             </label>
 
-            {libraryPdfs.length > 0 ? (
-              <div className="mt-4">
-                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">
-                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة
+            <div className="mt-4">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-[#4A4561]">
+                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة (دون إعادة الرفع)
                 </label>
-                <select
-                  value={selectedSolLibraryFileId}
-                  onChange={(e) => {
-                    setSelectedSolLibraryFileId(e.target.value);
-                    if (e.target.value) setSolutionFiles([]);
-                  }}
-                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+                <button
+                  type="button"
+                  onClick={() => void loadLibraryPdfs()}
+                  disabled={loadingLibrary}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-50"
                 >
-                  <option value="">-- اختر من مكتبة الملفات (دون إعادة الرفع) --</option>
-                  {libraryPdfs.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.title} ({f.original_filename})
-                    </option>
-                  ))}
-                </select>
+                  <RefreshCw className={`h-3 w-3 ${loadingLibrary ? 'animate-spin' : ''}`} />
+                  <span>تحديث المكتبة</span>
+                </button>
+              </div>
+              <select
+                value={selectedSolLibraryFileId}
+                onChange={(e) => {
+                  setSelectedSolLibraryFileId(e.target.value);
+                  if (e.target.value) setSolutionFiles([]);
+                }}
+                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+              >
+                <option value="">
+                  {libraryPdfs.length > 0
+                    ? '-- اختر ملف PDF من مكتبة الملفات --'
+                    : '-- لا توجد ملفات PDF مرفوعة في المكتبة بعد --'}
+                </option>
+                {libraryPdfs.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.title} ({f.original_filename})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {!solRunning && solMissingReasons.length > 0 ? (
+              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] px-3.5 py-2.5 text-xs font-semibold text-[#5C3408]">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#B9721B]" />
+                <span>لبدء مطابقة الحلول: {solMissingReasons.join(' · ')}</span>
               </div>
             ) : null}
 
-            <div className="mt-5 flex justify-end">
+            <div className="mt-4 flex justify-end">
               <button
                 type="button"
-                disabled={solRunning || (!solutionFiles.length && !selectedSolLibraryFileId) || !textbookId}
+                disabled={solRunning || solMissingReasons.length > 0}
                 onClick={() => void handleStartSolutionsIngestion()}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#4D3C82] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3E306B] disabled:opacity-50"
               >

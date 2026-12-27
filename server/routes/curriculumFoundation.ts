@@ -1,6 +1,11 @@
 import express from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
+import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import {
+  SUPABASE_STORAGE_BUCKET,
+  resolveSupabaseObjectPath,
+} from '../lib/supabaseStorage';
 import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { cleanupCompletedUploadIfTransient, getCompletedUploadFile } from './uploads';
@@ -75,6 +80,79 @@ async function generateCurriculumJsonWithFallback(
     }
   }
   throw lastError;
+}
+
+function classifyFoundationAiError(err: any): {
+  status: number;
+  errorCode: string;
+  statusDetail: string;
+  error: string;
+} {
+  if (err instanceof SyntaxError) {
+    return {
+      status: 502,
+      errorCode: 'INVALID_JSON_RESPONSE',
+      statusDetail: 'JSON_PARSE_ERROR',
+      error: 'أرجع نموذج التحليل صيغة JSON غير مكتملة. جرّب تحليل ملف أصغر أو استخدام استوديو المنهج والحلول.',
+    };
+  }
+  const rawStatus = Number(err?.status || err?.code || err?.error?.code || 0);
+  const rawMsg = String(err?.message || '').toLowerCase();
+
+  if (rawMsg.includes('gemini_api_key') || rawMsg.includes('api key not valid') || rawStatus === 401) {
+    return {
+      status: 503,
+      errorCode: 'GEMINI_AUTH_ERROR',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'API_KEY_INVALID',
+      error: 'مفتاح GEMINI_API_KEY غير مضبوط أو غير صالح على الخادم.',
+    };
+  }
+  if (rawStatus === 429 || rawMsg.includes('quota') || rawMsg.includes('resource_exhausted')) {
+    return {
+      status: 429,
+      errorCode: 'GEMINI_QUOTA_EXCEEDED',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'QUOTA_EXCEEDED',
+      error: 'تم تجاوز حصة طلبات Gemini مؤقتاً (429). يرجى الانتظار دقيقة ثم المحاولة مجدداً.',
+    };
+  }
+  if (rawStatus === 404 || rawMsg.includes('not found') || rawMsg.includes('not_found')) {
+    return {
+      status: 502,
+      errorCode: 'GEMINI_MODEL_NOT_FOUND',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'MODEL_NOT_FOUND',
+      error: 'نموذج Gemini المحدد غير متوفر حالياً (404).',
+    };
+  }
+  if (rawStatus === 400 || rawMsg.includes('invalid argument') || rawMsg.includes('payload')) {
+    return {
+      status: 400,
+      errorCode: 'GEMINI_BAD_PAYLOAD',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'INVALID_ARGUMENT',
+      error: 'رفضت خدمة Gemini حجم أو صيغة الملف المرسل (400). استخدم استوديو المنهج والحلول لتفكيك الصفحات تدريجياً.',
+    };
+  }
+  if (rawStatus === 504 || rawMsg.includes('timeout') || rawMsg.includes('deadline')) {
+    return {
+      status: 504,
+      errorCode: 'GEMINI_TIMEOUT',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'TIMEOUT',
+      error: 'انتهت مهلة استخراج الهيكل من PDF (504). استخدم استوديو المنهج والحلول لتحليل دفعات من صفحتين.',
+    };
+  }
+  if (rawStatus === 503 || rawMsg.includes('unavailable') || rawMsg.includes('overloaded')) {
+    return {
+      status: 503,
+      errorCode: 'GEMINI_UNAVAILABLE',
+      statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'UNAVAILABLE',
+      error: 'خدمة Gemini غير متاحة مؤقتاً (503). يرجى إعادة المحاولة بعد قليل.',
+    };
+  }
+  return {
+    status: 502,
+    errorCode: 'PDF_STRUCTURE_EXTRACTION_FAILED',
+    statusDetail: rawStatus ? `HTTP_${rawStatus}` : 'UPSTREAM_ERROR',
+    error: `فشل استخراج هيكل المنهج من ملفات PDF حالياً (${rawStatus ? `HTTP ${rawStatus}` : 'خطأ في التحليل'}). جرّب استوديو المنهج والحلول.`,
+  };
 }
 
 const staffViewerRoles = ['admin', 'super_admin', 'editor', 'supervisor', 'teacher'];
@@ -866,32 +944,100 @@ curriculumFoundationRouter.post(
         (f: any) =>
           f &&
           typeof f.fileName === 'string' &&
-          ((typeof f.uploadId === 'string' && f.uploadId.trim().length > 0) ||
+          ((typeof f.fileId === 'string' && f.fileId.trim().length > 0) ||
+            (typeof f.storageKey === 'string' && f.storageKey.trim().length > 0) ||
+            (typeof f.uploadId === 'string' && f.uploadId.trim().length > 0) ||
             (typeof f.pdfBase64 === 'string' && f.pdfBase64.trim().length > 20) ||
             (Array.isArray(f.pagesSample) && f.pagesSample.length > 0))
       );
 
       if (validFiles.length === 0) {
         return res.status(400).json({
-          error: 'الملفات المرسلة لا تحتوي على بيانات PDF صالحة أو صفحات مستخرجة.',
+          errorCode: 'NO_VALID_PDF_INPUT',
+          error: 'الملفات المرسلة لا تحتوي على بيانات PDF صالحة أو معرف ملف Supabase أو مقتطفات صفحات.',
+        });
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        return res.status(503).json({
+          errorCode: 'GEMINI_NOT_CONFIGURED',
+          statusDetail: 'MISSING_API_KEY',
+          error: 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم.',
         });
       }
 
       const ai = getGeminiClient();
+      const supabaseAdmin = getSupabaseAdminClient();
+      const isServerless = Boolean(process.env.VERCEL);
       const uploadedGeminiFileNames: string[] = [];
       const uploadIdsToCleanup: string[] = [];
 
-      // Build multimodal parts respecting payload limits (inlineData <= 18MB, else Files API from disk)
+      // Build multimodal parts respecting serverless limits (inlineData <= 4MB on Vercel, Supabase Storage downloads supported)
       const parts: any[] = [];
       let cumulativeBase64Bytes = 0;
-      const MAX_INLINE_BYTES = 18 * 1024 * 1024;
+      let hasAttachedDocument = false;
+      const MAX_INLINE_BYTES = isServerless ? 4 * 1024 * 1024 : 18 * 1024 * 1024;
+      const MAX_STORAGE_INLINE_BYTES = 18 * 1024 * 1024;
       const textSummaries: string[] = [];
 
       for (let i = 0; i < validFiles.length; i++) {
         const f = validFiles[i];
+        const fileId = typeof f.fileId === 'string' ? f.fileId.trim() : '';
+        const storageKeyInput = typeof f.storageKey === 'string' ? f.storageKey.trim() : '';
         const uploadId = typeof f.uploadId === 'string' ? f.uploadId.trim() : '';
+        const sampleSnippet = Array.isArray(f.pagesSample)
+          ? f.pagesSample
+              .slice(0, 30)
+              .map(
+                (p: any) =>
+                  `[صفحة ${Number(p.pageNumber || 1)}]: ${String(p.text || '').slice(0, 700)}`
+              )
+              .join('\n')
+          : '';
 
-        if (uploadId) {
+        if ((fileId || storageKeyInput) && supabaseAdmin) {
+          let resolvedPath = '';
+          if (storageKeyInput) {
+            resolvedPath = resolveSupabaseObjectPath(storageKeyInput);
+          } else if (fileId) {
+            const { data: fileRec } = await supabaseAdmin
+              .from('educational_files')
+              .select('storage_key, r2_object_key, size_bytes')
+              .eq('id', fileId)
+              .maybeSingle();
+            const rawKey = String(fileRec?.storage_key || fileRec?.r2_object_key || '').trim();
+            if (rawKey) {
+              resolvedPath = resolveSupabaseObjectPath(rawKey);
+            }
+          }
+
+          if (resolvedPath) {
+            const { data: downloadedBlob, error: dlErr } = await supabaseAdmin.storage
+              .from(SUPABASE_STORAGE_BUCKET)
+              .download(resolvedPath);
+            if (!dlErr && downloadedBlob) {
+              const arrayBuf = await downloadedBlob.arrayBuffer();
+              if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
+                if (cumulativeBase64Bytes + arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
+                  cumulativeBase64Bytes += arrayBuf.byteLength;
+                  parts.push({
+                    inlineData: {
+                      mimeType: 'application/pdf',
+                      data: Buffer.from(arrayBuf).toString('base64'),
+                    },
+                  });
+                  hasAttachedDocument = true;
+                }
+              }
+            } else if (dlErr) {
+              console.warn(
+                '[extract-pdf-structure] Supabase Storage download warning:',
+                String(dlErr.message || dlErr).slice(0, 180)
+              );
+            }
+          }
+        } else if (uploadId && !isServerless) {
+          // Local dev fallback only — serverless /tmp uploadId maps are unsupported on Vercel
           const isAdmin = req.user.role === 'admin' || req.user.role === 'super_admin';
           const uploadedRec = await getCompletedUploadFile(uploadId, req.user.uid, isAdmin);
           if (uploadedRec) {
@@ -918,6 +1064,7 @@ curriculumFoundationRouter.post(
                     mimeType: 'application/pdf',
                   },
                 });
+                hasAttachedDocument = true;
               }
             } catch (gemUploadErr) {
               console.warn('Gemini Files API upload warning in extract-pdf-structure:', gemUploadErr);
@@ -937,24 +1084,40 @@ curriculumFoundationRouter.post(
                 data: rawB64,
               },
             });
+            hasAttachedDocument = true;
+          } else if (rawB64 && estBytes > MAX_INLINE_BYTES && !sampleSnippet) {
+            return res.status(413).json({
+              errorCode: 'INLINE_PDF_TOO_LARGE',
+              statusDetail: isServerless ? 'VERCEL_4MB_LIMIT' : 'INLINE_LIMIT',
+              error:
+                'حجم ملف PDF المرسل مباشرةً يتجاوز حد الطلب السحابي (4MB). ارفعه عبر Supabase Storage (حتى 50MB) أو استخدم استوديو المنهج والحلول.',
+            });
           }
         }
 
-        const sampleSnippet = Array.isArray(f.pagesSample)
-          ? f.pagesSample
-              .slice(0, 30)
-              .map(
-                (p: any) =>
-                  `[صفحة ${Number(p.pageNumber || 1)}]: ${String(p.text || '').slice(0, 700)}`
-              )
-              .join('\n')
-          : '';
+        if (uploadId && isServerless && !hasAttachedDocument && !sampleSnippet) {
+          return res.status(400).json({
+            errorCode: 'SERVERLESS_UPLOAD_ID_UNSUPPORTED',
+            statusDetail: 'TMP_UNSUPPORTED_ON_VERCEL',
+            error:
+              'معرف الرفع المؤقت (/tmp uploadId) غير مدعوم على خادم Vercel السحابي. يرجى الرفع عبر Supabase Storage أو استخدام استوديو المنهج والحلول.',
+          });
+        }
 
         textSummaries.push(
           `ملف ${i + 1}: "${f.fileName}" (عدد الصفحات: ${f.totalPages || 'غير محدد'})${
             sampleSnippet ? `\nمقتطفات الصفحات:\n${sampleSnippet}` : ''
           }`
         );
+      }
+
+      if (!hasAttachedDocument && !validFiles.some((f: any) => Array.isArray(f.pagesSample) && f.pagesSample.length > 0)) {
+        return res.status(400).json({
+          errorCode: 'EMPTY_PDF_CONTENT',
+          statusDetail: 'NO_BYTES_OR_TEXT',
+          error:
+            'تعذر قراءة محتوى ملف PDF (تحقق من صلاحيات Supabase Storage أو أن الملف غير تالف). يمكنك المتابعة عبر استوديو المنهج والحلول.',
+        });
       }
 
       const prompt = `أنت خبير مناهج عراقية متخصص في بناء الخرائط المعرفية وهيكلة الكتب المدرسية لمادة ${subjectName} (${gradeLabel} - ${branchLabel}).
@@ -1212,9 +1375,15 @@ ${textSummaries.join('\n\n')}
         },
       });
     } catch (error: any) {
-      console.error('Error extracting PDF structure via Gemini:', error);
-      return res.status(500).json({
-        error: 'فشل استخراج هيكل المنهج من ملفات PDF حالياً.',
+      const classified = classifyFoundationAiError(error);
+      console.error(
+        `[extract-pdf-structure] ${classified.errorCode} (${classified.statusDetail}):`,
+        String(error?.message || '').slice(0, 240)
+      );
+      return res.status(classified.status).json({
+        error: classified.error,
+        errorCode: classified.errorCode,
+        statusDetail: classified.statusDetail,
       });
     }
   }
