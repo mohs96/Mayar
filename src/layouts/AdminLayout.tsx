@@ -26,6 +26,7 @@ import {
   Languages,
   BrainCircuit,
   ChevronDown,
+  CreditCard,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -242,6 +243,13 @@ export function AdminLayout() {
       },
 
       // Admin-Only Platform Operations & Infrastructure
+      {
+        icon: CreditCard,
+        label: isEn ? 'Subscriptions & Payments' : 'الاشتراكات والأكواد والمدفوعات',
+        path: '/admin/subscriptions',
+        roles: ADMIN_ONLY,
+        section: 'admin',
+      },
       {
         icon: KeyRound,
         label: t('admin.studentCodes'),

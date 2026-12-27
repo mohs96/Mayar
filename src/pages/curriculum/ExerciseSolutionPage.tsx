@@ -26,6 +26,7 @@ import type {
 import { TextbookPortalLayout } from '../../components/curriculum/TextbookPortalLayout';
 import { VerifiedFaqsPanel } from '../../components/curriculum/VerifiedFaqsPanel';
 import { MiyarStudioDrawer } from '../../components/studio/MiyarStudioDrawer';
+import { StepPaywallCard } from '../../components/subscription/StepPaywallCard';
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
 import {
   CurriculumApiError,
@@ -151,11 +152,18 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
     };
   }, [data?.siblings, data?.exercise]);
 
+  const isAccessLocked = Boolean(data?.accessGate?.locked);
   const steps = activeSolution?.steps || [];
-  const visibleSteps = viewMode === 'progressive' ? steps.slice(0, revealedCount) : steps;
-  const totalSteps = steps.length;
-  const finalAnswer = activeSolution ? getSolutionFinalAnswer(activeSolution) : '';
-  const commonMistake = activeSolution ? getSolutionCommonMistake(activeSolution) : '';
+  const visibleSteps = isAccessLocked
+    ? steps.slice(0, data?.accessGate?.previewStepsAllowed || 1)
+    : viewMode === 'progressive'
+      ? steps.slice(0, revealedCount)
+      : steps;
+  const totalSteps = isAccessLocked
+    ? Math.max(steps.length, data?.accessGate?.totalStepsCount || steps.length)
+    : steps.length;
+  const finalAnswer = activeSolution && !isAccessLocked ? getSolutionFinalAnswer(activeSolution) : '';
+  const commonMistake = activeSolution && !isAccessLocked ? getSolutionCommonMistake(activeSolution) : '';
   const solutionCasChecked = activeSolution ? getSolutionCasChecked(activeSolution) : false;
   const currentVotes = activeSolution
     ? voteMap[activeSolution.id] || {
@@ -662,8 +670,16 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
                 })}
               </ol>
 
+              {/* High-Conversion Frosted Paywall Overlay directly below Step 1 */}
+              {isAccessLocked && data.accessGate ? (
+                <StepPaywallCard
+                  accessGate={data.accessGate}
+                  onUnlocked={() => loadExercise()}
+                />
+              ) : null}
+
               {/* Reveal Next Step CTA in Progressive Mode */}
-              {viewMode === 'progressive' && revealedCount < totalSteps ? (
+              {!isAccessLocked && viewMode === 'progressive' && revealedCount < totalSteps ? (
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                   <button
                     type="button"

@@ -34,7 +34,7 @@ __export(app_exports, {
   default: () => app_default
 });
 module.exports = __toCommonJS(app_exports);
-var import_express22 = __toESM(require("express"), 1);
+var import_express23 = __toESM(require("express"), 1);
 var import_path2 = __toESM(require("path"), 1);
 
 // server/routes/aiTutor.ts
@@ -3431,6 +3431,730 @@ async function escalateQaMemoryToProposal(params) {
   };
 }
 
+// server/lib/entitlements.ts
+var import_node_crypto2 = __toESM(require("node:crypto"), 1);
+
+// server/lib/supabaseAdmin.ts
+var import_node_crypto = __toESM(require("node:crypto"), 1);
+var import_supabase_js = require("@supabase/supabase-js");
+var SUPABASE_URL = String(
+  process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || ""
+).trim().replace(/\/+$/, "");
+var SUPABASE_PUBLIC_KEY = String(
+  process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || ""
+).trim();
+var SUPABASE_ADMIN_KEY = String(
+  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || ""
+).trim();
+var SUPABASE_JWKS_URL = String(
+  process.env.SUPABASE_JWKS_URL || (SUPABASE_URL ? `${SUPABASE_URL}/auth/v1/.well-known/jwks.json` : "")
+).trim();
+var cachedAdminClient = null;
+var cachedJwks = null;
+var JWKS_CACHE_TTL_MS = 15 * 60 * 1e3;
+function getMigrationMode() {
+  const raw = String(process.env.SUPABASE_DB_MIGRATION_MODE || "firebase_primary").trim();
+  if (raw === "dual_write" || raw === "supabase_primary") return raw;
+  return "firebase_primary";
+}
+function isSupabaseServerConfigured() {
+  const hasUrl = Boolean(SUPABASE_URL);
+  const hasPublicKey = Boolean(SUPABASE_PUBLIC_KEY);
+  const hasSecretKey = Boolean(SUPABASE_ADMIN_KEY);
+  const hasJwksUrl = Boolean(SUPABASE_JWKS_URL);
+  return {
+    hasUrl,
+    hasPublicKey,
+    hasSecretKey,
+    hasJwksUrl,
+    readyForUserRls: hasUrl && hasPublicKey,
+    readyForAdmin: hasUrl && hasSecretKey
+  };
+}
+function getPublicSupabaseConfig() {
+  return {
+    configured: Boolean(SUPABASE_URL && SUPABASE_PUBLIC_KEY),
+    url: SUPABASE_URL,
+    publishableKey: SUPABASE_PUBLIC_KEY
+  };
+}
+function getSupabaseAdminClient() {
+  if (!SUPABASE_URL || !SUPABASE_ADMIN_KEY) {
+    return null;
+  }
+  if (!cachedAdminClient) {
+    cachedAdminClient = (0, import_supabase_js.createClient)(SUPABASE_URL, SUPABASE_ADMIN_KEY, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false
+      },
+      global: {
+        headers: {
+          "x-client-info": "mear-math-platform-server-admin"
+        }
+      }
+    });
+  }
+  return cachedAdminClient;
+}
+function getSupabaseUserClient(accessToken) {
+  if (!SUPABASE_URL || !SUPABASE_PUBLIC_KEY || !accessToken) {
+    return null;
+  }
+  return (0, import_supabase_js.createClient)(SUPABASE_URL, SUPABASE_PUBLIC_KEY, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false
+    },
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "x-client-info": "mear-math-platform-server-rls"
+      }
+    }
+  });
+}
+function base64UrlToBuffer(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - normalized.length % 4);
+  return Buffer.from(normalized + pad, "base64");
+}
+async function fetchJwksKeys() {
+  if (!SUPABASE_JWKS_URL) return [];
+  if (cachedJwks && Date.now() - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
+    return cachedJwks.keys;
+  }
+  const res = await fetch(SUPABASE_JWKS_URL, {
+    signal: AbortSignal.timeout(5e3)
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => null);
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  if (keys.length > 0) {
+    cachedJwks = { keys, fetchedAt: Date.now() };
+  }
+  return keys;
+}
+async function verifyJwtLocallyWithJwks(token) {
+  if (!SUPABASE_JWKS_URL) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(base64UrlToBuffer(parts[0]).toString("utf8"));
+    const payload = JSON.parse(base64UrlToBuffer(parts[1]).toString("utf8"));
+    const alg = String(header?.alg || "");
+    const kid = String(header?.kid || "");
+    if (!["ES256", "RS256", "EdDSA"].includes(alg)) {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1e3);
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
+      return null;
+    }
+    if (SUPABASE_URL) {
+      const expectedIss = `${SUPABASE_URL}/auth/v1`;
+      if (payload.iss && payload.iss !== expectedIss) {
+        return null;
+      }
+    }
+    if (!payload.sub || typeof payload.sub !== "string") {
+      return null;
+    }
+    const keys = await fetchJwksKeys();
+    const matchedJwk = keys.find((k) => !kid || k.kid === kid) || null;
+    if (!matchedJwk) return null;
+    const publicKey = import_node_crypto.default.createPublicKey({ key: matchedJwk, format: "jwk" });
+    const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
+    const signature = base64UrlToBuffer(parts[2]);
+    const verified = alg === "EdDSA" ? import_node_crypto.default.verify(null, signingInput, publicKey, signature) : import_node_crypto.default.verify(
+      "sha256",
+      signingInput,
+      alg === "ES256" ? { key: publicKey, dsaEncoding: "ieee-p1363" } : publicKey,
+      signature
+    );
+    if (!verified) return null;
+    return {
+      sub: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : void 0
+    };
+  } catch {
+    return null;
+  }
+}
+async function verifySupabaseAccessToken(accessToken) {
+  if (!accessToken) return null;
+  let resolvedUser = null;
+  const verifierClient = getSupabaseAdminClient() || getSupabaseUserClient(accessToken);
+  if (verifierClient) {
+    const { data, error } = await verifierClient.auth.getUser(accessToken);
+    if (!error && data?.user) {
+      resolvedUser = data.user;
+    }
+  }
+  if (!resolvedUser) {
+    const jwksClaims = await verifyJwtLocallyWithJwks(accessToken);
+    if (!jwksClaims) return null;
+    resolvedUser = {
+      id: jwksClaims.sub,
+      email: jwksClaims.email,
+      app_metadata: {},
+      user_metadata: {},
+      aud: "authenticated",
+      created_at: ""
+    };
+  }
+  let role = "student";
+  const rlsOrAdminClient = getSupabaseAdminClient() || getSupabaseUserClient(accessToken);
+  if (rlsOrAdminClient) {
+    const { data: roleRow } = await rlsOrAdminClient.from("user_roles").select("role").eq("user_id", resolvedUser.id).maybeSingle();
+    const rawRole = roleRow?.role;
+    if (rawRole === "admin" || rawRole === "teacher" || rawRole === "student") {
+      role = rawRole;
+    }
+  }
+  return { user: resolvedUser, role };
+}
+async function checkSupabaseServerHealth() {
+  const status = isSupabaseServerConfigured();
+  const migrationMode = getMigrationMode();
+  if (!status.hasUrl || !status.hasPublicKey && !status.hasSecretKey) {
+    return {
+      configured: false,
+      adminConfigured: status.readyForAdmin,
+      jwksConfigured: status.hasJwksUrl,
+      jwksReachable: false,
+      reachable: false,
+      schemaReady: false,
+      latencyMs: null,
+      migrationMode
+    };
+  }
+  const start = Date.now();
+  try {
+    const key = SUPABASE_PUBLIC_KEY || SUPABASE_ADMIN_KEY;
+    const adminClient = getSupabaseAdminClient();
+    const [authHealthRes, jwksRes, schemaProbe] = await Promise.all([
+      fetch(`${SUPABASE_URL}/auth/v1/health`, {
+        headers: { apikey: key },
+        signal: AbortSignal.timeout(5e3)
+      }),
+      SUPABASE_JWKS_URL ? fetch(SUPABASE_JWKS_URL, { signal: AbortSignal.timeout(5e3) }).catch(() => null) : Promise.resolve(null),
+      adminClient ? Promise.resolve(
+        adminClient.from("profiles").select("id", { count: "exact", head: true })
+      ).catch(() => ({ error: { message: "probe_failed" } })) : Promise.resolve({ error: { message: "no_admin_client" } })
+    ]);
+    return {
+      configured: true,
+      adminConfigured: status.readyForAdmin,
+      jwksConfigured: status.hasJwksUrl,
+      jwksReachable: Boolean(jwksRes && jwksRes.ok),
+      reachable: authHealthRes.ok,
+      schemaReady: Boolean(adminClient && !schemaProbe?.error),
+      latencyMs: Date.now() - start,
+      migrationMode
+    };
+  } catch {
+    return {
+      configured: true,
+      adminConfigured: status.readyForAdmin,
+      jwksConfigured: status.hasJwksUrl,
+      jwksReachable: false,
+      reachable: false,
+      schemaReady: false,
+      latencyMs: Date.now() - start,
+      migrationMode
+    };
+  }
+}
+
+// server/lib/entitlements.ts
+var DEFAULT_SETTINGS = {
+  id: "default",
+  trial_days: 7,
+  trial_ai_daily_limit: 5,
+  expired_ai_daily_limit: 1,
+  trial_free_first_exercises: 3,
+  zaincash_wallet_number: "",
+  zaincash_wallet_name: "\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629",
+  zaincash_instructions: "\u062D\u0648\u0651\u0644 \u0645\u0628\u0644\u063A \u0627\u0644\u0628\u0627\u0642\u0629 \u0625\u0644\u0649 \u0645\u062D\u0641\u0638\u0629 \u0632\u064A\u0646 \u0643\u0627\u0634 \u062B\u0645 \u0623\u0631\u0641\u0642 \u0635\u0648\u0631\u0629 \u0648\u0635\u0644 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0623\u0648 \u0631\u0642\u0645 \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0644\u0644\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0633\u0631\u064A\u0639.",
+  card_number: "",
+  card_holder_name: "\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629",
+  card_provider_label: "\u0645\u0627\u0633\u062A\u0631\u0643\u0627\u0631\u062F / \u0643\u064A \u0643\u0627\u0631\u062F (QiCard)",
+  card_instructions: "\u062D\u0648\u0651\u0644 \u0645\u0628\u0644\u063A \u0627\u0644\u0628\u0627\u0642\u0629 \u0625\u0644\u0649 \u0627\u0644\u0628\u0637\u0627\u0642\u0629 \u0623\u062F\u0646\u0627\u0647 \u062B\u0645 \u0623\u0631\u0641\u0642 \u0635\u0648\u0631\u0629 \u0625\u064A\u0635\u0627\u0644 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0648\u0631\u0642\u0645 \u0627\u0644\u0645\u0631\u062C\u0639 \u0644\u0644\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0633\u0631\u064A\u0639.",
+  whatsapp_support_number: "",
+  bookshops_note: "\u062A\u062A\u0648\u0641\u0631 \u0628\u0637\u0627\u0642\u0627\u062A \u062A\u0641\u0639\u064A\u0644 \u0627\u0634\u062A\u0631\u0627\u0643 \u0645\u0650\u0639\u064A\u0627\u0631 (\u062A\u0628\u062F\u0623 \u0628\u0640 SUB-) \u0644\u062F\u0649 \u0627\u0644\u0645\u0643\u062A\u0628\u0627\u062A \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629 \u0623\u0648 \u0639\u0628\u0631 \u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0639\u0644\u0649 \u0648\u0627\u062A\u0633\u0627\u0628.",
+  manual_payments_enabled: true
+};
+var ARABIC_INDIC_MAP = {
+  "\u0660": "0",
+  "\u0661": "1",
+  "\u0662": "2",
+  "\u0663": "3",
+  "\u0664": "4",
+  "\u0665": "5",
+  "\u0666": "6",
+  "\u0667": "7",
+  "\u0668": "8",
+  "\u0669": "9",
+  "\u06F0": "0",
+  "\u06F1": "1",
+  "\u06F2": "2",
+  "\u06F3": "3",
+  "\u06F4": "4",
+  "\u06F5": "5",
+  "\u06F6": "6",
+  "\u06F7": "7",
+  "\u06F8": "8",
+  "\u06F9": "9"
+};
+var VOUCHER_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+function normalizeVoucherCode(raw) {
+  return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch).trim().toUpperCase().replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, "-").replace(/-+/g, "-");
+}
+function generateSubscriptionVoucherCode(prefixTag = "M30") {
+  const cleanTag = String(prefixTag || "M30").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "M30";
+  const seg = () => {
+    const bytes = import_node_crypto2.default.randomBytes(4);
+    let out = "";
+    for (let i = 0; i < 4; i++) {
+      out += VOUCHER_ALPHABET[bytes[i] % VOUCHER_ALPHABET.length];
+    }
+    return out;
+  };
+  return `SUB-${cleanTag}-${seg()}-${seg()}`;
+}
+function isStaffRole(role) {
+  const r = String(role || "").trim().toLowerCase();
+  return r === "admin" || r === "super_admin" || r === "teacher" || r === "supervisor" || r === "editor";
+}
+function computeEffectiveStatus(row, nowMs = Date.now()) {
+  const paidEndMs = row.paid_ends_at ? new Date(row.paid_ends_at).getTime() : NaN;
+  const trialEndMs = row.trial_ends_at ? new Date(row.trial_ends_at).getTime() : NaN;
+  if (Number.isFinite(paidEndMs) && paidEndMs > nowMs) {
+    return {
+      status: "paid_active",
+      tier: "paid",
+      isPaid: true,
+      trialDaysRemaining: 0,
+      paidDaysRemaining: Math.max(1, Math.ceil((paidEndMs - nowMs) / 864e5))
+    };
+  }
+  if (Number.isFinite(paidEndMs) && paidEndMs <= nowMs) {
+    return {
+      status: "subscription_expired",
+      tier: "free",
+      isPaid: false,
+      trialDaysRemaining: 0,
+      paidDaysRemaining: 0
+    };
+  }
+  if (Number.isFinite(trialEndMs) && trialEndMs > nowMs) {
+    return {
+      status: "trial_active",
+      tier: "trial",
+      isPaid: false,
+      trialDaysRemaining: Math.max(1, Math.ceil((trialEndMs - nowMs) / 864e5)),
+      paidDaysRemaining: 0
+    };
+  }
+  return {
+    status: "trial_expired",
+    tier: "free",
+    isPaid: false,
+    trialDaysRemaining: 0,
+    paidDaysRemaining: 0
+  };
+}
+var cachedSettings = null;
+var SETTINGS_CACHE_TTL_MS = 3e4;
+function invalidatePaymentSettingsCache() {
+  cachedSettings = null;
+}
+async function getPaymentSettings(supabaseOverride) {
+  if (cachedSettings && Date.now() - cachedSettings.fetchedAt < SETTINGS_CACHE_TTL_MS) {
+    return cachedSettings.data;
+  }
+  const supabase = supabaseOverride ?? getSupabaseAdminClient();
+  if (!supabase) return DEFAULT_SETTINGS;
+  try {
+    const { data, error } = await supabase.from("payment_settings").select("*").eq("id", "default").maybeSingle();
+    if (error || !data) return DEFAULT_SETTINGS;
+    const merged = {
+      id: "default",
+      trial_days: Number.isFinite(Number(data.trial_days)) ? Number(data.trial_days) : 7,
+      trial_ai_daily_limit: Number.isFinite(Number(data.trial_ai_daily_limit)) ? Number(data.trial_ai_daily_limit) : 5,
+      expired_ai_daily_limit: Number.isFinite(Number(data.expired_ai_daily_limit)) ? Number(data.expired_ai_daily_limit) : 1,
+      trial_free_first_exercises: Number.isFinite(Number(data.trial_free_first_exercises)) ? Number(data.trial_free_first_exercises) : 3,
+      zaincash_wallet_number: String(data.zaincash_wallet_number || ""),
+      zaincash_wallet_name: String(data.zaincash_wallet_name || "\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629"),
+      zaincash_instructions: String(data.zaincash_instructions || DEFAULT_SETTINGS.zaincash_instructions),
+      card_number: String(data.card_number || ""),
+      card_holder_name: String(data.card_holder_name || "\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629"),
+      card_provider_label: String(data.card_provider_label || DEFAULT_SETTINGS.card_provider_label),
+      card_instructions: String(data.card_instructions || DEFAULT_SETTINGS.card_instructions),
+      whatsapp_support_number: String(data.whatsapp_support_number || ""),
+      bookshops_note: String(data.bookshops_note || DEFAULT_SETTINGS.bookshops_note),
+      manual_payments_enabled: data.manual_payments_enabled !== false,
+      updated_at: data.updated_at
+    };
+    cachedSettings = { data: merged, fetchedAt: Date.now() };
+    return merged;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+async function getActivePlans(supabaseOverride, includeInactive = false) {
+  const supabase = supabaseOverride ?? getSupabaseAdminClient();
+  if (!supabase) return [];
+  let query = supabase.from("subscription_plans").select("*").order("order_index", { ascending: true });
+  if (!includeInactive) {
+    query = query.eq("is_active", true);
+  }
+  const { data, error } = await query;
+  if (error || !Array.isArray(data)) return [];
+  return data.map((row) => ({
+    ...row,
+    price_iqd: Number(row.price_iqd || 0),
+    duration_days: Number(row.duration_days || 30),
+    ai_daily_limit: Number(row.ai_daily_limit || 50),
+    features_ar: Array.isArray(row.features_ar) ? row.features_ar.map(String) : [],
+    is_popular: Boolean(row.is_popular),
+    is_best_value: Boolean(row.is_best_value),
+    is_active: row.is_active !== false
+  }));
+}
+async function resolveStudentProfileMeta(platformUser) {
+  let studentCode = null;
+  let fullName = platformUser.displayName || null;
+  let email = platformUser.email || null;
+  if (adminDb && platformUser.uid) {
+    try {
+      const snap = await adminDb.collection("users").doc(platformUser.uid).get();
+      if (snap.exists) {
+        const d = snap.data() || {};
+        if (typeof d.studentCode === "string" && d.studentCode.trim()) {
+          studentCode = d.studentCode.trim().toUpperCase();
+        }
+        if (typeof d.fullName === "string" && d.fullName.trim()) {
+          fullName = d.fullName.trim();
+        }
+        if (typeof d.email === "string" && d.email.trim()) {
+          email = d.email.trim();
+        }
+      }
+    } catch {
+    }
+  }
+  return { studentCode, fullName, email };
+}
+function getUtcDateString() {
+  return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+}
+function getGuestEntitlement(settings) {
+  const s = settings || DEFAULT_SETTINGS;
+  return {
+    userId: "guest",
+    studentCode: null,
+    fullName: null,
+    email: null,
+    status: "trial_expired",
+    tier: "free",
+    isPaid: false,
+    isStaff: false,
+    planId: null,
+    planNameAr: null,
+    trialStartedAt: null,
+    trialEndsAt: null,
+    trialDaysRemaining: 0,
+    paidStartsAt: null,
+    paidEndsAt: null,
+    paidDaysRemaining: 0,
+    activationSource: "trial",
+    lastVoucherCode: null,
+    aiDailyLimit: 0,
+    aiUsedToday: 0,
+    aiRemainingToday: 0,
+    trialFreeFirstExercises: s.trial_free_first_exercises
+  };
+}
+async function getOrInitUserEntitlement(platformUser) {
+  if (isStaffRole(platformUser.rawRole) || isStaffRole(platformUser.role)) {
+    return {
+      userId: platformUser.uid,
+      studentCode: null,
+      fullName: platformUser.displayName || null,
+      email: platformUser.email || null,
+      status: "paid_active",
+      tier: "paid",
+      isPaid: true,
+      isStaff: true,
+      planId: "staff_unlimited",
+      planNameAr: "\u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0643\u0627\u062F\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0648\u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A",
+      trialStartedAt: null,
+      trialEndsAt: null,
+      trialDaysRemaining: 0,
+      paidStartsAt: null,
+      paidEndsAt: null,
+      paidDaysRemaining: 3650,
+      activationSource: "admin_manual",
+      lastVoucherCode: null,
+      aiDailyLimit: 9999,
+      aiUsedToday: 0,
+      aiRemainingToday: 9999,
+      trialFreeFirstExercises: 999
+    };
+  }
+  const supabase = getSupabaseAdminClient();
+  const settings = await getPaymentSettings(supabase);
+  if (!supabase) {
+    return getGuestEntitlement(settings);
+  }
+  const profileMeta = await resolveStudentProfileMeta(platformUser);
+  const { data: existing, error: fetchErr } = await supabase.from("user_subscriptions").select("*").eq("user_id", platformUser.uid).maybeSingle();
+  let subRow = existing;
+  if (!subRow && !fetchErr) {
+    const now = /* @__PURE__ */ new Date();
+    const trialEnds = new Date(now.getTime() + settings.trial_days * 864e5);
+    const { data: inserted } = await supabase.from("user_subscriptions").insert({
+      user_id: platformUser.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      status: settings.trial_days > 0 ? "trial_active" : "trial_expired",
+      trial_started_at: now.toISOString(),
+      trial_ends_at: trialEnds.toISOString(),
+      activation_source: "trial"
+    }).select("*").maybeSingle();
+    subRow = inserted || {
+      user_id: platformUser.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      status: settings.trial_days > 0 ? "trial_active" : "trial_expired",
+      trial_started_at: now.toISOString(),
+      trial_ends_at: trialEnds.toISOString(),
+      activation_source: "trial"
+    };
+  } else if (subRow) {
+    const needsMetaUpdate = profileMeta.studentCode && !subRow.student_code || profileMeta.fullName && !subRow.full_name || profileMeta.email && !subRow.email;
+    const eff = computeEffectiveStatus(subRow);
+    const needsStatusSync = subRow.status !== eff.status;
+    if (needsMetaUpdate || needsStatusSync) {
+      await supabase.from("user_subscriptions").update({
+        ...profileMeta.studentCode && !subRow.student_code ? { student_code: profileMeta.studentCode } : {},
+        ...profileMeta.fullName && !subRow.full_name ? { full_name: profileMeta.fullName } : {},
+        ...profileMeta.email && !subRow.email ? { email: profileMeta.email } : {},
+        status: eff.status
+      }).eq("user_id", platformUser.uid).then(() => void 0, () => void 0);
+    }
+  }
+  const effective = computeEffectiveStatus(subRow || {});
+  let plan = null;
+  if (subRow?.plan_id) {
+    const { data: planData } = await supabase.from("subscription_plans").select("*").eq("id", subRow.plan_id).maybeSingle();
+    if (planData) {
+      plan = {
+        ...planData,
+        price_iqd: Number(planData.price_iqd || 0),
+        duration_days: Number(planData.duration_days || 30),
+        ai_daily_limit: Number(planData.ai_daily_limit || 50),
+        features_ar: Array.isArray(planData.features_ar) ? planData.features_ar : []
+      };
+    }
+  }
+  const aiDailyLimit = effective.isPaid ? plan?.ai_daily_limit || 60 : effective.status === "trial_active" ? settings.trial_ai_daily_limit : settings.expired_ai_daily_limit;
+  const { data: usageRow } = await supabase.from("subscription_ai_usage").select("requests_used").eq("user_id", platformUser.uid).eq("usage_date", getUtcDateString()).maybeSingle();
+  const aiUsedToday = Number(usageRow?.requests_used || 0);
+  return {
+    userId: platformUser.uid,
+    studentCode: subRow?.student_code || profileMeta.studentCode,
+    fullName: subRow?.full_name || profileMeta.fullName,
+    email: subRow?.email || profileMeta.email,
+    status: effective.status,
+    tier: effective.tier,
+    isPaid: effective.isPaid,
+    isStaff: false,
+    planId: subRow?.plan_id || null,
+    planNameAr: plan?.name_ar || (effective.status === "trial_active" ? "\u0641\u062A\u0631\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629 \u0645\u062C\u0627\u0646\u064A\u0629" : null),
+    trialStartedAt: subRow?.trial_started_at || null,
+    trialEndsAt: subRow?.trial_ends_at || null,
+    trialDaysRemaining: effective.trialDaysRemaining,
+    paidStartsAt: subRow?.paid_starts_at || null,
+    paidEndsAt: subRow?.paid_ends_at || null,
+    paidDaysRemaining: effective.paidDaysRemaining,
+    activationSource: subRow?.activation_source || "trial",
+    lastVoucherCode: subRow?.last_voucher_code || null,
+    aiDailyLimit,
+    aiUsedToday,
+    aiRemainingToday: Math.max(0, aiDailyLimit - aiUsedToday),
+    trialFreeFirstExercises: settings.trial_free_first_exercises
+  };
+}
+function canAccessFullExercise(entitlement, exerciseMeta) {
+  if (entitlement.isPaid || entitlement.isStaff) {
+    return {
+      locked: false,
+      previewStepsAllowed: exerciseMeta.totalStepsCount,
+      lockedStepsCount: 0,
+      totalStepsCount: exerciseMeta.totalStepsCount,
+      lockReason: null,
+      trialDaysRemaining: entitlement.trialDaysRemaining,
+      tier: entitlement.tier,
+      status: entitlement.status
+    };
+  }
+  const maxFreeExercises = Math.max(1, entitlement.trialFreeFirstExercises || 3);
+  if (entitlement.status === "trial_active") {
+    const allowedInTrial = exerciseMeta.unitOrderIndex <= 1 || exerciseMeta.exercisePositionOneBased <= maxFreeExercises;
+    if (allowedInTrial) {
+      return {
+        locked: false,
+        previewStepsAllowed: exerciseMeta.totalStepsCount,
+        lockedStepsCount: 0,
+        totalStepsCount: exerciseMeta.totalStepsCount,
+        lockReason: null,
+        trialDaysRemaining: entitlement.trialDaysRemaining,
+        tier: entitlement.tier,
+        status: entitlement.status
+      };
+    }
+    const lockedStepsCount2 = Math.max(0, exerciseMeta.totalStepsCount - 1);
+    return {
+      locked: exerciseMeta.totalStepsCount > 1,
+      previewStepsAllowed: 1,
+      lockedStepsCount: lockedStepsCount2,
+      totalStepsCount: exerciseMeta.totalStepsCount,
+      lockReason: "TRIAL_EXERCISE_LIMIT",
+      trialDaysRemaining: entitlement.trialDaysRemaining,
+      tier: entitlement.tier,
+      status: entitlement.status
+    };
+  }
+  const lockedStepsCount = Math.max(0, exerciseMeta.totalStepsCount - 1);
+  return {
+    locked: exerciseMeta.totalStepsCount > 1,
+    previewStepsAllowed: 1,
+    lockedStepsCount,
+    totalStepsCount: exerciseMeta.totalStepsCount,
+    lockReason: "SUBSCRIPTION_REQUIRED",
+    trialDaysRemaining: 0,
+    tier: entitlement.tier,
+    status: entitlement.status
+  };
+}
+async function consumeAiQuota(platformUser) {
+  const entitlement = await getOrInitUserEntitlement(platformUser);
+  if (entitlement.isStaff) {
+    return {
+      allowed: true,
+      used: 0,
+      limit: 9999,
+      remaining: 9999,
+      entitlement
+    };
+  }
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return {
+      allowed: true,
+      used: entitlement.aiUsedToday,
+      limit: entitlement.aiDailyLimit,
+      remaining: entitlement.aiRemainingToday,
+      entitlement
+    };
+  }
+  const { data, error } = await supabase.rpc("consume_subscription_ai_quota", {
+    p_user_id: platformUser.uid,
+    p_daily_limit: entitlement.aiDailyLimit
+  });
+  if (error || !data) {
+    const today = getUtcDateString();
+    const { data: row } = await supabase.from("subscription_ai_usage").select("requests_used").eq("user_id", platformUser.uid).eq("usage_date", today).maybeSingle();
+    const used2 = Number(row?.requests_used || 0);
+    if (used2 >= entitlement.aiDailyLimit) {
+      return {
+        allowed: false,
+        used: used2,
+        limit: entitlement.aiDailyLimit,
+        remaining: 0,
+        entitlement,
+        message: entitlement.isPaid ? `\u0644\u0642\u062F \u0627\u0633\u062A\u0647\u0644\u0643\u062A \u062D\u0635\u062A\u0643 \u0627\u0644\u064A\u0648\u0645\u064A\u0629 (${entitlement.aiDailyLimit} \u0633\u0624\u0627\u0644). \u062A\u062A\u062C\u062F\u062F \u0627\u0644\u062D\u0635\u0629 \u063A\u062F\u0627\u064B \u0623\u0648 \u064A\u0645\u0643\u0646\u0643 \u0627\u0644\u062A\u0631\u0642\u064A\u0629 \u0644\u0628\u0627\u0642\u0629 \u0623\u0639\u0644\u0649.` : `\u0648\u0635\u0644\u062A \u0644\u0644\u062D\u062F \u0627\u0644\u064A\u0648\u0645\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629 \u0641\u064A \u0627\u0644\u062E\u0637\u0629 \u0627\u0644\u0645\u062C\u0627\u0646\u064A\u0629 (${entitlement.aiDailyLimit} \u0623\u0633\u0626\u0644\u0629/\u064A\u0648\u0645). \u0627\u0634\u062A\u0631\u0643 \u0627\u0644\u0622\u0646 \u0644\u0641\u062A\u062D \u062D\u062A\u0649 200 \u0633\u0624\u0627\u0644 \u064A\u0648\u0645\u064A\u0627\u064B.`
+      };
+    }
+    await supabase.from("subscription_ai_usage").upsert(
+      {
+        user_id: platformUser.uid,
+        usage_date: today,
+        requests_used: used2 + 1,
+        updated_at: (/* @__PURE__ */ new Date()).toISOString()
+      },
+      { onConflict: "user_id,usage_date" }
+    ).then(() => void 0, () => void 0);
+    return {
+      allowed: true,
+      used: used2 + 1,
+      limit: entitlement.aiDailyLimit,
+      remaining: Math.max(0, entitlement.aiDailyLimit - (used2 + 1)),
+      entitlement
+    };
+  }
+  const allowed = Boolean(data.allowed);
+  const used = Number(data.used || 0);
+  const limit = Number(data.limit || entitlement.aiDailyLimit);
+  const remaining = Number(data.remaining || 0);
+  return {
+    allowed,
+    used,
+    limit,
+    remaining,
+    entitlement,
+    ...allowed ? {} : {
+      message: entitlement.isPaid ? `\u0644\u0642\u062F \u0627\u0633\u062A\u0647\u0644\u0643\u062A \u062D\u0635\u062A\u0643 \u0627\u0644\u064A\u0648\u0645\u064A\u0629 (${limit} \u0633\u0624\u0627\u0644). \u062A\u062A\u062C\u062F\u062F \u0627\u0644\u062D\u0635\u0629 \u063A\u062F\u0627\u064B \u0623\u0648 \u064A\u0645\u0643\u0646\u0643 \u0627\u0644\u062A\u0631\u0642\u064A\u0629 \u0644\u0628\u0627\u0642\u0629 \u0623\u0639\u0644\u0649.` : `\u0648\u0635\u0644\u062A \u0644\u0644\u062D\u062F \u0627\u0644\u064A\u0648\u0645\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629 (${limit} \u0623\u0633\u0626\u0644\u0629/\u064A\u0648\u0645). \u0627\u0634\u062A\u0631\u0643 \u0627\u0644\u0622\u0646 \u0644\u0641\u062A\u062D \u062D\u062A\u0649 200 \u0633\u0624\u0627\u0644 \u064A\u0648\u0645\u064A\u0627\u064B.`
+    }
+  };
+}
+async function activateUserSubscription(params) {
+  const { data: plan, error: planErr } = await params.supabase.from("subscription_plans").select("id, name_ar, duration_days").eq("id", params.planId).maybeSingle();
+  if (planErr || !plan) {
+    throw new Error("\u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
+  }
+  const days = Math.max(1, Number(params.durationDays || plan.duration_days || 30));
+  const now = /* @__PURE__ */ new Date();
+  const { data: existing } = await params.supabase.from("user_subscriptions").select("*").eq("user_id", params.userId).maybeSingle();
+  const existingEndMs = existing?.paid_ends_at ? new Date(existing.paid_ends_at).getTime() : NaN;
+  const isExtending = Number.isFinite(existingEndMs) && existingEndMs > now.getTime();
+  const baseStart = isExtending ? new Date(existingEndMs) : now;
+  const newEnd = new Date(baseStart.getTime() + days * 864e5);
+  const paidStartsAt = isExtending && existing?.paid_starts_at ? String(existing.paid_starts_at) : now.toISOString();
+  const { error: upsertErr } = await params.supabase.from("user_subscriptions").upsert(
+    {
+      user_id: params.userId,
+      student_code: params.studentCode || existing?.student_code || null,
+      full_name: params.fullName || existing?.full_name || null,
+      email: params.email || existing?.email || null,
+      plan_id: plan.id,
+      status: "paid_active",
+      trial_started_at: existing?.trial_started_at || now.toISOString(),
+      trial_ends_at: existing?.trial_ends_at || new Date(now.getTime() + 7 * 864e5).toISOString(),
+      paid_starts_at: paidStartsAt,
+      paid_ends_at: newEnd.toISOString(),
+      activation_source: params.activationSource,
+      last_transaction_id: params.transactionId || existing?.last_transaction_id || null,
+      updated_by: params.updatedBy || null,
+      notes: params.notes || existing?.notes || null
+    },
+    { onConflict: "user_id" }
+  );
+  if (upsertErr) {
+    throw new Error(`\u062A\u0639\u0630\u0631 \u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643 \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A: ${upsertErr.message}`);
+  }
+  return {
+    paidStartsAt,
+    paidEndsAt: newEnd.toISOString(),
+    planNameAr: String(plan.name_ar || "\u0628\u0627\u0642\u0629 \u0645\u0650\u0639\u064A\u0627\u0631")
+  };
+}
+
 // server/routes/aiTutor.ts
 var aiTutorRouter = import_express.default.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -3494,7 +4218,37 @@ function withStudentQuotaLock(studentId, fn) {
   studentQuotaLocks.set(studentId, cleanup);
   return run;
 }
-async function enforceQuotaAndRateLimit(studentId) {
+async function enforceQuotaAndRateLimit(studentId, reqUser) {
+  if (reqUser) {
+    const staff = await isStaffUser(studentId, reqUser.email, reqUser.email_verified);
+    if (!staff) {
+      try {
+        const subQuota = await consumeAiQuota({
+          uid: studentId,
+          email: String(reqUser.email || ""),
+          displayName: String(reqUser.name || reqUser.email || "\u0637\u0627\u0644\u0628"),
+          role: "student",
+          rawRole: "student",
+          authProvider: "firebase",
+          supabaseUserId: null
+        });
+        if (!subQuota.allowed) {
+          return {
+            allowed: false,
+            status: 402,
+            reason: "subscription_quota",
+            code: "AI_QUOTA_EXCEEDED",
+            upgradeRequired: true,
+            error: subQuota.message || "\u0648\u0635\u0644\u062A \u0644\u0644\u062D\u062F \u0627\u0644\u064A\u0648\u0645\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629. \u0627\u0634\u062A\u0631\u0643 \u0627\u0644\u0622\u0646 \u0644\u0644\u0645\u062A\u0627\u0628\u0639\u0629.",
+            used: subQuota.used,
+            limit: subQuota.limit
+          };
+        }
+      } catch (err) {
+        console.warn("[AiTutor] Subscription quota check warning:", err?.message);
+      }
+    }
+  }
   if (!adminDb) {
     return { allowed: true, used: 0, limit: DEFAULT_DAILY_LIMIT };
   }
@@ -3958,10 +4712,12 @@ aiTutorRouter.post("/ask", async (req, res) => {
   if (!ai) {
     return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0645\u0639\u0644\u0645 \u0627\u0644\u0630\u0643\u064A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B (\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631)." });
   }
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
   if (!quotaCheck.allowed) {
     return res.status(quotaCheck.status || 429).json({
       error: quotaCheck.error,
+      ...quotaCheck.code ? { code: quotaCheck.code } : {},
+      ...quotaCheck.upgradeRequired ? { upgradeRequired: true } : {},
       quota: { used: quotaCheck.used, limit: quotaCheck.limit }
     });
   }
@@ -4407,8 +5163,14 @@ aiTutorRouter.post("/check-step", async (req, res) => {
   }
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...quotaCheck.code ? { code: quotaCheck.code } : {},
+      ...quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}
+    });
+  }
   try {
     const promptText = `\u0627\u0641\u062D\u0635 \u062E\u0637\u0648\u0627\u062A \u062D\u0644 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0628\u062F\u0642\u0629 \u0644\u0645\u0646\u0647\u062C ${context.subjectName || "\u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A"} (${context.gradeName || "\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u064A"}):
 \u0627\u0644\u0645\u0633\u0623\u0644\u0629: ${problemText || "\u0645\u0633\u062A\u062E\u0644\u0635\u0629 \u0645\u0646 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0631\u0641\u0642\u0629"}
@@ -4544,8 +5306,14 @@ aiTutorRouter.post("/practice/generate", async (req, res) => {
   }
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...quotaCheck.code ? { code: quotaCheck.code } : {},
+      ...quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}
+    });
+  }
   try {
     const { sources, resolvedContext } = await retrieveCurriculumSources(
       `${context.lessonTitle || ""} ${context.chapterTitle || ""} ${context.subjectName || ""}`,
@@ -4783,8 +5551,14 @@ aiTutorRouter.post("/transcribe", async (req, res) => {
   if (!audioBase64) return res.status(400).json({ error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0635\u0648\u062A \u0645\u0637\u0644\u0648\u0628\u0629." });
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0635\u0648\u062A\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...quotaCheck.code ? { code: quotaCheck.code } : {},
+      ...quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}
+    });
+  }
   const transcribeModels = [TRANSCRIBE_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr = null;
   for (let i = 0; i < transcribeModels.length; i++) {
@@ -4942,8 +5716,14 @@ aiTutorRouter.post("/textbook-assistant", async (req, res) => {
     if (!ai) {
       return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0645\u0639\u0644\u0645 \u0627\u0644\u0630\u0643\u064A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B (\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u062E\u062F\u0645\u0629 \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631)." });
     }
-    const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-    if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+    const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+    if (!quotaCheck.allowed) {
+      return res.status(quotaCheck.status || 429).json({
+        error: quotaCheck.error,
+        ...quotaCheck.code ? { code: quotaCheck.code } : {},
+        ...quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}
+      });
+    }
     const { sources } = await retrieveCurriculumSources(question || lessonTitle || "", {
       textbookId,
       editionId,
@@ -7364,239 +8144,6 @@ ${MATH_LATEX_FORMATTING_RULES}`;
 // server/routes/aiEngine.ts
 var import_express3 = require("express");
 
-// server/lib/supabaseAdmin.ts
-var import_node_crypto = __toESM(require("node:crypto"), 1);
-var import_supabase_js = require("@supabase/supabase-js");
-var SUPABASE_URL = String(
-  process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || ""
-).trim().replace(/\/+$/, "");
-var SUPABASE_PUBLIC_KEY = String(
-  process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || ""
-).trim();
-var SUPABASE_ADMIN_KEY = String(
-  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || ""
-).trim();
-var SUPABASE_JWKS_URL = String(
-  process.env.SUPABASE_JWKS_URL || (SUPABASE_URL ? `${SUPABASE_URL}/auth/v1/.well-known/jwks.json` : "")
-).trim();
-var cachedAdminClient = null;
-var cachedJwks = null;
-var JWKS_CACHE_TTL_MS = 15 * 60 * 1e3;
-function getMigrationMode() {
-  const raw = String(process.env.SUPABASE_DB_MIGRATION_MODE || "firebase_primary").trim();
-  if (raw === "dual_write" || raw === "supabase_primary") return raw;
-  return "firebase_primary";
-}
-function isSupabaseServerConfigured() {
-  const hasUrl = Boolean(SUPABASE_URL);
-  const hasPublicKey = Boolean(SUPABASE_PUBLIC_KEY);
-  const hasSecretKey = Boolean(SUPABASE_ADMIN_KEY);
-  const hasJwksUrl = Boolean(SUPABASE_JWKS_URL);
-  return {
-    hasUrl,
-    hasPublicKey,
-    hasSecretKey,
-    hasJwksUrl,
-    readyForUserRls: hasUrl && hasPublicKey,
-    readyForAdmin: hasUrl && hasSecretKey
-  };
-}
-function getPublicSupabaseConfig() {
-  return {
-    configured: Boolean(SUPABASE_URL && SUPABASE_PUBLIC_KEY),
-    url: SUPABASE_URL,
-    publishableKey: SUPABASE_PUBLIC_KEY
-  };
-}
-function getSupabaseAdminClient() {
-  if (!SUPABASE_URL || !SUPABASE_ADMIN_KEY) {
-    return null;
-  }
-  if (!cachedAdminClient) {
-    cachedAdminClient = (0, import_supabase_js.createClient)(SUPABASE_URL, SUPABASE_ADMIN_KEY, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false
-      },
-      global: {
-        headers: {
-          "x-client-info": "mear-math-platform-server-admin"
-        }
-      }
-    });
-  }
-  return cachedAdminClient;
-}
-function getSupabaseUserClient(accessToken) {
-  if (!SUPABASE_URL || !SUPABASE_PUBLIC_KEY || !accessToken) {
-    return null;
-  }
-  return (0, import_supabase_js.createClient)(SUPABASE_URL, SUPABASE_PUBLIC_KEY, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false
-    },
-    global: {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "x-client-info": "mear-math-platform-server-rls"
-      }
-    }
-  });
-}
-function base64UrlToBuffer(segment) {
-  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - normalized.length % 4);
-  return Buffer.from(normalized + pad, "base64");
-}
-async function fetchJwksKeys() {
-  if (!SUPABASE_JWKS_URL) return [];
-  if (cachedJwks && Date.now() - cachedJwks.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return cachedJwks.keys;
-  }
-  const res = await fetch(SUPABASE_JWKS_URL, {
-    signal: AbortSignal.timeout(5e3)
-  });
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => null);
-  const keys = Array.isArray(data?.keys) ? data.keys : [];
-  if (keys.length > 0) {
-    cachedJwks = { keys, fetchedAt: Date.now() };
-  }
-  return keys;
-}
-async function verifyJwtLocallyWithJwks(token) {
-  if (!SUPABASE_JWKS_URL) return null;
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  try {
-    const header = JSON.parse(base64UrlToBuffer(parts[0]).toString("utf8"));
-    const payload = JSON.parse(base64UrlToBuffer(parts[1]).toString("utf8"));
-    const alg = String(header?.alg || "");
-    const kid = String(header?.kid || "");
-    if (!["ES256", "RS256", "EdDSA"].includes(alg)) {
-      return null;
-    }
-    const nowSec = Math.floor(Date.now() / 1e3);
-    if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
-      return null;
-    }
-    if (SUPABASE_URL) {
-      const expectedIss = `${SUPABASE_URL}/auth/v1`;
-      if (payload.iss && payload.iss !== expectedIss) {
-        return null;
-      }
-    }
-    if (!payload.sub || typeof payload.sub !== "string") {
-      return null;
-    }
-    const keys = await fetchJwksKeys();
-    const matchedJwk = keys.find((k) => !kid || k.kid === kid) || null;
-    if (!matchedJwk) return null;
-    const publicKey = import_node_crypto.default.createPublicKey({ key: matchedJwk, format: "jwk" });
-    const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
-    const signature = base64UrlToBuffer(parts[2]);
-    const verified = alg === "EdDSA" ? import_node_crypto.default.verify(null, signingInput, publicKey, signature) : import_node_crypto.default.verify(
-      "sha256",
-      signingInput,
-      alg === "ES256" ? { key: publicKey, dsaEncoding: "ieee-p1363" } : publicKey,
-      signature
-    );
-    if (!verified) return null;
-    return {
-      sub: payload.sub,
-      email: typeof payload.email === "string" ? payload.email : void 0
-    };
-  } catch {
-    return null;
-  }
-}
-async function verifySupabaseAccessToken(accessToken) {
-  if (!accessToken) return null;
-  let resolvedUser = null;
-  const verifierClient = getSupabaseAdminClient() || getSupabaseUserClient(accessToken);
-  if (verifierClient) {
-    const { data, error } = await verifierClient.auth.getUser(accessToken);
-    if (!error && data?.user) {
-      resolvedUser = data.user;
-    }
-  }
-  if (!resolvedUser) {
-    const jwksClaims = await verifyJwtLocallyWithJwks(accessToken);
-    if (!jwksClaims) return null;
-    resolvedUser = {
-      id: jwksClaims.sub,
-      email: jwksClaims.email,
-      app_metadata: {},
-      user_metadata: {},
-      aud: "authenticated",
-      created_at: ""
-    };
-  }
-  let role = "student";
-  const rlsOrAdminClient = getSupabaseAdminClient() || getSupabaseUserClient(accessToken);
-  if (rlsOrAdminClient) {
-    const { data: roleRow } = await rlsOrAdminClient.from("user_roles").select("role").eq("user_id", resolvedUser.id).maybeSingle();
-    const rawRole = roleRow?.role;
-    if (rawRole === "admin" || rawRole === "teacher" || rawRole === "student") {
-      role = rawRole;
-    }
-  }
-  return { user: resolvedUser, role };
-}
-async function checkSupabaseServerHealth() {
-  const status = isSupabaseServerConfigured();
-  const migrationMode = getMigrationMode();
-  if (!status.hasUrl || !status.hasPublicKey && !status.hasSecretKey) {
-    return {
-      configured: false,
-      adminConfigured: status.readyForAdmin,
-      jwksConfigured: status.hasJwksUrl,
-      jwksReachable: false,
-      reachable: false,
-      schemaReady: false,
-      latencyMs: null,
-      migrationMode
-    };
-  }
-  const start = Date.now();
-  try {
-    const key = SUPABASE_PUBLIC_KEY || SUPABASE_ADMIN_KEY;
-    const adminClient = getSupabaseAdminClient();
-    const [authHealthRes, jwksRes, schemaProbe] = await Promise.all([
-      fetch(`${SUPABASE_URL}/auth/v1/health`, {
-        headers: { apikey: key },
-        signal: AbortSignal.timeout(5e3)
-      }),
-      SUPABASE_JWKS_URL ? fetch(SUPABASE_JWKS_URL, { signal: AbortSignal.timeout(5e3) }).catch(() => null) : Promise.resolve(null),
-      adminClient ? Promise.resolve(
-        adminClient.from("profiles").select("id", { count: "exact", head: true })
-      ).catch(() => ({ error: { message: "probe_failed" } })) : Promise.resolve({ error: { message: "no_admin_client" } })
-    ]);
-    return {
-      configured: true,
-      adminConfigured: status.readyForAdmin,
-      jwksConfigured: status.hasJwksUrl,
-      jwksReachable: Boolean(jwksRes && jwksRes.ok),
-      reachable: authHealthRes.ok,
-      schemaReady: Boolean(adminClient && !schemaProbe?.error),
-      latencyMs: Date.now() - start,
-      migrationMode
-    };
-  } catch {
-    return {
-      configured: true,
-      adminConfigured: status.readyForAdmin,
-      jwksConfigured: status.hasJwksUrl,
-      jwksReachable: false,
-      reachable: false,
-      schemaReady: false,
-      latencyMs: Date.now() - start,
-      migrationMode
-    };
-  }
-}
-
 // server/middleware/platformAuth.ts
 function normalizeRole(rawRole) {
   const r = String(rawRole || "").trim().toLowerCase();
@@ -8052,7 +8599,7 @@ async function logAiEngineError(params) {
 }
 
 // server/lib/fileValidator.ts
-var import_node_crypto2 = __toESM(require("node:crypto"), 1);
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 var EDUCATIONAL_FILE_RULES = {
@@ -8242,7 +8789,7 @@ async function verifyCompletedFileIntegrity(filePath, extension) {
   const targetB = Buffer.from("[Content_Types].xml", "utf8");
   let tailOverlap = Buffer.alloc(0);
   const sha256 = await new Promise((resolve, reject) => {
-    const hash = import_node_crypto2.default.createHash("sha256");
+    const hash = import_node_crypto3.default.createHash("sha256");
     const stream = import_node_fs.default.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
     stream.on("data", (chunk) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -8274,7 +8821,7 @@ function buildR2ObjectKey(params) {
   const now = /* @__PURE__ */ new Date();
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const slug = String(params.subjectName || "general").normalize("NFKD").replace(/[^\x20-\x7E]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 32) || "math-g6";
-  return `educational-files/${params.category}/${slug}/${ym}/${import_node_crypto2.default.randomUUID()}-${params.sanitizedFileName}`;
+  return `educational-files/${params.category}/${slug}/${ym}/${import_node_crypto3.default.randomUUID()}-${params.sanitizedFileName}`;
 }
 
 // server/services/aiEngine/ragRetriever.ts
@@ -12196,7 +12743,7 @@ function maskPhoneNumber(rawPhone) {
 // server/routes/auth.ts
 var authRouter = import_express5.default.Router();
 authRouter.use(import_express5.default.json());
-var ARABIC_INDIC_MAP = {
+var ARABIC_INDIC_MAP2 = {
   "\u0660": "0",
   "\u0661": "1",
   "\u0662": "2",
@@ -12219,7 +12766,7 @@ var ARABIC_INDIC_MAP = {
   "\u06F9": "9"
 };
 function normalizeArabicDigits(raw) {
-  return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch);
+  return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP2[ch] ?? ch);
 }
 function normalizeCodeToken(raw) {
   return normalizeArabicDigits(raw).trim().toUpperCase().replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, "-").replace(/-+/g, "-");
@@ -19409,7 +19956,7 @@ var studentsRouter = import_express13.default.Router();
 studentsRouter.use(import_express13.default.json({ limit: "25mb" }));
 var CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 var SAFE_CODE_RE = /^[A-Z0-9_-]{3,64}$/;
-var ARABIC_INDIC_MAP2 = {
+var ARABIC_INDIC_MAP3 = {
   "\u0660": "0",
   "\u0661": "1",
   "\u0662": "2",
@@ -19432,7 +19979,7 @@ var ARABIC_INDIC_MAP2 = {
   "\u06F9": "9"
 };
 function normalizeArabicDigits2(raw) {
-  return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP2[ch] ?? ch);
+  return String(raw || "").replace(/[\u200E\u200F\u202A-\u202E]/g, "").replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP3[ch] ?? ch);
 }
 function generateRandomSegment(length) {
   const bytes = import_crypto6.default.randomBytes(length);
@@ -20227,7 +20774,7 @@ studentsRouter.get(
 );
 
 // server/routes/educationalFiles.ts
-var import_node_crypto4 = __toESM(require("node:crypto"), 1);
+var import_node_crypto5 = __toESM(require("node:crypto"), 1);
 var import_express14 = __toESM(require("express"), 1);
 var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_os = __toESM(require("node:os"), 1);
@@ -20520,7 +21067,7 @@ async function createPresignedR2UploadUrl(params) {
 }
 
 // server/lib/supabaseStorage.ts
-var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var import_node_crypto4 = __toESM(require("node:crypto"), 1);
 var SUPABASE_STORAGE_BUCKET = "educational-files";
 var SUPABASE_BUCKET_DB_MARKER = "supabase-storage";
 var SUPABASE_STORAGE_FILE_SIZE_LIMIT = 52428800;
@@ -20556,7 +21103,7 @@ function buildSupabaseObjectKey(params) {
   const now = /* @__PURE__ */ new Date();
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const safeName = params.sanitizedFileName.replace(/[^A-Za-z0-9._-]/g, "_") || "file.pdf";
-  return `educational-files/${params.category}/sb-general/${ym}/${import_node_crypto3.default.randomUUID()}-${safeName}`;
+  return `educational-files/${params.category}/sb-general/${ym}/${import_node_crypto4.default.randomUUID()}-${safeName}`;
 }
 var bucketReadyUntilMs = 0;
 async function ensureSupabaseStorageBucket(supabaseAdmin) {
@@ -20593,7 +21140,7 @@ async function uploadBufferToSupabaseStorage(supabaseAdmin, params) {
   if (error) {
     throw new Error(`\u0641\u0634\u0644 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 Supabase Storage: ${error.message}`);
   }
-  const etag = import_node_crypto3.default.createHash("md5").update(params.buffer).digest("hex");
+  const etag = import_node_crypto4.default.createHash("md5").update(params.buffer).digest("hex");
   return {
     bucket: SUPABASE_BUCKET_DB_MARKER,
     objectKey: params.objectKey,
@@ -20974,7 +21521,7 @@ if (!process.env.VERCEL) {
 }
 function getPresignSigningSecret() {
   const secret = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim() || String(process.env.SUPABASE_SECRET_KEY || "").trim() || String(process.env.R2_SECRET_ACCESS_KEY || "").trim() || String(process.env.SESSION_SECRET || "").trim() || String(process.env.FIREBASE_PRIVATE_KEY || "").trim() || "miyar-presign-ephemeral-fallback";
-  return import_node_crypto4.default.createHash("sha256").update(`mear-presign:${secret}`).digest();
+  return import_node_crypto5.default.createHash("sha256").update(`mear-presign:${secret}`).digest();
 }
 function cleanOptionalUuid(raw) {
   const val = String(raw ?? "").trim();
@@ -21040,7 +21587,7 @@ async function insertEducationalFileRecordWithFallback(supabaseAdmin, params) {
     return { row: null, error: rpcErr };
   }
   const directRow = {
-    id: import_node_crypto4.default.randomUUID(),
+    id: import_node_crypto5.default.randomUUID(),
     title: params.title,
     description: params.description,
     subject_id: safeSubjectId,
@@ -21111,7 +21658,7 @@ async function insertEducationalFileRecordWithFallback(supabaseAdmin, params) {
 }
 function signPresignToken(payload) {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = import_node_crypto4.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
+  const sig = import_node_crypto5.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
   return `${encoded}.${sig}`;
 }
 function verifyPresignToken(token) {
@@ -21120,10 +21667,10 @@ function verifyPresignToken(token) {
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
-  const expectedSig = import_node_crypto4.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
+  const expectedSig = import_node_crypto5.default.createHmac("sha256", getPresignSigningSecret()).update(encoded).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !import_node_crypto4.default.timingSafeEqual(a, b)) return null;
+  if (a.length !== b.length || !import_node_crypto5.default.timingSafeEqual(a, b)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
     if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
@@ -21681,7 +22228,7 @@ function createEducationalFilesRouter(deps = {}) {
         subjectName,
         sanitizedFileName: validation.sanitizedFileName
       });
-      const checksumSha256 = import_node_crypto4.default.createHash("sha256").update(fileBuffer).digest("hex");
+      const checksumSha256 = import_node_crypto5.default.createHash("sha256").update(fileBuffer).digest("hex");
       try {
         const uploaded = await uploadBufferToSupabaseStorage(supabaseAdmin, {
           objectKey,
@@ -21689,7 +22236,7 @@ function createEducationalFilesRouter(deps = {}) {
           mimeType: validation.rule.canonicalMime
         });
         const safeAuditMetadata = buildSafeAuditMetadata({
-          uploadId: import_node_crypto4.default.randomUUID(),
+          uploadId: import_node_crypto5.default.randomUUID(),
           uploadMode: "direct_supabase_storage"
         });
         if (replaceFileId && existingRow) {
@@ -21893,7 +22440,7 @@ function createEducationalFilesRouter(deps = {}) {
       const rawVisibility = cleanText(body.visibility, 20) || "published";
       const visibility = VALID_VISIBILITIES.has(rawVisibility) ? rawVisibility : "published";
       const title = cleanText(body.title, 200) || cleanText(validation.originalFileName.replace(/\.[^.]+$/, ""), 200) || "\u0645\u0644\u0641 \u062A\u0639\u0644\u064A\u0645\u064A";
-      const uploadId = import_node_crypto4.default.randomUUID();
+      const uploadId = import_node_crypto5.default.randomUUID();
       const declaredBytes = Math.floor(Number(body.totalBytes));
       const baseTokenFields = {
         uploadId,
@@ -22333,7 +22880,7 @@ function createEducationalFilesRouter(deps = {}) {
       const rawVisibility = cleanText(body.visibility, 20) || "published";
       const visibility = VALID_VISIBILITIES.has(rawVisibility) ? rawVisibility : "published";
       const title = cleanText(body.title, 200) || cleanText(validation.originalFileName.replace(/\.[^.]+$/, ""), 200) || "\u0645\u0644\u0641 \u062A\u0639\u0644\u064A\u0645\u064A";
-      const uploadId = import_node_crypto4.default.randomUUID();
+      const uploadId = import_node_crypto5.default.randomUUID();
       const { dir, partPath } = getSessionPaths2(uploadId);
       try {
         await import_node_fs3.default.promises.mkdir(dir, { recursive: true });
@@ -24122,7 +24669,7 @@ studentCurriculumRouter.post("/progress", async (req, res) => {
 });
 
 // server/routes/curriculum.ts
-var import_node_crypto5 = __toESM(require("node:crypto"), 1);
+var import_node_crypto6 = __toESM(require("node:crypto"), 1);
 var import_express17 = __toESM(require("express"), 1);
 
 // shared/curriculumTypes.ts
@@ -24611,6 +25158,49 @@ curriculumRouter.get("/exercises/:exerciseId", async (req, res) => {
     if (problemSet) {
       breadcrumbs.push({ type: "problem_set", id: problemSet.id, title: problemSet.title });
     }
+    let entitlement;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      let resolvedUser = false;
+      await new Promise((resolve) => {
+        authenticatePlatformUser(
+          req,
+          {
+            status: () => ({ json: () => resolve() })
+          },
+          () => {
+            resolvedUser = true;
+            resolve();
+          }
+        );
+      });
+      if (resolvedUser && req.platformUser) {
+        entitlement = await getOrInitUserEntitlement(req.platformUser);
+      }
+    }
+    if (!entitlement) {
+      const settings = await getPaymentSettings(supabase);
+      entitlement = getGuestEntitlement(settings);
+    }
+    const rawSolutions = solutionsRes.data || [];
+    const siblingList = siblingsRes.data || [];
+    const siblingIdx = siblingList.findIndex((s) => s.id === exercise.id);
+    const exercisePositionOneBased = siblingIdx >= 0 ? siblingIdx + 1 : Number(exercise.order_index || 0) + 1;
+    const maxStepsAcrossSolutions = rawSolutions.reduce(
+      (max, sol) => Math.max(max, Array.isArray(sol.steps) ? sol.steps.length : 0),
+      0
+    );
+    const accessGate = canAccessFullExercise(entitlement, {
+      unitOrderIndex: currentUnit ? Number(currentUnit.order_index ?? 99) : 99,
+      exercisePositionOneBased,
+      totalStepsCount: maxStepsAcrossSolutions
+    });
+    const gatedSolutions = accessGate.locked ? rawSolutions.map((sol) => ({
+      ...sol,
+      steps: Array.isArray(sol.steps) ? sol.steps.slice(0, accessGate.previewStepsAllowed) : [],
+      final_answer: null,
+      common_mistake: null
+    })) : rawSolutions;
     return res.json({
       exercise,
       problem_set: problemSet,
@@ -24619,8 +25209,9 @@ curriculumRouter.get("/exercises/:exerciseId", async (req, res) => {
       subject,
       breadcrumbs,
       siblings: siblingsRes.data || [],
-      solutions: solutionsRes.data || [],
-      flashcards: flashcardsRes.data || []
+      solutions: gatedSolutions,
+      flashcards: flashcardsRes.data || [],
+      accessGate
     });
   } catch (err) {
     return sendSupabaseError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u062A\u0645\u0631\u064A\u0646 \u0648\u062D\u0644\u0648\u0644\u0647.", "exercise");
@@ -24805,7 +25396,7 @@ curriculumRouter.post("/subjects", ...adminOnly, async (req, res) => {
     return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0635\u0641 (grade_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
   }
   const { data, error } = await supabase.from("subjects").insert({
-    id: import_node_crypto5.default.randomUUID(),
+    id: import_node_crypto6.default.randomUUID(),
     stage_id: rawStageId,
     grade_id: rawGradeId,
     slug,
@@ -24873,7 +25464,7 @@ curriculumRouter.post("/textbooks", ...staffWrite, async (req, res) => {
     return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0635\u0641 (grade_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
   }
   const { data, error } = await supabase.from("textbooks").insert({
-    id: import_node_crypto5.default.randomUUID(),
+    id: import_node_crypto6.default.randomUUID(),
     subject_id: rawSubjectId,
     grade_id: rawGradeId,
     title,
@@ -28733,6 +29324,17 @@ cortexReasonRouter.post(
     if (!question) {
       return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0633\u0624\u0627\u0644\u0643 \u0623\u0648\u0644\u0627\u064B." });
     }
+    if (req.platformUser) {
+      const quota = await consumeAiQuota(req.platformUser);
+      if (!quota.allowed) {
+        return res.status(402).json({
+          code: "AI_QUOTA_EXCEEDED",
+          upgradeRequired: true,
+          error: quota.message || "\u0644\u0642\u062F \u0648\u0635\u0644\u062A \u0644\u0644\u062D\u062F \u0627\u0644\u064A\u0648\u0645\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629.",
+          quota: { used: quota.used, limit: quota.limit, remaining: quota.remaining }
+        });
+      }
+    }
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -29023,7 +29625,17 @@ miyarStudioRouter.post(
             }
             return res.json({ cached: true, artifactType, payload: payload2 });
           }
-          return res.json({ cached: true, artifactType, payload: cached[0].payload });
+          const rawPayload = cached[0].payload;
+          if (artifactType === "audio_overview") {
+            const ent = req.platformUser ? await getOrInitUserEntitlement(req.platformUser) : null;
+            const isPaidOrStaff = Boolean(ent?.isPaid || ent?.isStaff);
+            return res.json({
+              cached: true,
+              artifactType,
+              payload: isPaidOrStaff ? rawPayload : { ...rawPayload, previewOnlySeconds: 30 }
+            });
+          }
+          return res.json({ cached: true, artifactType, payload: rawPayload });
         }
       }
       const bookCtx = await resolveTextbookDomain(supabase, textbookId);
@@ -29073,6 +29685,19 @@ miyarStudioRouter.post(
       const contextText = grounded.map((c) => `[${c.citationIndex}] (${c.itemLabel}): ${c.excerptMarkdown}`).join("\n\n");
       if (!isGeminiConfigured()) {
         return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
+      }
+      let isPaidOrStaffForAudio = false;
+      if (req.platformUser) {
+        const quota = await consumeAiQuota(req.platformUser);
+        if (!quota.allowed) {
+          return res.status(402).json({
+            code: "AI_QUOTA_EXCEEDED",
+            upgradeRequired: true,
+            error: quota.message || "\u0644\u0642\u062F \u0648\u0635\u0644\u062A \u0644\u0644\u062D\u062F \u0627\u0644\u064A\u0648\u0645\u064A \u0644\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629.",
+            quota: { used: quota.used, limit: quota.limit, remaining: quota.remaining }
+          });
+        }
+        isPaidOrStaffForAudio = Boolean(quota.entitlement.isPaid || quota.entitlement.isStaff);
       }
       const ai = getGeminiClient();
       let payload = {};
@@ -29223,7 +29848,8 @@ ${contextText || "\u0645\u0644\u062E\u0635 \u0627\u0644\u0641\u0635\u0644 \u0627
         },
         { onConflict: "textbook_id,artifact_type,sources_hash" }
       ).then(() => void 0, () => void 0);
-      return res.json({ cached: false, artifactType, payload });
+      const responsePayload = artifactType === "audio_overview" && !isPaidOrStaffForAudio ? { ...payload, previewOnlySeconds: 30 } : payload;
+      return res.json({ cached: false, artifactType, payload: responsePayload });
     } catch (err) {
       console.error(`[MiyarStudio:generate:${artifactType}]`, err?.message);
       return res.status(500).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0623\u062F\u0627\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
@@ -29339,6 +29965,1153 @@ miyarStudioRouter.post(
   }
 );
 
+// server/routes/subscriptions.ts
+var import_node_crypto8 = __toESM(require("node:crypto"), 1);
+var import_express22 = __toESM(require("express"), 1);
+
+// server/lib/paymentGateways.ts
+var import_node_crypto7 = __toESM(require("node:crypto"), 1);
+function base64UrlEncode(input) {
+  const buf = typeof input === "string" ? Buffer.from(input, "utf8") : input;
+  return buf.toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+function base64UrlDecode(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - normalized.length % 4);
+  return Buffer.from(normalized + pad, "base64");
+}
+function signHs256Jwt(payload, secret) {
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const body = base64UrlEncode(JSON.stringify(payload));
+  const signingInput = `${header}.${body}`;
+  const sig = import_node_crypto7.default.createHmac("sha256", secret).update(signingInput).digest();
+  return `${signingInput}.${base64UrlEncode(sig)}`;
+}
+function verifyHs256Jwt(token, secret) {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3) return null;
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString("utf8"));
+    if (header?.alg !== "HS256") return null;
+    const signingInput = `${parts[0]}.${parts[1]}`;
+    const expectedSig = import_node_crypto7.default.createHmac("sha256", secret).update(signingInput).digest();
+    const providedSig = base64UrlDecode(parts[2]);
+    if (expectedSig.length !== providedSig.length || !import_node_crypto7.default.timingSafeEqual(expectedSig, providedSig)) {
+      return null;
+    }
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString("utf8"));
+    if (typeof payload.exp === "number" && payload.exp < Math.floor(Date.now() / 1e3)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+function getZainCashConfig() {
+  const merchantId = String(process.env.ZAINCASH_MERCHANT_ID || "").trim();
+  const msisdn = String(process.env.ZAINCASH_MSISDN || "").trim();
+  const secret = String(process.env.ZAINCASH_SECRET || "").trim();
+  const isProd = String(process.env.ZAINCASH_PRODUCTION || "").trim().toLowerCase() === "true";
+  const enabled = Boolean(merchantId && msisdn && secret);
+  const baseUrl = isProd ? "https://api.zaincash.iq" : "https://test.zaincash.iq";
+  return { enabled, merchantId, msisdn, secret, isProd, baseUrl };
+}
+function getCardGatewayConfig() {
+  const provider = String(process.env.PAYMENT_CARD_PROVIDER || "").trim();
+  const apiKey = String(process.env.PAYMENT_CARD_API_KEY || "").trim();
+  const webhookSecret = String(process.env.PAYMENT_CARD_WEBHOOK_SECRET || "").trim();
+  const checkoutUrl = String(process.env.PAYMENT_CARD_CHECKOUT_URL || "").trim();
+  const enabled = Boolean(provider && apiKey && webhookSecret && checkoutUrl);
+  return { enabled, provider, apiKey, webhookSecret, checkoutUrl };
+}
+function getGatewayAvailability(manualPaymentsEnabled = true, cardProviderLabel = "\u0645\u0627\u0633\u062A\u0631\u0643\u0627\u0631\u062F / \u0643\u064A \u0643\u0627\u0631\u062F (QiCard)") {
+  const zc = getZainCashConfig();
+  const card = getCardGatewayConfig();
+  return {
+    zaincashAutoEnabled: zc.enabled,
+    cardAutoEnabled: card.enabled,
+    cardProviderLabel,
+    manualPaymentsEnabled
+  };
+}
+function resolvePublicAppUrl(reqOrigin) {
+  const configured = String(process.env.APP_PUBLIC_URL || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
+    return reqOrigin.replace(/\/+$/, "");
+  }
+  return "http://localhost:3000";
+}
+async function createZainCashCheckoutSession(params) {
+  const cfg = getZainCashConfig();
+  if (!cfg.enabled) {
+    throw new Error("\u0628\u0648\u0627\u0628\u0629 \u0632\u064A\u0646 \u0643\u0627\u0634 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644\u0629 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A.");
+  }
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const amount = Math.max(250, Math.round(params.amountIqd));
+  const jwtToken = signHs256Jwt(
+    {
+      amount,
+      serviceType: params.serviceType.slice(0, 60),
+      msisdn: cfg.msisdn,
+      orderId: params.orderId,
+      redirectUrl: params.redirectUrl,
+      iat: nowSec,
+      exp: nowSec + 60 * 60 * 4
+    },
+    cfg.secret
+  );
+  const body = new URLSearchParams({
+    token: jwtToken,
+    merchantId: cfg.merchantId,
+    lang: "ar"
+  });
+  const res = await fetch(`${cfg.baseUrl}/transaction/init`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+    signal: AbortSignal.timeout(15e3)
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.id) {
+    throw new Error(data?.err?.msg || "\u062A\u0639\u0630\u0631 \u0628\u062F\u0621 \u062C\u0644\u0633\u0629 \u0627\u0644\u062F\u0641\u0639 \u0639\u0628\u0631 \u0632\u064A\u0646 \u0643\u0627\u0634. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0644\u0627\u062D\u0642\u0627\u064B.");
+  }
+  const providerTransactionId = String(data.id);
+  const checkoutUrl = `${cfg.baseUrl}/transaction/pay?id=${encodeURIComponent(providerTransactionId)}`;
+  return { checkoutUrl, providerTransactionId };
+}
+function verifyZainCashCallbackToken(token) {
+  const cfg = getZainCashConfig();
+  if (!cfg.enabled || !token) return null;
+  const payload = verifyHs256Jwt(token, cfg.secret);
+  if (!payload || !payload.orderid && !payload.orderId) return null;
+  return {
+    status: String(payload.status || "").toLowerCase(),
+    orderId: String(payload.orderid || payload.orderId || ""),
+    providerTransactionId: String(payload.id || payload.transactionId || ""),
+    rawPayload: payload
+  };
+}
+async function createCardCheckoutSession(params) {
+  const cfg = getCardGatewayConfig();
+  if (!cfg.enabled) {
+    throw new Error("\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644\u0629 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A.");
+  }
+  const res = await fetch(cfg.checkoutUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${cfg.apiKey}`
+    },
+    body: JSON.stringify({
+      provider: cfg.provider,
+      orderId: params.orderId,
+      amount: Math.round(params.amountIqd),
+      currency: "IQD",
+      description: params.description,
+      customerEmail: params.customerEmail || void 0,
+      customerName: params.customerName || void 0,
+      returnUrl: params.returnUrl,
+      webhookUrl: params.webhookUrl
+    }),
+    signal: AbortSignal.timeout(15e3)
+  });
+  const data = await res.json().catch(() => null);
+  const redirectUrl = String(data?.checkoutUrl || data?.paymentUrl || data?.url || "");
+  if (!res.ok || !redirectUrl || !/^https:\/\//i.test(redirectUrl)) {
+    throw new Error(data?.error || "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u062C\u0644\u0633\u0629 \u0627\u0644\u062F\u0641\u0639 \u0628\u0627\u0644\u0628\u0637\u0627\u0642\u0629 \u062D\u0627\u0644\u064A\u0627\u064B.");
+  }
+  return {
+    checkoutUrl: redirectUrl,
+    providerRef: String(data?.reference || data?.id || params.orderId)
+  };
+}
+function verifyCardWebhookSignature(rawBody, signatureHeader) {
+  const cfg = getCardGatewayConfig();
+  if (!cfg.enabled || !signatureHeader) return false;
+  const expected = import_node_crypto7.default.createHmac("sha256", cfg.webhookSecret).update(rawBody).digest("hex");
+  const cleaned = signatureHeader.replace(/^sha256=/i, "").trim().toLowerCase();
+  if (expected.length !== cleaned.length) return false;
+  try {
+    return import_node_crypto7.default.timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(cleaned, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+// server/routes/subscriptions.ts
+var subscriptionsRouter = import_express22.default.Router();
+var SAFE_RECEIPT_KEY_RE = /^payment-receipts\/[A-Za-z0-9_-]{3,128}\/[A-Za-z0-9._-]{3,180}$/;
+var ALLOWED_RECEIPT_MIMES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "application/pdf"
+]);
+var MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
+function requireSupabase4(res) {
+  const client = getSupabaseAdminClient();
+  if (!client) {
+    res.status(503).json({
+      error: "\u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0644\u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643\u0627\u062A.",
+      code: "SUPABASE_NOT_CONFIGURED"
+    });
+    return null;
+  }
+  return client;
+}
+function sanitizeReceiptFileName(name) {
+  const dotIdx = name.lastIndexOf(".");
+  const rawExt = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : ".jpg";
+  const safeExt = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf"].includes(rawExt) ? rawExt : ".jpg";
+  const base = (dotIdx >= 0 ? name.slice(0, dotIdx) : name).replace(/[^A-Za-z0-9_-]/g, "_").replace(/_+/g, "_").slice(0, 40) || "receipt";
+  return `${Date.now()}-${import_node_crypto8.default.randomUUID().slice(0, 8)}-${base}${safeExt}`;
+}
+function buildPublicPaymentInfo(settings) {
+  return {
+    zaincashWalletNumber: settings.zaincash_wallet_number,
+    zaincashWalletName: settings.zaincash_wallet_name,
+    zaincashInstructions: settings.zaincash_instructions,
+    cardNumber: settings.card_number,
+    cardHolderName: settings.card_holder_name,
+    cardProviderLabel: settings.card_provider_label,
+    cardInstructions: settings.card_instructions,
+    whatsappSupportNumber: settings.whatsapp_support_number,
+    bookshopsNote: settings.bookshops_note
+  };
+}
+function csvCell(val) {
+  const str = String(val ?? "");
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+subscriptionsRouter.get("/callback/zaincash", async (req, res) => {
+  const rawToken = String(req.query.token || "").trim();
+  const appUrl = resolvePublicAppUrl(`${req.protocol}://${req.get("host") || "localhost:3000"}`);
+  const failRedirect = `${appUrl}/student/subscription?status=failed`;
+  const verified = verifyZainCashCallbackToken(rawToken);
+  if (!verified) {
+    return res.redirect(failRedirect);
+  }
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) return res.redirect(failRedirect);
+  const { data: tx } = await supabase.from("payment_transactions").select("*").eq("id", verified.orderId).maybeSingle();
+  if (!tx) {
+    return res.redirect(failRedirect);
+  }
+  if (tx.status === "approved") {
+    return res.redirect(`${appUrl}/student/subscription?status=success`);
+  }
+  const isSuccess = verified.status === "success" || verified.status === "completed";
+  if (!isSuccess) {
+    await supabase.from("payment_transactions").update({
+      status: "failed",
+      provider_ref: verified.providerTransactionId || tx.provider_ref,
+      metadata: { ...tx.metadata || {}, callback: verified.rawPayload }
+    }).eq("id", tx.id);
+    return res.redirect(failRedirect);
+  }
+  try {
+    await activateUserSubscription({
+      supabase,
+      userId: tx.user_id,
+      planId: tx.plan_id,
+      activationSource: "zaincash_auto",
+      transactionId: tx.id,
+      studentCode: tx.student_code,
+      fullName: tx.full_name,
+      email: tx.email,
+      notes: "\u062A\u0641\u0639\u064A\u0644 \u062A\u0644\u0642\u0627\u0626\u064A \u0639\u0628\u0631 \u0628\u0648\u0627\u0628\u0629 \u0632\u064A\u0646 \u0643\u0627\u0634 \u0627\u0644\u0639\u0631\u0627\u0642"
+    });
+    await supabase.from("payment_transactions").update({
+      status: "approved",
+      provider_ref: verified.providerTransactionId || tx.provider_ref,
+      reviewed_at: (/* @__PURE__ */ new Date()).toISOString(),
+      reviewed_by: "zaincash_auto_gateway",
+      metadata: { ...tx.metadata || {}, callback: verified.rawPayload }
+    }).eq("id", tx.id);
+    return res.redirect(`${appUrl}/student/subscription?status=success`);
+  } catch (err) {
+    console.error("[Subscriptions:ZainCashCallback]", err);
+    return res.redirect(failRedirect);
+  }
+});
+subscriptionsRouter.post("/webhook/card", async (req, res) => {
+  const sig = String(
+    req.headers["x-webhook-signature"] || req.headers["x-signature"] || req.headers["x-hub-signature-256"] || ""
+  ).trim();
+  const rawBody = JSON.stringify(req.body || {});
+  if (!verifyCardWebhookSignature(rawBody, sig)) {
+    return res.status(401).json({ error: "Invalid webhook signature" });
+  }
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const orderId = String(req.body?.orderId || req.body?.order_id || "").trim();
+  const status = String(req.body?.status || "").trim().toLowerCase();
+  const providerRef = String(req.body?.reference || req.body?.id || "").trim();
+  if (!orderId) return res.status(400).json({ error: "Missing orderId" });
+  const { data: tx } = await supabase.from("payment_transactions").select("*").eq("id", orderId).maybeSingle();
+  if (!tx) return res.status(404).json({ error: "Transaction not found" });
+  if (tx.status === "approved") return res.json({ ok: true, idempotent: true });
+  if (status === "paid" || status === "success" || status === "succeeded" || status === "completed") {
+    await activateUserSubscription({
+      supabase,
+      userId: tx.user_id,
+      planId: tx.plan_id,
+      activationSource: "card_auto",
+      transactionId: tx.id,
+      studentCode: tx.student_code,
+      fullName: tx.full_name,
+      email: tx.email,
+      notes: "\u062A\u0641\u0639\u064A\u0644 \u062A\u0644\u0642\u0627\u0626\u064A \u0639\u0628\u0631 \u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A\u0629"
+    });
+    await supabase.from("payment_transactions").update({
+      status: "approved",
+      provider_ref: providerRef || tx.provider_ref,
+      reviewed_at: (/* @__PURE__ */ new Date()).toISOString(),
+      reviewed_by: "card_auto_gateway",
+      metadata: { ...tx.metadata || {}, webhook: req.body }
+    }).eq("id", tx.id);
+    return res.json({ ok: true, activated: true });
+  }
+  await supabase.from("payment_transactions").update({
+    status: "failed",
+    provider_ref: providerRef || tx.provider_ref,
+    metadata: { ...tx.metadata || {}, webhook: req.body }
+  }).eq("id", tx.id);
+  return res.json({ ok: true, activated: false });
+});
+subscriptionsRouter.get("/plans", async (_req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const plans = await getActivePlans(supabase, false);
+  return res.json({ plans });
+});
+subscriptionsRouter.get(
+  "/me",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    try {
+      const [entitlement, plans, settings, txRes] = await Promise.all([
+        getOrInitUserEntitlement(user),
+        getActivePlans(supabase, false),
+        getPaymentSettings(supabase),
+        supabase.from("payment_transactions").select("id, user_id, plan_id, amount_iqd, currency, payment_method, provider_ref, sender_phone_or_ref, receipt_storage_key, status, admin_note, created_at, updated_at").eq("user_id", user.uid).order("created_at", { ascending: false }).limit(20)
+      ]);
+      const planMap = new Map(plans.map((p) => [p.id, p.name_ar]));
+      const transactions = (txRes.data || []).map((t) => ({
+        ...t,
+        plan_name_ar: planMap.get(t.plan_id) || t.plan_id
+      }));
+      return res.json({
+        entitlement,
+        plans,
+        gateways: getGatewayAvailability(
+          settings.manual_payments_enabled,
+          settings.card_provider_label
+        ),
+        paymentInfo: buildPublicPaymentInfo(settings),
+        transactions
+      });
+    } catch (err) {
+      console.error("[Subscriptions:me]", err);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643 \u062D\u0627\u0644\u064A\u0627\u064B." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/redeem-voucher",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    const code = normalizeVoucherCode(req.body?.code);
+    if (!code) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0643\u0648\u062F \u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643." });
+    }
+    if (code.startsWith("MYR-")) {
+      return res.status(400).json({
+        error: "\u0647\u0630\u0627 \u0643\u0648\u062F \u062A\u0633\u062C\u064A\u0644 \u062D\u0633\u0627\u0628 \u0648\u0644\u064A\u0633 \u0643\u0648\u062F \u062A\u0641\u0639\u064A\u0644 \u0627\u0634\u062A\u0631\u0627\u0643. \u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0643\u0648\u062F \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643 \u0627\u0644\u0630\u064A \u064A\u0628\u062F\u0623 \u0628\u0640 SUB-",
+        code: "IS_REGISTRATION_CODE"
+      });
+    }
+    if (!/^SUB-[A-Z0-9-]{4,56}$/.test(code)) {
+      return res.status(400).json({
+        error: "\u0635\u064A\u063A\u0629 \u0643\u0648\u062F \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D\u0629. \u064A\u062C\u0628 \u0623\u0646 \u064A\u0628\u062F\u0623 \u0627\u0644\u0643\u0648\u062F \u0628\u0640 SUB-",
+        code: "INVALID_FORMAT"
+      });
+    }
+    try {
+      const profileMeta = await resolveStudentProfileMeta(user);
+      const { data, error } = await supabase.rpc("redeem_subscription_voucher", {
+        p_code: code,
+        p_user_id: user.uid,
+        p_student_code: profileMeta.studentCode,
+        p_full_name: profileMeta.fullName,
+        p_email: profileMeta.email
+      });
+      if (error) {
+        console.error("[Subscriptions:redeem-voucher]", error);
+        return res.status(500).json({
+          error: "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0643\u0648\u062F \u0627\u0644\u062A\u0641\u0639\u064A\u0644 \u062D\u0627\u0644\u064A\u0627\u064B. \u062A\u0623\u0643\u062F \u0645\u0646 \u062A\u0646\u0641\u064A\u0630 \u062A\u0631\u062D\u064A\u0644 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A 0012."
+        });
+      }
+      const result = data;
+      if (!result?.ok) {
+        return res.status(400).json({
+          error: result?.message || "\u062A\u0639\u0630\u0631 \u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0643\u0648\u062F.",
+          code: result?.error_code || "VOUCHER_REJECTED"
+        });
+      }
+      const entitlement = await getOrInitUserEntitlement(user);
+      return res.json({
+        ok: true,
+        message: `\u062A\u0645 \u062A\u0641\u0639\u064A\u0644 ${result.plan_name_ar || "\u0627\u0634\u062A\u0631\u0627\u0643\u0643"} \u0628\u0646\u062C\u0627\u062D!`,
+        redemption: result,
+        entitlement
+      });
+    } catch (err) {
+      console.error("[Subscriptions:redeem-voucher:err]", err);
+      return res.status(500).json({ error: "\u062D\u062F\u062B \u062E\u0637\u0623 \u0623\u062B\u0646\u0627\u0621 \u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0643\u0648\u062F." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/receipt-presign",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    const fileName = String(req.body?.fileName || "receipt.jpg").trim();
+    const mimeType = String(req.body?.mimeType || "image/jpeg").trim().toLowerCase();
+    const totalBytes = Number(req.body?.totalBytes || 0);
+    if (!ALLOWED_RECEIPT_MIMES.has(mimeType)) {
+      return res.status(400).json({
+        error: "\u064A\u0631\u062C\u0649 \u0631\u0641\u0639 \u0635\u0648\u0631\u0629 \u0648\u0635\u0644 (JPG, PNG, WEBP) \u0623\u0648 \u0645\u0644\u0641 PDF \u0641\u0642\u0637."
+      });
+    }
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0 || totalBytes > MAX_RECEIPT_BYTES) {
+      return res.status(400).json({
+        error: "\u062D\u062C\u0645 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644 \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u064A\u0646 1 \u0628\u0627\u064A\u062A \u0648 10 \u0645\u064A\u062C\u0627\u0628\u0627\u064A\u062A."
+      });
+    }
+    const safeUid = user.uid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    const objectKey = `payment-receipts/${safeUid}/${sanitizeReceiptFileName(fileName)}`;
+    try {
+      const signed = await createSignedSupabaseUploadUrl(supabase, {
+        objectKey,
+        mimeType
+      });
+      return res.json({
+        uploadUrl: signed.signedUrl,
+        token: signed.token,
+        objectKey: signed.objectKey,
+        bucket: signed.bucket,
+        expiresAt: signed.expiresAt
+      });
+    } catch (err) {
+      console.error("[Subscriptions:receipt-presign]", err);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062C\u0647\u064A\u0632 \u0631\u0627\u0628\u0637 \u0631\u0641\u0639 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644 \u062D\u0627\u0644\u064A\u0627\u064B." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/checkout/zaincash",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    const planId = String(req.body?.planId || "").trim();
+    const { data: plan } = await supabase.from("subscription_plans").select("*").eq("id", planId).eq("is_active", true).maybeSingle();
+    if (!plan) {
+      return res.status(404).json({ error: "\u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629." });
+    }
+    const gateways = getGatewayAvailability();
+    if (!gateways.zaincashAutoEnabled) {
+      return res.status(409).json({
+        error: "\u0627\u0644\u062F\u0641\u0639 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A \u0639\u0628\u0631 \u0632\u064A\u0646 \u0643\u0627\u0634 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A \u0648\u0625\u0631\u0641\u0627\u0642 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644.",
+        code: "GATEWAY_NOT_CONFIGURED"
+      });
+    }
+    const profileMeta = await resolveStudentProfileMeta(user);
+    const txId = import_node_crypto8.default.randomUUID();
+    const appUrl = resolvePublicAppUrl(req.headers.origin || `${req.protocol}://${req.get("host") || "localhost:3000"}`);
+    await supabase.from("payment_transactions").insert({
+      id: txId,
+      user_id: user.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      plan_id: plan.id,
+      amount_iqd: Number(plan.price_iqd),
+      currency: "IQD",
+      payment_method: "zaincash_auto",
+      status: "pending_payment"
+    });
+    try {
+      const session = await createZainCashCheckoutSession({
+        orderId: txId,
+        amountIqd: Number(plan.price_iqd),
+        serviceType: `\u0627\u0634\u062A\u0631\u0627\u0643 \u0645\u0650\u0639\u064A\u0627\u0631 - ${plan.name_ar}`,
+        redirectUrl: `${appUrl}/api/subscriptions/callback/zaincash`
+      });
+      await supabase.from("payment_transactions").update({ provider_ref: session.providerTransactionId }).eq("id", txId);
+      return res.json({
+        transactionId: txId,
+        checkoutUrl: session.checkoutUrl
+      });
+    } catch (err) {
+      await supabase.from("payment_transactions").update({ status: "failed", metadata: { error: err?.message } }).eq("id", txId);
+      return res.status(502).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u0641\u062A\u062D \u0628\u0648\u0627\u0628\u0629 \u0632\u064A\u0646 \u0643\u0627\u0634." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/checkout/card",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    const planId = String(req.body?.planId || "").trim();
+    const { data: plan } = await supabase.from("subscription_plans").select("*").eq("id", planId).eq("is_active", true).maybeSingle();
+    if (!plan) {
+      return res.status(404).json({ error: "\u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629." });
+    }
+    const gateways = getGatewayAvailability();
+    if (!gateways.cardAutoEnabled) {
+      return res.status(409).json({
+        error: "\u0627\u0644\u062F\u0641\u0639 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A \u0628\u0627\u0644\u0628\u0637\u0627\u0642\u0629 \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A \u0648\u0625\u0631\u0641\u0627\u0642 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644.",
+        code: "GATEWAY_NOT_CONFIGURED"
+      });
+    }
+    const profileMeta = await resolveStudentProfileMeta(user);
+    const txId = import_node_crypto8.default.randomUUID();
+    const appUrl = resolvePublicAppUrl(req.headers.origin || `${req.protocol}://${req.get("host") || "localhost:3000"}`);
+    await supabase.from("payment_transactions").insert({
+      id: txId,
+      user_id: user.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      plan_id: plan.id,
+      amount_iqd: Number(plan.price_iqd),
+      currency: "IQD",
+      payment_method: "card_auto",
+      status: "pending_payment"
+    });
+    try {
+      const session = await createCardCheckoutSession({
+        orderId: txId,
+        amountIqd: Number(plan.price_iqd),
+        description: `\u0627\u0634\u062A\u0631\u0627\u0643 \u0645\u0650\u0639\u064A\u0627\u0631 - ${plan.name_ar}`,
+        customerEmail: profileMeta.email,
+        customerName: profileMeta.fullName,
+        returnUrl: `${appUrl}/student/subscription?status=pending`,
+        webhookUrl: `${appUrl}/api/subscriptions/webhook/card`
+      });
+      await supabase.from("payment_transactions").update({ provider_ref: session.providerRef }).eq("id", txId);
+      return res.json({
+        transactionId: txId,
+        checkoutUrl: session.checkoutUrl
+      });
+    } catch (err) {
+      await supabase.from("payment_transactions").update({ status: "failed", metadata: { error: err?.message } }).eq("id", txId);
+      return res.status(502).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u0641\u062A\u062D \u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062A." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/submit-manual-payment",
+  authenticatePlatformUser,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const user = req.platformUser;
+    const planId = String(req.body?.planId || "").trim();
+    const paymentMethod = String(req.body?.paymentMethod || "").trim();
+    const senderPhoneOrRef = String(req.body?.senderPhoneOrRef || "").trim().slice(0, 120);
+    const receiptStorageKey = String(req.body?.receiptStorageKey || "").trim().replace(/^sb:\/\//i, "");
+    const studentPhone = String(req.body?.studentPhone || "").trim().slice(0, 32);
+    if (paymentMethod !== "zaincash_manual" && paymentMethod !== "card_manual") {
+      return res.status(400).json({ error: "\u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u062F\u0641\u0639 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629." });
+    }
+    if (!senderPhoneOrRef && !receiptStorageKey) {
+      return res.status(400).json({
+        error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0641\u0627\u0642 \u0635\u0648\u0631\u0629 \u0648\u0635\u0644 \u0627\u0644\u062A\u062D\u0648\u064A\u0644 \u0623\u0648 \u0625\u062F\u062E\u0627\u0644 \u0631\u0642\u0645 \u0627\u0644\u0645\u062D\u0641\u0638\u0629/\u0627\u0644\u0639\u0645\u0644\u064A\u0629."
+      });
+    }
+    const safeUid = user.uid.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    if (receiptStorageKey) {
+      if (!SAFE_RECEIPT_KEY_RE.test(receiptStorageKey) || !receiptStorageKey.startsWith(`payment-receipts/${safeUid}/`)) {
+        return res.status(400).json({ error: "\u0645\u0633\u0627\u0631 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+      }
+      const head = await headObjectInSupabaseStorage(supabase, receiptStorageKey).catch(() => ({
+        exists: false
+      }));
+      if (!head.exists) {
+        return res.status(400).json({
+          error: "\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0635\u0648\u0631\u0629 \u0627\u0644\u0648\u0635\u0644 \u0641\u064A \u0627\u0644\u062A\u062E\u0632\u064A\u0646. \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0631\u0641\u0639 \u0627\u0644\u0635\u0648\u0631\u0629."
+        });
+      }
+    }
+    const { data: plan } = await supabase.from("subscription_plans").select("*").eq("id", planId).eq("is_active", true).maybeSingle();
+    if (!plan) {
+      return res.status(404).json({ error: "\u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+    }
+    const profileMeta = await resolveStudentProfileMeta(user);
+    const txId = import_node_crypto8.default.randomUUID();
+    const { data: created, error: insertErr } = await supabase.from("payment_transactions").insert({
+      id: txId,
+      user_id: user.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      student_phone: studentPhone || null,
+      plan_id: plan.id,
+      amount_iqd: Number(plan.price_iqd),
+      currency: "IQD",
+      payment_method: paymentMethod,
+      sender_phone_or_ref: senderPhoneOrRef || null,
+      receipt_storage_key: receiptStorageKey || null,
+      status: "pending_review"
+    }).select("*").single();
+    if (insertErr) {
+      console.error("[Subscriptions:submit-manual-payment]", insertErr);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0637\u0644\u0628 \u0627\u0644\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A \u062D\u0627\u0644\u064A\u0627\u064B." });
+    }
+    return res.status(201).json({
+      ok: true,
+      message: "\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0637\u0644\u0628 \u0627\u0644\u062A\u0641\u0639\u064A\u0644 \u0628\u0646\u062C\u0627\u062D! \u0633\u062A\u062A\u0645 \u0645\u0631\u0627\u062C\u0639\u0629 \u0627\u0644\u0648\u0635\u0644 \u0648\u062A\u0641\u0639\u064A\u0644 \u0627\u0634\u062A\u0631\u0627\u0643\u0643 \u0642\u0631\u064A\u0628\u0627\u064B.",
+      transaction: { ...created, plan_name_ar: plan.name_ar }
+    });
+  }
+);
+var adminOnly2 = [authenticatePlatformUser, requirePlatformRoles(["admin"])];
+subscriptionsRouter.get("/admin/overview", ...adminOnly2, async (_req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  try {
+    const [subsRes, txRes, vouchersRes] = await Promise.all([
+      supabase.from("user_subscriptions").select("status, trial_ends_at, paid_ends_at"),
+      supabase.from("payment_transactions").select("status, amount_iqd"),
+      supabase.from("subscription_vouchers").select("status")
+    ]);
+    let paidActiveCount = 0;
+    let trialActiveCount = 0;
+    let trialExpiredCount = 0;
+    let subscriptionExpiredCount = 0;
+    for (const row of subsRes.data || []) {
+      const eff = computeEffectiveStatus(row);
+      if (eff.status === "paid_active") paidActiveCount++;
+      else if (eff.status === "trial_active") trialActiveCount++;
+      else if (eff.status === "subscription_expired") subscriptionExpiredCount++;
+      else trialExpiredCount++;
+    }
+    let pendingManualReceiptsCount = 0;
+    let totalRevenueIqd = 0;
+    for (const tx of txRes.data || []) {
+      if (tx.status === "pending_review") pendingManualReceiptsCount++;
+      if (tx.status === "approved") totalRevenueIqd += Number(tx.amount_iqd || 0);
+    }
+    let vouchersTotal = 0;
+    let vouchersRedeemed = 0;
+    let vouchersUnused = 0;
+    let vouchersRevoked = 0;
+    for (const v of vouchersRes.data || []) {
+      vouchersTotal++;
+      if (v.status === "redeemed") vouchersRedeemed++;
+      else if (v.status === "revoked") vouchersRevoked++;
+      else vouchersUnused++;
+    }
+    const overview = {
+      paidActiveCount,
+      trialActiveCount,
+      trialExpiredCount,
+      subscriptionExpiredCount,
+      pendingManualReceiptsCount,
+      totalRevenueIqd,
+      vouchersTotal,
+      vouchersRedeemed,
+      vouchersUnused,
+      vouchersRevoked
+    };
+    return res.json({ overview });
+  } catch (err) {
+    console.error("[Subscriptions:admin:overview]", err);
+    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0645\u0644\u062E\u0635 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643\u0627\u062A." });
+  }
+});
+subscriptionsRouter.get("/admin/students", ...adminOnly2, async (req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const filter = String(req.query.filter || "all").trim();
+  const search = String(req.query.search || "").trim().toLowerCase();
+  const page = Math.max(1, Number(req.query.page || 1) || 1);
+  const limit = Math.min(100, Math.max(10, Number(req.query.limit || 40) || 40));
+  try {
+    const [subsRes, plans] = await Promise.all([
+      supabase.from("user_subscriptions").select("*").order("updated_at", { ascending: false }).limit(1e3),
+      getActivePlans(supabase, true)
+    ]);
+    const planMap = new Map(plans.map((p) => [p.id, p.name_ar]));
+    const rows = [];
+    const seenUserIds = /* @__PURE__ */ new Set();
+    for (const s of subsRes.data || []) {
+      seenUserIds.add(String(s.user_id));
+      const eff = computeEffectiveStatus(s);
+      rows.push({
+        user_id: s.user_id,
+        student_code: s.student_code || null,
+        full_name: s.full_name || null,
+        email: s.email || null,
+        effective_status: eff.status,
+        plan_id: s.plan_id || null,
+        plan_name_ar: s.plan_id ? planMap.get(s.plan_id) || s.plan_id : null,
+        activation_source: s.activation_source || "trial",
+        last_voucher_code: s.last_voucher_code || null,
+        trial_ends_at: s.trial_ends_at || null,
+        paid_ends_at: s.paid_ends_at || null,
+        updated_at: s.updated_at || s.created_at
+      });
+    }
+    if (adminDb && rows.length < 500) {
+      try {
+        const snap = await adminDb.collection("users").where("role", "==", "student").limit(300).get();
+        snap.forEach((doc) => {
+          if (seenUserIds.has(doc.id)) return;
+          const d = doc.data() || {};
+          rows.push({
+            user_id: doc.id,
+            student_code: d.studentCode || null,
+            full_name: d.fullName || null,
+            email: d.email || null,
+            effective_status: "trial_active",
+            plan_id: null,
+            plan_name_ar: "\u0644\u0645 \u064A\u0628\u062F\u0623 \u0627\u0644\u062A\u0635\u0641\u062D \u0628\u0639\u062F",
+            activation_source: "trial",
+            last_voucher_code: null,
+            trial_ends_at: null,
+            paid_ends_at: null,
+            updated_at: d.createdAt || (/* @__PURE__ */ new Date()).toISOString()
+          });
+        });
+      } catch {
+      }
+    }
+    const filtered = rows.filter((r) => {
+      if (filter !== "all" && r.effective_status !== filter) return false;
+      if (search) {
+        const hay = `${r.full_name || ""} ${r.student_code || ""} ${r.email || ""} ${r.last_voucher_code || ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+    const total = filtered.length;
+    const start = (page - 1) * limit;
+    const items = filtered.slice(start, start + limit);
+    return res.json({ items, total, page, limit });
+  } catch (err) {
+    console.error("[Subscriptions:admin:students]", err);
+    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u062A\u0635\u0646\u064A\u0641 \u0627\u0644\u0637\u0644\u0628\u0629." });
+  }
+});
+subscriptionsRouter.post(
+  "/admin/vouchers/generate",
+  ...adminOnly2,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const planId = String(req.body?.planId || "").trim();
+    const count = Math.min(1e3, Math.max(1, Math.floor(Number(req.body?.count || 10))));
+    const distributorName = String(req.body?.distributorName || "").trim().slice(0, 120) || null;
+    const batchLabel = String(req.body?.batchLabel || "").trim().slice(0, 120) || null;
+    const rawExpires = String(req.body?.expiresAt || "").trim();
+    const { data: plan } = await supabase.from("subscription_plans").select("*").eq("id", planId).maybeSingle();
+    if (!plan) {
+      return res.status(404).json({ error: "\u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+    }
+    let expiresAt = null;
+    if (rawExpires) {
+      const parsed = new Date(rawExpires.length === 10 ? `${rawExpires}T23:59:59.999Z` : rawExpires);
+      if (Number.isNaN(parsed.getTime())) {
+        return res.status(400).json({ error: "\u062A\u0627\u0631\u064A\u062E \u0627\u0646\u062A\u0647\u0627\u0621 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0623\u0643\u0648\u0627\u062F \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+      }
+      expiresAt = parsed.toISOString();
+    }
+    const batchId = `BATCH-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "")}-${import_node_crypto8.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    const generatedCodes = /* @__PURE__ */ new Set();
+    const maxAttempts = count * 5;
+    let attempts = 0;
+    while (generatedCodes.size < count && attempts < maxAttempts) {
+      attempts++;
+      generatedCodes.add(generateSubscriptionVoucherCode(plan.voucher_prefix_tag || "SUB"));
+    }
+    const rows = Array.from(generatedCodes).map((code) => ({
+      code,
+      plan_id: plan.id,
+      duration_days: Number(plan.duration_days),
+      status: "unused",
+      batch_id: batchId,
+      batch_label: batchLabel || `${plan.name_ar} \u2014 ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}`,
+      distributor_name: distributorName,
+      expires_at: expiresAt,
+      created_by: req.platformUser?.email || req.platformUser?.uid || "admin"
+    }));
+    const { data: inserted, error } = await supabase.from("subscription_vouchers").insert(rows).select("*");
+    if (error) {
+      console.error("[Subscriptions:admin:vouchers:generate]", error);
+      return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u062F\u0641\u0639\u0629 \u0627\u0644\u0623\u0643\u0648\u0627\u062F \u062D\u0627\u0644\u064A\u0627\u064B." });
+    }
+    return res.status(201).json({
+      ok: true,
+      batchId,
+      count: (inserted || []).length,
+      vouchers: (inserted || []).map((v) => ({ ...v, plan_name_ar: plan.name_ar }))
+    });
+  }
+);
+subscriptionsRouter.get("/admin/vouchers", ...adminOnly2, async (req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const statusFilter = String(req.query.status || "all").trim();
+  const distributor = String(req.query.distributorName || "").trim();
+  const batchId = String(req.query.batchId || "").trim();
+  const search = String(req.query.search || "").trim();
+  const format = String(req.query.format || "").trim().toLowerCase();
+  let query = supabase.from("subscription_vouchers").select("*").order("created_at", { ascending: false }).limit(format === "csv" ? 2e3 : 300);
+  if (statusFilter === "unused" || statusFilter === "redeemed" || statusFilter === "revoked") {
+    query = query.eq("status", statusFilter);
+  }
+  if (distributor) {
+    query = query.ilike("distributor_name", `%${distributor}%`);
+  }
+  if (batchId) {
+    query = query.eq("batch_id", batchId);
+  }
+  const [{ data, error }, plans] = await Promise.all([query, getActivePlans(supabase, true)]);
+  if (error) {
+    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0623\u0643\u0648\u0627\u062F \u0627\u0644\u062A\u0641\u0639\u064A\u0644." });
+  }
+  const planMap = new Map(plans.map((p) => [p.id, p.name_ar]));
+  const nowMs = Date.now();
+  let items = (data || []).map((v) => ({
+    ...v,
+    plan_name_ar: planMap.get(v.plan_id) || v.plan_id,
+    is_expired: Boolean(v.status === "unused" && v.expires_at && new Date(v.expires_at).getTime() < nowMs)
+  }));
+  if (statusFilter === "expired") {
+    items = items.filter((v) => v.is_expired);
+  }
+  if (search) {
+    const q = search.toLowerCase();
+    items = items.filter(
+      (v) => `${v.code} ${v.redeemed_by_student_code || ""} ${v.redeemed_by_name || ""} ${v.distributor_name || ""} ${v.batch_id || ""}`.toLowerCase().includes(q)
+    );
+  }
+  if (format === "csv") {
+    const header = ["\u0627\u0644\u0643\u0648\u062F", "\u0627\u0644\u0628\u0627\u0642\u0629", "\u0627\u0644\u0645\u062F\u0629 (\u064A\u0648\u0645)", "\u0627\u0644\u062D\u0627\u0644\u0629", "\u0627\u0644\u0645\u0643\u062A\u0628\u0629 / \u0627\u0644\u0645\u0648\u0632\u0639", "\u0627\u0644\u062F\u0641\u0639\u0629", "\u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0645\u0641\u0639\u0651\u0644", "\u0643\u0648\u062F \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u0637\u0627\u0644\u0628", "\u062A\u0627\u0631\u064A\u062E \u0627\u0644\u062A\u0641\u0639\u064A\u0644", "\u062A\u0627\u0631\u064A\u062E \u0627\u0646\u062A\u0647\u0627\u0621 \u0627\u0644\u0643\u0648\u062F"];
+    const lines = [
+      header.map(csvCell).join(","),
+      ...items.map(
+        (v) => [
+          v.code,
+          v.plan_name_ar,
+          v.duration_days,
+          v.status === "redeemed" ? "\u062A\u0645 \u0627\u0644\u062A\u0641\u0639\u064A\u0644" : v.status === "revoked" ? "\u0645\u0648\u0642\u0648\u0641" : v.is_expired ? "\u0645\u0646\u062A\u0647\u064A" : "\u0645\u062A\u0627\u062D",
+          v.distributor_name || "",
+          v.batch_label || v.batch_id || "",
+          v.redeemed_by_name || "",
+          v.redeemed_by_student_code || "",
+          v.redeemed_at || "",
+          v.expires_at || ""
+        ].map(csvCell).join(",")
+      )
+    ];
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="miyar-subscription-vouchers.csv"');
+    return res.send(`\uFEFF${lines.join("\r\n")}`);
+  }
+  return res.json({ items });
+});
+subscriptionsRouter.patch(
+  "/admin/vouchers/:code/revoke",
+  ...adminOnly2,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const code = normalizeVoucherCode(req.params.code);
+    const { data: existing } = await supabase.from("subscription_vouchers").select("code, status").eq("code", code).maybeSingle();
+    if (!existing) return res.status(404).json({ error: "\u0627\u0644\u0643\u0648\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+    if (existing.status === "redeemed") {
+      return res.status(400).json({ error: "\u0644\u0627 \u064A\u0645\u0643\u0646 \u0625\u064A\u0642\u0627\u0641 \u0643\u0648\u062F \u062A\u0645 \u0627\u0633\u062A\u062E\u062F\u0627\u0645\u0647 \u0645\u0633\u0628\u0642\u0627\u064B." });
+    }
+    const { data, error } = await supabase.from("subscription_vouchers").update({
+      status: "revoked",
+      revoked_at: (/* @__PURE__ */ new Date()).toISOString(),
+      revoked_by: req.platformUser?.email || req.platformUser?.uid || "admin"
+    }).eq("code", code).select("*").single();
+    if (error) return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0643\u0648\u062F." });
+    return res.json({ ok: true, voucher: data });
+  }
+);
+subscriptionsRouter.get("/admin/payments", ...adminOnly2, async (req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const statusFilter = String(req.query.status || "all").trim();
+  let query = supabase.from("payment_transactions").select("*").order("created_at", { ascending: false }).limit(200);
+  if (["pending_review", "approved", "rejected", "pending_payment", "failed"].includes(statusFilter)) {
+    query = query.eq("status", statusFilter);
+  }
+  const [{ data, error }, plans] = await Promise.all([query, getActivePlans(supabase, true)]);
+  if (error) return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0627\u0644\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0627\u0644\u0645\u0627\u0644\u064A\u0629." });
+  const planMap = new Map(plans.map((p) => [p.id, p.name_ar]));
+  const items = await Promise.all(
+    (data || []).map(async (tx) => {
+      let receiptSignedUrl = null;
+      if (tx.receipt_storage_key && SAFE_RECEIPT_KEY_RE.test(String(tx.receipt_storage_key))) {
+        const signed = await createSignedSupabaseDownloadUrl(supabase, {
+          objectKey: String(tx.receipt_storage_key),
+          fileName: `receipt-${tx.id}`,
+          disposition: "inline",
+          expiresInSeconds: 600
+        }).catch(() => null);
+        receiptSignedUrl = signed?.url || null;
+      }
+      return {
+        ...tx,
+        plan_name_ar: planMap.get(tx.plan_id) || tx.plan_id,
+        receipt_signed_url: receiptSignedUrl
+      };
+    })
+  );
+  return res.json({ items });
+});
+subscriptionsRouter.post(
+  "/admin/payments/:id/review",
+  ...adminOnly2,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const txId = String(req.params.id || "").trim();
+    const action = String(req.body?.action || "").trim();
+    const adminNote = String(req.body?.adminNote || "").trim().slice(0, 500) || null;
+    if (action !== "approve" && action !== "reject") {
+      return res.status(400).json({ error: "\u0625\u062C\u0631\u0627\u0621 \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    }
+    const { data: tx } = await supabase.from("payment_transactions").select("*").eq("id", txId).maybeSingle();
+    if (!tx) return res.status(404).json({ error: "\u0627\u0644\u0645\u0639\u0627\u0645\u0644\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629." });
+    if (tx.status === "approved") {
+      return res.status(400).json({ error: "\u062A\u0645 \u0627\u0639\u062A\u0645\u0627\u062F \u0647\u0630\u0647 \u0627\u0644\u0645\u0639\u0627\u0645\u0644\u0629 \u0645\u0633\u0628\u0642\u0627\u064B." });
+    }
+    if (action === "reject") {
+      const { data: updated, error } = await supabase.from("payment_transactions").update({
+        status: "rejected",
+        admin_note: adminNote || "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0648\u0635\u0644 \u0627\u0644\u062A\u062D\u0648\u064A\u0644.",
+        reviewed_by: req.platformUser?.email || req.platformUser?.uid || "admin",
+        reviewed_at: (/* @__PURE__ */ new Date()).toISOString()
+      }).eq("id", txId).select("*").single();
+      if (error) return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u0631\u0641\u0636 \u0627\u0644\u0637\u0644\u0628." });
+      return res.json({ ok: true, transaction: updated });
+    }
+    try {
+      const activation = await activateUserSubscription({
+        supabase,
+        userId: tx.user_id,
+        planId: tx.plan_id,
+        activationSource: tx.payment_method,
+        transactionId: tx.id,
+        studentCode: tx.student_code,
+        fullName: tx.full_name,
+        email: tx.email,
+        updatedBy: req.platformUser?.email || req.platformUser?.uid || "admin",
+        notes: adminNote || "\u0627\u0639\u062A\u0645\u0627\u062F \u0648\u0635\u0644 \u062F\u0641\u0639 \u064A\u062F\u0648\u064A"
+      });
+      const { data: updated } = await supabase.from("payment_transactions").update({
+        status: "approved",
+        admin_note: adminNote || "\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0648\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643.",
+        reviewed_by: req.platformUser?.email || req.platformUser?.uid || "admin",
+        reviewed_at: (/* @__PURE__ */ new Date()).toISOString()
+      }).eq("id", txId).select("*").single();
+      return res.json({ ok: true, transaction: updated, activation });
+    } catch (err) {
+      return res.status(500).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u0627\u0639\u062A\u0645\u0627\u062F \u0627\u0644\u062F\u0641\u0639 \u0648\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0627\u0634\u062A\u0631\u0627\u0643." });
+    }
+  }
+);
+subscriptionsRouter.post(
+  "/admin/manual-grant",
+  ...adminOnly2,
+  async (req, res) => {
+    const supabase = requireSupabase4(res);
+    if (!supabase) return;
+    const action = String(req.body?.action || "grant").trim();
+    let userId = String(req.body?.userId || "").trim();
+    const studentCode = String(req.body?.studentCode || "").trim().toUpperCase();
+    const planId = String(req.body?.planId || "").trim();
+    const durationDays = req.body?.durationDays ? Number(req.body.durationDays) : void 0;
+    const notes = String(req.body?.notes || "").trim().slice(0, 300) || null;
+    let fullName = null;
+    let email = null;
+    if (!userId && studentCode && adminDb) {
+      const snap = await adminDb.collection("users").where("studentCode", "==", studentCode).limit(1).get().catch(() => null);
+      if (snap && !snap.empty) {
+        userId = snap.docs[0].id;
+        fullName = snap.docs[0].data()?.fullName || null;
+        email = snap.docs[0].data()?.email || null;
+      }
+    }
+    if (!userId && studentCode) {
+      const { data: sub } = await supabase.from("user_subscriptions").select("user_id, full_name, email").eq("student_code", studentCode).maybeSingle();
+      if (sub) {
+        userId = sub.user_id;
+        fullName = sub.full_name;
+        email = sub.email;
+      }
+    }
+    if (!userId) {
+      return res.status(404).json({ error: "\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0645\u0637\u0644\u0648\u0628." });
+    }
+    if (action === "revoke") {
+      const pastIso = new Date(Date.now() - 1e3).toISOString();
+      await supabase.from("user_subscriptions").upsert(
+        {
+          user_id: userId,
+          student_code: studentCode || null,
+          full_name: fullName,
+          email,
+          status: "subscription_expired",
+          paid_ends_at: pastIso,
+          activation_source: "admin_manual",
+          updated_by: req.platformUser?.email || req.platformUser?.uid || "admin",
+          notes: notes || "\u0625\u064A\u0642\u0627\u0641 \u0627\u0634\u062A\u0631\u0627\u0643 \u0625\u062F\u0627\u0631\u064A"
+        },
+        { onConflict: "user_id" }
+      );
+      return res.json({ ok: true, revoked: true });
+    }
+    if (!planId) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0628\u0627\u0642\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u0644\u0644\u062A\u0641\u0639\u064A\u0644." });
+    }
+    try {
+      const activation = await activateUserSubscription({
+        supabase,
+        userId,
+        planId,
+        durationDays,
+        activationSource: "admin_manual",
+        studentCode: studentCode || null,
+        fullName,
+        email,
+        updatedBy: req.platformUser?.email || req.platformUser?.uid || "admin",
+        notes: notes || "\u062A\u0641\u0639\u064A\u0644/\u062A\u0645\u062F\u064A\u062F \u064A\u062F\u0648\u064A \u0645\u0646 \u0627\u0644\u0625\u062F\u0627\u0631\u0629"
+      });
+      return res.json({ ok: true, activation });
+    } catch (err) {
+      return res.status(500).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u062A\u0646\u0641\u064A\u0630 \u0627\u0644\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u064A\u062F\u0648\u064A." });
+    }
+  }
+);
+subscriptionsRouter.get("/admin/plans", ...adminOnly2, async (_req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const plans = await getActivePlans(supabase, true);
+  return res.json({ plans });
+});
+subscriptionsRouter.patch("/admin/plans/:id", ...adminOnly2, async (req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const planId = String(req.params.id || "").trim();
+  const patch = {};
+  if (typeof req.body?.name_ar === "string" && req.body.name_ar.trim()) {
+    patch.name_ar = req.body.name_ar.trim().slice(0, 100);
+  }
+  if (typeof req.body?.description_ar === "string") {
+    patch.description_ar = req.body.description_ar.trim().slice(0, 300);
+  }
+  if (req.body?.price_iqd !== void 0) {
+    const p = Math.round(Number(req.body.price_iqd));
+    if (!Number.isFinite(p) || p < 0) return res.status(400).json({ error: "\u0627\u0644\u0633\u0639\u0631 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    patch.price_iqd = p;
+  }
+  if (req.body?.duration_days !== void 0) {
+    const d = Math.round(Number(req.body.duration_days));
+    if (!Number.isFinite(d) || d <= 0) return res.status(400).json({ error: "\u0627\u0644\u0645\u062F\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629." });
+    patch.duration_days = d;
+  }
+  if (req.body?.ai_daily_limit !== void 0) {
+    const l = Math.round(Number(req.body.ai_daily_limit));
+    if (!Number.isFinite(l) || l <= 0) return res.status(400).json({ error: "\u062D\u062F \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0630\u0643\u064A\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    patch.ai_daily_limit = l;
+  }
+  if (typeof req.body?.is_active === "boolean") patch.is_active = req.body.is_active;
+  if (typeof req.body?.is_popular === "boolean") patch.is_popular = req.body.is_popular;
+  if (typeof req.body?.is_best_value === "boolean") patch.is_best_value = req.body.is_best_value;
+  if (Array.isArray(req.body?.features_ar)) {
+    patch.features_ar = req.body.features_ar.map((x) => String(x).trim()).filter(Boolean).slice(0, 12);
+  }
+  const { data, error } = await supabase.from("subscription_plans").update(patch).eq("id", planId).select("*").single();
+  if (error) return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u0628\u0627\u0642\u0629." });
+  return res.json({ ok: true, plan: data });
+});
+subscriptionsRouter.get("/admin/settings", ...adminOnly2, async (_req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const settings = await getPaymentSettings(supabase);
+  return res.json({
+    settings,
+    gateways: getGatewayAvailability(settings.manual_payments_enabled, settings.card_provider_label)
+  });
+});
+subscriptionsRouter.patch("/admin/settings", ...adminOnly2, async (req, res) => {
+  const supabase = requireSupabase4(res);
+  if (!supabase) return;
+  const allowedStrings = [
+    "zaincash_wallet_number",
+    "zaincash_wallet_name",
+    "zaincash_instructions",
+    "card_number",
+    "card_holder_name",
+    "card_provider_label",
+    "card_instructions",
+    "whatsapp_support_number",
+    "bookshops_note"
+  ];
+  const payload = { id: "default" };
+  for (const key of allowedStrings) {
+    if (typeof req.body?.[key] === "string") {
+      payload[key] = req.body[key].trim().slice(0, 600);
+    }
+  }
+  if (req.body?.trial_days !== void 0) {
+    payload.trial_days = Math.min(60, Math.max(0, Math.round(Number(req.body.trial_days) || 0)));
+  }
+  if (req.body?.trial_ai_daily_limit !== void 0) {
+    payload.trial_ai_daily_limit = Math.max(0, Math.round(Number(req.body.trial_ai_daily_limit) || 0));
+  }
+  if (req.body?.expired_ai_daily_limit !== void 0) {
+    payload.expired_ai_daily_limit = Math.max(0, Math.round(Number(req.body.expired_ai_daily_limit) || 0));
+  }
+  if (req.body?.trial_free_first_exercises !== void 0) {
+    payload.trial_free_first_exercises = Math.max(0, Math.round(Number(req.body.trial_free_first_exercises) || 0));
+  }
+  if (typeof req.body?.manual_payments_enabled === "boolean") {
+    payload.manual_payments_enabled = req.body.manual_payments_enabled;
+  }
+  const { data, error } = await supabase.from("payment_settings").upsert(payload, { onConflict: "id" }).select("*").single();
+  if (error) return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u062F\u0641\u0639." });
+  invalidatePaymentSettingsCache();
+  return res.json({ ok: true, settings: data });
+});
+
 // server/live/liveTranslateConstants.ts
 var LIVE_TRANSLATE_MODEL = String(process.env.GEMINI_LIVE_TRANSLATE_MODEL || "").trim() || "gemini-4-live-translate";
 function isLiveTranslateConfigured() {
@@ -29384,14 +31157,14 @@ var ALLOWED_VOICE_NAMES = new Set(
 var SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 var SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
 function createApp() {
-  const app2 = (0, import_express22.default)();
+  const app2 = (0, import_express23.default)();
   app2.disable("x-powered-by");
   app2.set("trust proxy", 1);
   app2.use(securityHeadersMiddleware);
   if (!process.env.VERCEL) {
     app2.use(
       "/pdfjs/build",
-      import_express22.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
+      import_express23.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
         maxAge: "7d",
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".mjs")) {
@@ -29402,14 +31175,14 @@ function createApp() {
     );
     app2.use(
       "/pdfjs/cmaps",
-      import_express22.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
+      import_express23.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
         maxAge: "7d"
       })
     );
   }
   app2.use("/api/uploads", uploadsRouter);
   app2.use("/api/educational-files", educationalFilesRouter);
-  app2.use(import_express22.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
+  app2.use(import_express23.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
   app2.use("/api", (req, res, next) => {
     const ct = String(req.headers["content-type"] || "").toLowerCase();
     if (ct.includes("multipart/form-data") || ct.includes("application/octet-stream")) {
@@ -29435,6 +31208,7 @@ function createApp() {
   app2.use("/api/supabase", supabaseRouter);
   app2.use("/api/curriculum", curriculumRouter);
   app2.use("/api/student-curriculum", studentCurriculumRouter);
+  app2.use("/api/subscriptions", subscriptionsRouter);
   app2.post("/api/cortex/reason", aiEndpointLimiter);
   app2.post("/api/cortex/analyze", aiEndpointLimiter);
   app2.post("/api/cortex/proposals/generate", aiEndpointLimiter);

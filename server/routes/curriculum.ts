@@ -6,6 +6,12 @@ import {
   PlatformAuthenticatedRequest,
   requirePlatformRoles,
 } from '../middleware/platformAuth';
+import {
+  canAccessFullExercise,
+  getGuestEntitlement,
+  getOrInitUserEntitlement,
+  getPaymentSettings,
+} from '../lib/entitlements';
 import { createRateLimiter, extractClientIp } from '../middleware/security';
 import {
   DOMAIN_PROFILES,
@@ -631,7 +637,7 @@ curriculumRouter.get('/textbooks/:textbookId', async (req, res: Response) => {
  * Returns exercise statement, breadcrumbs, sibling exercises in the same problem_set,
  * all exercise_solutions ordered by is_primary DESC, upvotes DESC, and linked flashcards.
  */
-curriculumRouter.get('/exercises/:exerciseId', async (req, res: Response) => {
+curriculumRouter.get('/exercises/:exerciseId', async (req: PlatformAuthenticatedRequest, res: Response) => {
   const exerciseId = assertSafeId(req.params.exerciseId, res, 'التمرين');
   if (!exerciseId) return;
 
@@ -749,6 +755,56 @@ curriculumRouter.get('/exercises/:exerciseId', async (req, res: Response) => {
       breadcrumbs.push({ type: 'problem_set', id: problemSet.id, title: problemSet.title });
     }
 
+    // Server-side entitlement & paywall check (optional auth: guests receive Step 1 preview only)
+    let entitlement;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      let resolvedUser = false;
+      await new Promise<void>((resolve) => {
+        authenticatePlatformUser(
+          req,
+          {
+            status: () => ({ json: () => resolve() }),
+          } as unknown as Response,
+          () => {
+            resolvedUser = true;
+            resolve();
+          }
+        );
+      });
+      if (resolvedUser && req.platformUser) {
+        entitlement = await getOrInitUserEntitlement(req.platformUser);
+      }
+    }
+    if (!entitlement) {
+      const settings = await getPaymentSettings(supabase);
+      entitlement = getGuestEntitlement(settings);
+    }
+
+    const rawSolutions = (solutionsRes.data || []) as ExerciseSolution[];
+    const siblingList = (siblingsRes.data || []) as Array<{ id: string }>;
+    const siblingIdx = siblingList.findIndex((s) => s.id === exercise.id);
+    const exercisePositionOneBased = siblingIdx >= 0 ? siblingIdx + 1 : Number(exercise.order_index || 0) + 1;
+    const maxStepsAcrossSolutions = rawSolutions.reduce(
+      (max, sol) => Math.max(max, Array.isArray(sol.steps) ? sol.steps.length : 0),
+      0
+    );
+
+    const accessGate = canAccessFullExercise(entitlement, {
+      unitOrderIndex: currentUnit ? Number(currentUnit.order_index ?? 99) : 99,
+      exercisePositionOneBased,
+      totalStepsCount: maxStepsAcrossSolutions,
+    });
+
+    const gatedSolutions: ExerciseSolution[] = accessGate.locked
+      ? rawSolutions.map((sol) => ({
+          ...sol,
+          steps: Array.isArray(sol.steps) ? sol.steps.slice(0, accessGate.previewStepsAllowed) : [],
+          final_answer: null,
+          common_mistake: null,
+        }))
+      : rawSolutions;
+
     return res.json({
       exercise,
       problem_set: problemSet,
@@ -757,8 +813,9 @@ curriculumRouter.get('/exercises/:exerciseId', async (req, res: Response) => {
       subject,
       breadcrumbs,
       siblings: siblingsRes.data || [],
-      solutions: (solutionsRes.data || []) as ExerciseSolution[],
+      solutions: gatedSolutions,
       flashcards: (flashcardsRes.data || []) as StudyFlashcard[],
+      accessGate,
     });
   } catch (err) {
     return sendSupabaseError(res, err, 'تعذر تحميل تفاصيل التمرين وحلوله.', 'exercise');

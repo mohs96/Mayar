@@ -12,6 +12,8 @@ export type DomainProfile =
   | 'life_sciences'
   | 'languages_humanities';
 
+import type { ExerciseAccessGate } from './subscriptionTypes';
+
 export const DOMAIN_PROFILES: readonly DomainProfile[] = [
   'stem_math',
   'stem_physics_chem',
@@ -280,6 +282,7 @@ export interface ExerciseDetailResponse {
   siblings: ExerciseSiblingSummary[];
   solutions: ExerciseSolution[];
   flashcards: StudyFlashcard[];
+  accessGate?: ExerciseAccessGate;
 }
 
 export interface VoteSolutionResponse {

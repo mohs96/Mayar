@@ -28,6 +28,7 @@ import {
   lookupQaMemory,
   storeQaMemoryAsync,
 } from '../services/qaMemoryService';
+import { consumeAiQuota } from '../lib/entitlements';
 
 export const aiTutorRouter = express.Router();
 aiTutorRouter.use(authenticateFirebaseUser);
@@ -101,8 +102,41 @@ function withStudentQuotaLock<T>(studentId: string, fn: () => Promise<T>): Promi
 }
 
 async function enforceQuotaAndRateLimit(
-  studentId: string
-): Promise<{ allowed: boolean; status?: number; reason?: string; error?: string; used: number; limit: number }> {
+  studentId: string,
+  reqUser?: AuthenticatedRequest['user']
+): Promise<{ allowed: boolean; status?: number; reason?: string; code?: string; upgradeRequired?: boolean; error?: string; used: number; limit: number }> {
+  // Enforce Supabase subscription daily AI quota for non-staff users
+  if (reqUser) {
+    const staff = await isStaffUser(studentId, reqUser.email, reqUser.email_verified);
+    if (!staff) {
+      try {
+        const subQuota = await consumeAiQuota({
+          uid: studentId,
+          email: String(reqUser.email || ''),
+          displayName: String(reqUser.name || reqUser.email || 'طالب'),
+          role: 'student',
+          rawRole: 'student',
+          authProvider: 'firebase',
+          supabaseUserId: null,
+        });
+        if (!subQuota.allowed) {
+          return {
+            allowed: false,
+            status: 402,
+            reason: 'subscription_quota',
+            code: 'AI_QUOTA_EXCEEDED',
+            upgradeRequired: true,
+            error: subQuota.message || 'وصلت للحد اليومي للأسئلة الذكية. اشترك الآن للمتابعة.',
+            used: subQuota.used,
+            limit: subQuota.limit,
+          };
+        }
+      } catch (err) {
+        console.warn('[AiTutor] Subscription quota check warning:', (err as any)?.message);
+      }
+    }
+  }
+
   if (!adminDb) {
     return { allowed: true, used: 0, limit: DEFAULT_DAILY_LIMIT };
   }
@@ -675,10 +709,12 @@ aiTutorRouter.post('/ask', async (req: AuthenticatedRequest, res) => {
     return res.status(503).json({ error: 'خدمة المعلم الذكي غير مهيأة حالياً (مفتاح الذكاء الاصطناعي غير متوفر).' });
   }
 
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
   if (!quotaCheck.allowed) {
     return res.status(quotaCheck.status || 429).json({
       error: quotaCheck.error,
+      ...(quotaCheck.code ? { code: quotaCheck.code } : {}),
+      ...(quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}),
       quota: { used: quotaCheck.used, limit: quotaCheck.limit },
     });
   }
@@ -1219,8 +1255,14 @@ aiTutorRouter.post('/check-step', async (req: AuthenticatedRequest, res) => {
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: 'خدمة الذكاء الاصطناعي غير متوفرة حالياً.' });
 
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...(quotaCheck.code ? { code: quotaCheck.code } : {}),
+      ...(quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}),
+    });
+  }
 
   try {
     const promptText = `افحص خطوات حل الطالب التالية بدقة لمنهج ${context.subjectName || 'الرياضيات'} (${context.gradeName || 'السادس الإعدادي'}):
@@ -1373,8 +1415,14 @@ aiTutorRouter.post('/practice/generate', async (req: AuthenticatedRequest, res) 
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: 'خدمة الذكاء الاصطناعي غير متوفرة حالياً.' });
 
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...(quotaCheck.code ? { code: quotaCheck.code } : {}),
+      ...(quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}),
+    });
+  }
 
   try {
     const { sources, resolvedContext } = await retrieveCurriculumSources(
@@ -1649,8 +1697,14 @@ aiTutorRouter.post('/transcribe', async (req: AuthenticatedRequest, res) => {
   const ai = getAiClient();
   if (!ai) return res.status(503).json({ error: 'خدمة التفريغ الصوتي غير متوفرة حالياً.' });
 
-  const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-  if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+  const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+  if (!quotaCheck.allowed) {
+    return res.status(quotaCheck.status || 429).json({
+      error: quotaCheck.error,
+      ...(quotaCheck.code ? { code: quotaCheck.code } : {}),
+      ...(quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}),
+    });
+  }
 
   const transcribeModels = [TRANSCRIBE_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
   let lastErr: any = null;
@@ -1832,8 +1886,14 @@ aiTutorRouter.post('/textbook-assistant', async (req: AuthenticatedRequest, res)
       return res.status(503).json({ error: 'خدمة المعلم الذكي غير مهيأة حالياً (مفتاح الخدمة غير متوفر).' });
     }
 
-    const quotaCheck = await enforceQuotaAndRateLimit(studentId);
-    if (!quotaCheck.allowed) return res.status(quotaCheck.status || 429).json({ error: quotaCheck.error });
+    const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
+    if (!quotaCheck.allowed) {
+      return res.status(quotaCheck.status || 429).json({
+        error: quotaCheck.error,
+        ...(quotaCheck.code ? { code: quotaCheck.code } : {}),
+        ...(quotaCheck.upgradeRequired ? { upgradeRequired: true } : {}),
+      });
+    }
 
     const { sources } = await retrieveCurriculumSources(question || lessonTitle || '', {
       textbookId,

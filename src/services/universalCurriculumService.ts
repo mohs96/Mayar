@@ -1,3 +1,5 @@
+import { auth } from '../firebase/config';
+import { getSupabaseClient } from '../lib/supabase/client';
 import type {
   CurriculumCatalogResponse,
   ExerciseDetailResponse,
@@ -63,13 +65,33 @@ export function fetchTextbookTree(
   );
 }
 
-export function fetchExerciseDetail(
+async function getOptionalAuthHeader(): Promise<Record<string, string>> {
+  try {
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken();
+      if (token) return { Authorization: `Bearer ${token}` };
+    }
+    const sb = getSupabaseClient();
+    if (sb) {
+      const { data } = await sb.auth.getSession();
+      if (data?.session?.access_token) {
+        return { Authorization: `Bearer ${data.session.access_token}` };
+      }
+    }
+  } catch {
+    // Public guest read fallback
+  }
+  return {};
+}
+
+export async function fetchExerciseDetail(
   exerciseId: string,
   signal?: AbortSignal
 ): Promise<ExerciseDetailResponse> {
+  const authHeaders = await getOptionalAuthHeader();
   return fetchCurriculumJson<ExerciseDetailResponse>(
     `/api/curriculum/exercises/${encodeURIComponent(exerciseId)}`,
-    { signal }
+    { signal, headers: authHeaders }
   );
 }
 

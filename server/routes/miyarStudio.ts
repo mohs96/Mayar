@@ -15,6 +15,7 @@ import {
   runCasGateForAnswer,
   type QaCitation,
 } from '../lib/qaMemory';
+import { consumeAiQuota, getOrInitUserEntitlement } from '../lib/entitlements';
 import type { DomainProfile } from '../../shared/curriculumTypes';
 
 export const miyarStudioRouter = express.Router();
@@ -311,6 +312,19 @@ cortexReasonRouter.post(
     }
     if (!question) {
       return res.status(400).json({ error: 'يرجى كتابة سؤالك أولاً.' });
+    }
+
+    // Server-side subscription & daily AI quota enforcement
+    if (req.platformUser) {
+      const quota = await consumeAiQuota(req.platformUser);
+      if (!quota.allowed) {
+        return res.status(402).json({
+          code: 'AI_QUOTA_EXCEEDED',
+          upgradeRequired: true,
+          error: quota.message || 'لقد وصلت للحد اليومي للأسئلة الذكية.',
+          quota: { used: quota.used, limit: quota.limit, remaining: quota.remaining },
+        });
+      }
     }
 
     // Configure SSE headers
@@ -685,7 +699,17 @@ miyarStudioRouter.post(
             }
             return res.json({ cached: true, artifactType, payload });
           }
-          return res.json({ cached: true, artifactType, payload: cached[0].payload });
+          const rawPayload = cached[0].payload as any;
+          if (artifactType === 'audio_overview') {
+            const ent = req.platformUser ? await getOrInitUserEntitlement(req.platformUser) : null;
+            const isPaidOrStaff = Boolean(ent?.isPaid || ent?.isStaff);
+            return res.json({
+              cached: true,
+              artifactType,
+              payload: isPaidOrStaff ? rawPayload : { ...rawPayload, previewOnlySeconds: 30 },
+            });
+          }
+          return res.json({ cached: true, artifactType, payload: rawPayload });
         }
       }
 
@@ -764,6 +788,21 @@ miyarStudioRouter.post(
 
       if (!isGeminiConfigured()) {
         return res.status(503).json({ error: 'خدمة الذكاء الاصطناعي غير مهيأة حالياً.' });
+      }
+
+      // Server-side subscription & daily AI quota enforcement before calling Gemini
+      let isPaidOrStaffForAudio = false;
+      if (req.platformUser) {
+        const quota = await consumeAiQuota(req.platformUser);
+        if (!quota.allowed) {
+          return res.status(402).json({
+            code: 'AI_QUOTA_EXCEEDED',
+            upgradeRequired: true,
+            error: quota.message || 'لقد وصلت للحد اليومي للأسئلة الذكية.',
+            quota: { used: quota.used, limit: quota.limit, remaining: quota.remaining },
+          });
+        }
+        isPaidOrStaffForAudio = Boolean(quota.entitlement.isPaid || quota.entitlement.isStaff);
       }
 
       const ai = getGeminiClient();
@@ -927,7 +966,12 @@ miyarStudioRouter.post(
         )
         .then(() => undefined, () => undefined);
 
-      return res.json({ cached: false, artifactType, payload });
+      const responsePayload =
+        artifactType === 'audio_overview' && !isPaidOrStaffForAudio
+          ? { ...payload, previewOnlySeconds: 30 }
+          : payload;
+
+      return res.json({ cached: false, artifactType, payload: responsePayload });
     } catch (err: any) {
       console.error(`[MiyarStudio:generate:${artifactType}]`, err?.message);
       return res.status(500).json({ error: err?.message || 'تعذر توليد الأداة المطلوبة حالياً.' });

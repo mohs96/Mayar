@@ -410,3 +410,58 @@ export async function uploadLocalFileToMiyar(
     replaced: Boolean(confirmData.replaced),
   };
 }
+
+/**
+ * Student-scoped receipt upload using the exact same direct browser-to-Supabase PUT engine
+ * (strictly confined server-side to `payment-receipts/<uid>/...`, max 10MB image/PDF).
+ */
+export async function uploadReceiptToSupabase(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<{ objectKey: string; bucket: string }> {
+  const validated = await validateLocalFile(file);
+  if (validated.category === 'docx') {
+    throw new Error('يرجى رفع صورة إيصال التحويل (JPG/PNG/WEBP) أو ملف PDF فقط.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('حجم صورة الوصل يجب أن لا يتجاوز 10 ميجابايت.');
+  }
+
+  const token = await getActiveBearerToken();
+  onProgress?.(10);
+
+  const presignRes = await fetch('/api/subscriptions/receipt-presign', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type || validated.canonicalMime,
+      totalBytes: file.size,
+    }),
+  });
+
+  const presignData = await presignRes.json().catch(() => ({}));
+  if (!presignRes.ok || !presignData?.uploadUrl || !presignData?.objectKey) {
+    throw new Error(presignData?.error || 'تعذر تجهيز رابط رفع صورة الوصل.');
+  }
+
+  await putToSignedUrlWithXhr({
+    uploadUrl: String(presignData.uploadUrl),
+    file,
+    mimeType: validated.canonicalMime,
+    onProgress: (loaded) => {
+      const pct = Math.min(99, Math.max(15, Math.round((loaded / file.size) * 100)));
+      onProgress?.(pct);
+    },
+  });
+
+  onProgress?.(100);
+  return {
+    objectKey: String(presignData.objectKey).replace(/^sb:\/\//i, ''),
+    bucket: String(presignData.bucket || 'educational-files'),
+  };
+}
+

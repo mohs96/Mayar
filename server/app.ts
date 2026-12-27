@@ -21,6 +21,7 @@ import { supabaseRouter } from './routes/supabase';
 import { cortexRouter } from './routes/cortex';
 import { cortexIngestionRouter } from './routes/cortexIngestion';
 import { cortexReasonRouter, miyarStudioRouter } from './routes/miyarStudio';
+import { subscriptionsRouter } from './routes/subscriptions';
 import {
   getLiveTranslateWsUrl,
   isLiveTranslateConfigured,
@@ -110,6 +111,7 @@ export function createApp(): express.Express {
   app.use('/api/supabase', supabaseRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/student-curriculum', studentCurriculumRouter);
+  app.use('/api/subscriptions', subscriptionsRouter);
 
   // Apply AI rate limiter strictly to actual AI generation endpoints (NOT /ingest/* or /audit/* or metadata routes)
   app.post('/api/cortex/reason', aiEndpointLimiter);

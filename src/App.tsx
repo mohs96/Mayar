@@ -46,6 +46,7 @@ const StudentTextbookReader = lazy(() => import('./pages/student/StudentTextbook
 const StudentEducationalFiles = lazy(() => import('./pages/student/StudentEducationalFiles').then((m) => ({ default: m.StudentEducationalFiles })));
 const StudentChartsStudio = lazy(() => import('./pages/student/StudentChartsStudio').then((m) => ({ default: m.StudentChartsStudio })));
 const StudentProfile = lazy(() => import('./pages/student/StudentProfile').then((m) => ({ default: m.StudentProfile })));
+const StudentSubscriptionPage = lazy(() => import('./pages/student/StudentSubscriptionPage').then((m) => ({ default: m.StudentSubscriptionPage })));
 
 // Lazy-loaded Shared pages
 const LiveTranslatePage = lazy(() => import('./pages/shared/LiveTranslatePage').then((m) => ({ default: m.LiveTranslatePage })));
@@ -100,6 +101,7 @@ const AdminAiMonitoring = lazy(() => import('./pages/admin/AdminAiMonitoring').t
 const AdminCortex = lazy(() => import('./pages/admin/AdminCortex').then((m) => ({ default: m.AdminCortex })));
 const AdminCurriculumStudio = lazy(() => import('./pages/admin/AdminCurriculumStudio').then((m) => ({ default: m.AdminCurriculumStudio })));
 const AdminSupervisors = lazy(() => import('./pages/admin/AdminSupervisors').then((m) => ({ default: m.AdminSupervisors })));
+const AdminSubscriptionsPage = lazy(() => import('./pages/admin/AdminSubscriptionsPage').then((m) => ({ default: m.AdminSubscriptionsPage })));
 
 function RouteLoadingFallback() {
   return (
@@ -172,6 +174,7 @@ export default function App() {
                 <Route path="live-translate" element={<LiveTranslatePage />} />
                 <Route path="search" element={<StudentSearch />} />
                 <Route path="profile" element={<StudentProfile />} />
+                <Route path="subscription" element={<StudentSubscriptionPage />} />
               </Route>
 
               {/* Parent Portal Routes */}
@@ -267,6 +270,14 @@ export default function App() {
                 <Route path="notifications" element={<AdminNotifications />} />
                 <Route path="calendar" element={<AdminCalendar />} />
                 <Route path="supervisors" element={<AdminSupervisors />} />
+                <Route
+                  path="subscriptions"
+                  element={
+                    <RoleGuard allowedRoles={['admin', 'super_admin']}>
+                      <AdminSubscriptionsPage />
+                    </RoleGuard>
+                  }
+                />
                 <Route path="settings" element={<AdminSettings />} />
               </Route>
 

@@ -30,6 +30,7 @@ import {
   Compass,
   ChevronDown,
   ArrowLeft,
+  Crown,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -41,6 +42,7 @@ import { getStudentPersona } from '../lib/genderPersona';
 import { StudentGender } from '../types';
 import { userService } from '../services/userService';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { SubscriptionTrialBanner } from '../components/subscription/SubscriptionTrialBanner';
 import { useTranslation } from '../i18n';
 
 interface NavItem {
@@ -748,6 +750,14 @@ export function StudentLayout() {
                     </Link>
                     <Link
                       role="menuitem"
+                      to="/student/subscription"
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#4D3C82] bg-[#F5F3FB] hover:bg-[#EAE6F7] transition-colors my-1"
+                    >
+                      <Crown className="w-4 h-4 text-[#F0B775]" />
+                      الاشتراك والباقات
+                    </Link>
+                    <Link
+                      role="menuitem"
                       to="/student/notifications"
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
                     >
@@ -833,6 +843,9 @@ export function StudentLayout() {
                 : 'pt-[4.25rem] pb-24 px-3.5 sm:px-5 md:pt-7 md:pb-10 md:px-6 lg:px-8'
             )}
           >
+            {!isFocusedPlayerRoute && location.pathname !== '/student/subscription' ? (
+              <SubscriptionTrialBanner />
+            ) : null}
             <Outlet />
           </div>
         </main>
