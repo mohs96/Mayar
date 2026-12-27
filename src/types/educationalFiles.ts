@@ -17,6 +17,7 @@ export interface EducationalFileRecord {
   description: string | null;
   subject_id: string | null;
   subject_name: string;
+  textbook_id?: string | null;
   chapter_id: string | null;
   chapter_name: string | null;
   unit_id: string | null;
@@ -36,6 +37,8 @@ export interface EducationalFileRecord {
   checksum_sha256: string;
   integrity_verified: boolean;
   storage_provider: string;
+  storage_bucket?: string | null;
+  storage_key?: string | null;
   is_private: boolean;
   visibility: EducationalFileVisibility;
   version: number;
@@ -74,6 +77,7 @@ export interface EducationalFileUploadMetadata {
   description?: string;
   subjectId?: string;
   subjectName: string;
+  textbookId?: string;
   chapterId?: string;
   chapterName?: string;
   unitId?: string;

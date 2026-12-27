@@ -295,7 +295,7 @@ export function StudentMistakes() {
 
                 {/* Problem Statement */}
                 <div className="prose prose-sm max-w-none text-slate-800">
-                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                     {record.questionText}
                   </ReactMarkdown>
                 </div>

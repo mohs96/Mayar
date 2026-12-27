@@ -8061,8 +8061,8 @@ var EDUCATIONAL_FILE_RULES = {
     category: "pdf",
     canonicalMime: "application/pdf",
     acceptedMimes: ["application/pdf", "application/x-pdf", "application/octet-stream", ""],
-    maxBytes: 1024 * 1024 * 1024
-    // 1 GB
+    maxBytes: 50 * 1024 * 1024
+    // 50 MB
   },
   ".docx": {
     extension: ".docx",
@@ -8074,44 +8074,44 @@ var EDUCATIONAL_FILE_RULES = {
       "application/octet-stream",
       ""
     ],
-    maxBytes: 100 * 1024 * 1024
-    // 100 MB
+    maxBytes: 15 * 1024 * 1024
+    // 15 MB
   },
   ".png": {
     extension: ".png",
     category: "image",
     canonicalMime: "image/png",
     acceptedMimes: ["image/png", "application/octet-stream", ""],
-    maxBytes: 25 * 1024 * 1024
-    // 25 MB
+    maxBytes: 15 * 1024 * 1024
+    // 15 MB
   },
   ".jpg": {
     extension: ".jpg",
     category: "image",
     canonicalMime: "image/jpeg",
     acceptedMimes: ["image/jpeg", "image/jpg", "image/pjpeg", "application/octet-stream", ""],
-    maxBytes: 25 * 1024 * 1024
+    maxBytes: 15 * 1024 * 1024
   },
   ".jpeg": {
     extension: ".jpeg",
     category: "image",
     canonicalMime: "image/jpeg",
     acceptedMimes: ["image/jpeg", "image/jpg", "image/pjpeg", "application/octet-stream", ""],
-    maxBytes: 25 * 1024 * 1024
+    maxBytes: 15 * 1024 * 1024
   },
   ".webp": {
     extension: ".webp",
     category: "image",
     canonicalMime: "image/webp",
     acceptedMimes: ["image/webp", "application/octet-stream", ""],
-    maxBytes: 25 * 1024 * 1024
+    maxBytes: 15 * 1024 * 1024
   },
   ".gif": {
     extension: ".gif",
     category: "image",
     canonicalMime: "image/gif",
     acceptedMimes: ["image/gif", "application/octet-stream", ""],
-    maxBytes: 25 * 1024 * 1024
+    maxBytes: 15 * 1024 * 1024
   }
 };
 var ALLOWED_EXTENSIONS_LIST = Object.keys(EDUCATIONAL_FILE_RULES);
@@ -20523,11 +20523,11 @@ async function createPresignedR2UploadUrl(params) {
 var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var SUPABASE_STORAGE_BUCKET = "educational-files";
 var SUPABASE_BUCKET_DB_MARKER = "supabase-storage";
+var SUPABASE_STORAGE_FILE_SIZE_LIMIT = 52428800;
 function getPreferredStorageMode() {
-  const raw = String(process.env.STORAGE_PROVIDER || "auto").trim().toLowerCase();
-  if (raw === "supabase") return "supabase";
+  const raw = String(process.env.STORAGE_PROVIDER || "supabase").trim().toLowerCase();
   if (raw === "r2" || raw === "cloudflare_r2") return "r2";
-  return "auto";
+  return "supabase";
 }
 function isSupabaseStoredFile(row) {
   const bucket = String(row.r2_bucket || "").trim().toLowerCase();
@@ -20572,7 +20572,8 @@ async function ensureSupabaseStorageBucket(supabaseAdmin) {
     const { error: createErr } = await supabaseAdmin.storage.createBucket(
       SUPABASE_STORAGE_BUCKET,
       {
-        public: false
+        public: false,
+        fileSizeLimit: SUPABASE_STORAGE_FILE_SIZE_LIMIT
       }
     );
     if (createErr && !/already exists|duplicate/i.test(createErr.message)) {
@@ -20602,16 +20603,18 @@ async function uploadBufferToSupabaseStorage(supabaseAdmin, params) {
 }
 async function createSignedSupabaseUploadUrl(supabaseAdmin, params) {
   await ensureSupabaseStorageBucket(supabaseAdmin);
-  const path5 = resolveSupabaseObjectPath(params.objectKey);
-  const { data, error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).createSignedUploadUrl(path5, { upsert: true });
+  const cleanObjectKey = resolveSupabaseObjectPath(params.objectKey);
+  const { data, error } = await supabaseAdmin.storage.from(SUPABASE_STORAGE_BUCKET).createSignedUploadUrl(cleanObjectKey, { upsert: true });
   if (error || !data?.signedUrl) {
     throw new Error(error?.message || "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0624\u0642\u062A \u0641\u064A Supabase Storage.");
   }
   const expiresInSeconds = 600;
   return {
     signedUrl: data.signedUrl,
-    objectKey: params.objectKey,
-    path: path5,
+    token: typeof data.token === "string" ? data.token : null,
+    objectKey: cleanObjectKey,
+    path: cleanObjectKey,
+    bucket: SUPABASE_STORAGE_BUCKET,
     expiresInSeconds,
     expiresAt: new Date(Date.now() + expiresInSeconds * 1e3).toISOString()
   };
@@ -20692,10 +20695,6 @@ function sanitizeStorageDebugCode(err, fallback = "STORAGE_ERROR") {
   if (/timeout|ETIMEDOUT|ECONNRESET/i.test(msg)) return "STORAGE_TIMEOUT";
   return fallback;
 }
-function encodeStorageKey(provider, rawPath) {
-  const stripped = String(rawPath || "").replace(/^(sb|r2):\/\//i, "").replace(/^\/+/, "");
-  return provider === "supabase" ? `sb://${stripped}` : `r2://${stripped}`;
-}
 function parseStorageKey(input) {
   const raw = String(input.objectKey || "").trim();
   if (/^sb:\/\//i.test(raw)) {
@@ -20723,21 +20722,10 @@ function resolveActiveStorageProvider(supabaseAdmin) {
   const supabaseReady = Boolean(supabaseAdmin);
   let provider = "none";
   let fallbackActive = false;
-  if (preferredMode === "supabase") {
-    provider = supabaseReady ? "supabase" : "none";
-  } else if (preferredMode === "r2") {
-    if (r2Status.configured) {
-      provider = "cloudflare_r2";
-    } else if (supabaseReady) {
-      provider = "none";
-    }
+  if (preferredMode === "r2") {
+    provider = r2Status.configured ? "cloudflare_r2" : "none";
   } else {
-    if (r2Status.configured) {
-      provider = "cloudflare_r2";
-    } else if (supabaseReady) {
-      provider = "supabase";
-      fallbackActive = true;
-    }
+    provider = supabaseReady ? "supabase" : "none";
   }
   return {
     provider,
@@ -20762,41 +20750,6 @@ function getStorageDriverStatus(supabaseAdmin) {
     fallbackActive: resolved.fallbackActive,
     signedUrlTtlSeconds: r2Status.signedUrlTtlSeconds
   };
-}
-async function uploadBufferWithDriver(supabaseAdmin, params) {
-  if (!supabaseAdmin) {
-    throw new StorageDriverError({
-      arabicMessage: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u064A (Supabase Storage) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0623\u0643\u062F \u0645\u0646 \u0645\u062A\u063A\u064A\u0631\u0627\u062A SUPABASE_URL \u0648 SUPABASE_SERVICE_ROLE_KEY.",
-      debugCode: "SUPABASE_NOT_CONFIGURED",
-      httpStatus: 503
-    });
-  }
-  const objectKey = buildSupabaseObjectKey({
-    category: params.category,
-    subjectName: params.subjectName,
-    sanitizedFileName: params.sanitizedFileName
-  });
-  try {
-    const uploaded = await uploadBufferToSupabaseStorage(supabaseAdmin, {
-      objectKey,
-      buffer: params.buffer,
-      mimeType: params.mimeType
-    });
-    return {
-      provider: "supabase",
-      bucket: uploaded.bucket || SUPABASE_BUCKET_DB_MARKER,
-      objectKey: uploaded.objectKey,
-      prefixedKey: encodeStorageKey("supabase", uploaded.objectKey),
-      etag: uploaded.etag
-    };
-  } catch (err) {
-    throw new StorageDriverError({
-      arabicMessage: "\u062A\u0639\u0630\u0631 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u064A\u0629 \u0641\u064A Supabase. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0644\u0627\u062D\u0642\u0627\u064B \u0623\u0648 \u0645\u0631\u0627\u062C\u0639\u0629 \u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0633\u0631\u064A \u0644\u0644\u062E\u0627\u062F\u0645.",
-      debugCode: sanitizeStorageDebugCode(err, "SUPABASE_UPLOAD_FAILED"),
-      httpStatus: 502,
-      cause: err
-    });
-  }
 }
 async function createSignedDownloadWithDriver(supabaseAdmin, params) {
   const parsed = parseStorageKey({
@@ -20854,6 +20807,26 @@ async function createSignedDownloadWithDriver(supabaseAdmin, params) {
       cause: err
     });
   }
+}
+async function headObjectWithDriver(supabaseAdmin, params) {
+  const parsed = parseStorageKey({
+    objectKey: params.objectKey,
+    bucket: params.bucket,
+    storageProvider: params.storageProvider
+  });
+  if (parsed.provider === "supabase") {
+    if (!supabaseAdmin) {
+      throw new StorageDriverError({
+        arabicMessage: "\u062E\u062F\u0645\u0629 Supabase Storage \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0644\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0648\u062C\u0648\u062F \u0627\u0644\u0645\u0644\u0641.",
+        debugCode: "SUPABASE_NOT_CONFIGURED",
+        httpStatus: 503
+      });
+    }
+    const res2 = await headObjectInSupabaseStorage(supabaseAdmin, parsed.rawKey);
+    return { provider: "supabase", ...res2 };
+  }
+  const res = await headObjectInR2(parsed.rawKey);
+  return { provider: "cloudflare_r2", ...res };
 }
 
 // server/routes/educationalFiles.ts
@@ -21000,8 +20973,141 @@ if (!process.env.VERCEL) {
   r2CleanupTimer.unref?.();
 }
 function getPresignSigningSecret() {
-  const secret = String(process.env.R2_SECRET_ACCESS_KEY || "").trim() || String(process.env.SUPABASE_SECRET_KEY || "").trim() || import_node_crypto4.default.randomBytes(32).toString("hex");
+  const secret = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim() || String(process.env.SUPABASE_SECRET_KEY || "").trim() || String(process.env.R2_SECRET_ACCESS_KEY || "").trim() || String(process.env.SESSION_SECRET || "").trim() || String(process.env.FIREBASE_PRIVATE_KEY || "").trim() || "miyar-presign-ephemeral-fallback";
   return import_node_crypto4.default.createHash("sha256").update(`mear-presign:${secret}`).digest();
+}
+function cleanOptionalUuid(raw) {
+  const val = String(raw ?? "").trim();
+  return val && SAFE_UUID_RE.test(val) ? val : null;
+}
+async function insertEducationalFileRecordWithFallback(supabaseAdmin, params) {
+  const safeSubjectId = cleanOptionalUuid(params.subjectId);
+  const safeTextbookId = cleanOptionalUuid(params.textbookId);
+  const cleanKey = resolveSupabaseObjectPath(params.rawObjectKey);
+  const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+    "edu_file_create_with_audit",
+    {
+      p_title: params.title,
+      p_description: params.description,
+      p_subject_id: safeSubjectId,
+      p_subject_name: params.subjectName,
+      p_chapter_id: params.chapterId,
+      p_chapter_name: params.chapterName,
+      p_unit_id: params.unitId,
+      p_lesson_id: params.lessonId,
+      p_lecture_name: params.lectureName,
+      p_topic: params.topic,
+      p_source_type: params.sourceType,
+      p_source_name: params.sourceName,
+      p_original_filename: params.originalFileName,
+      p_sanitized_filename: params.sanitizedFileName,
+      p_page_number: params.pageNumber,
+      p_page_range: params.pageRange,
+      p_file_category: params.fileCategory,
+      p_file_extension: params.fileExtension,
+      p_mime_type: params.canonicalMime,
+      p_size_bytes: params.sizeBytes,
+      p_checksum_sha256: params.checksumSha256,
+      p_integrity_verified: params.integrityVerified,
+      p_r2_bucket: params.r2Bucket,
+      p_r2_object_key: cleanKey,
+      p_r2_etag: params.r2Etag,
+      p_visibility: params.visibility,
+      p_actor_uid: params.actorUid,
+      p_actor_role: params.actorRole,
+      p_uploader_name: params.uploaderName,
+      p_uploaded_by_supabase_id: params.supabaseUserId,
+      p_audit_metadata: params.auditMetadata
+    }
+  );
+  const rpcRow = rawInsertedRow && typeof rawInsertedRow === "object" && !Array.isArray(rawInsertedRow) ? rawInsertedRow : null;
+  if (!rpcErr && rpcRow?.id) {
+    const optionalPatch = {};
+    if (safeTextbookId) optionalPatch.textbook_id = safeTextbookId;
+    if (params.storageProvider === "supabase") {
+      optionalPatch.storage_provider = "supabase";
+      optionalPatch.storage_bucket = SUPABASE_STORAGE_BUCKET;
+      optionalPatch.storage_key = cleanKey;
+    }
+    if (Object.keys(optionalPatch).length > 0) {
+      await supabaseAdmin.from("educational_files").update(optionalPatch).eq("id", rpcRow.id).then(() => void 0, () => void 0);
+    }
+    return { row: { ...rpcRow, ...optionalPatch }, error: null };
+  }
+  const errCode = String(rpcErr?.code || "").toUpperCase();
+  const shouldFallbackDirectInsert = errCode === "PGRST202" || errCode === "42883" || errCode === "PGRST204" || errCode === "42703" || errCode === "22P02" || !rpcRow?.id;
+  if (!shouldFallbackDirectInsert) {
+    return { row: null, error: rpcErr };
+  }
+  const directRow = {
+    id: import_node_crypto4.default.randomUUID(),
+    title: params.title,
+    description: params.description,
+    subject_id: safeSubjectId,
+    subject_name: params.subjectName,
+    textbook_id: safeTextbookId,
+    chapter_id: params.chapterId,
+    chapter_name: params.chapterName,
+    unit_id: params.unitId,
+    lesson_id: params.lessonId,
+    lecture_name: params.lectureName,
+    topic: params.topic,
+    source_type: params.sourceType,
+    source_name: params.sourceName,
+    original_filename: params.originalFileName,
+    sanitized_filename: params.sanitizedFileName,
+    page_number: params.pageNumber,
+    page_range: params.pageRange,
+    file_category: params.fileCategory,
+    file_extension: params.fileExtension,
+    mime_type: params.canonicalMime,
+    size_bytes: params.sizeBytes,
+    checksum_sha256: params.checksumSha256,
+    integrity_verified: params.integrityVerified,
+    storage_provider: params.storageProvider,
+    storage_bucket: params.storageProvider === "supabase" ? SUPABASE_STORAGE_BUCKET : params.r2Bucket,
+    storage_key: cleanKey,
+    r2_bucket: params.r2Bucket,
+    r2_object_key: cleanKey,
+    r2_etag: params.r2Etag,
+    is_private: true,
+    visibility: params.visibility,
+    version: 1,
+    uploaded_by_uid: params.actorUid,
+    uploader_name: params.uploaderName,
+    uploader_role: params.actorRole,
+    uploaded_by_supabase_id: params.supabaseUserId
+  };
+  let attemptRow = { ...directRow };
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data: inserted, error: insertErr } = await supabaseAdmin.from("educational_files").insert(attemptRow).select("*").single();
+    if (!insertErr && inserted) {
+      await writeEducationalFileAuditLog(supabaseAdmin, {
+        file_id: inserted.id,
+        file_version: 1,
+        action: "UPLOAD",
+        actor_uid: params.actorUid,
+        actor_role: params.actorRole,
+        new_object_key: cleanKey,
+        metadata: params.auditMetadata
+      }).catch(() => void 0);
+      return { row: inserted, error: null };
+    }
+    lastError = insertErr;
+    const iCode = String(insertErr?.code || "").toUpperCase();
+    const iMsg = String(insertErr?.message || "");
+    const colMatch = iMsg.match(/Could not find the '([^']+)' column/i) || iMsg.match(/column "([^"]+)" of relation/i);
+    if ((iCode === "PGRST204" || iCode === "42703") && colMatch?.[1]) {
+      const missingCol = colMatch[1];
+      if (["textbook_id", "storage_bucket", "storage_key", "storage_provider", "uploaded_by_supabase_id", "r2_etag"].includes(missingCol)) {
+        delete attemptRow[missingCol];
+        continue;
+      }
+    }
+    break;
+  }
+  return { row: null, error: lastError || rpcErr };
 }
 function signPresignToken(payload) {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -21102,10 +21208,10 @@ function validateStoredFileForSignedUrl(fileRow, expectedBucket) {
     return { ok: false, reason: "object_not_private" };
   }
   if (isSb) {
-    if (fileRow.r2_bucket && fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER && fileRow.r2_bucket !== expectedBucket) {
+    if (fileRow.r2_bucket && fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER && fileRow.r2_bucket !== SUPABASE_STORAGE_BUCKET && fileRow.r2_bucket !== expectedBucket) {
       return { ok: false, reason: "bucket_mismatch" };
     }
-    const rawKey = String(fileRow.r2_object_key || "");
+    const rawKey = String(fileRow.r2_object_key || fileRow.storage_key || "");
     if (!rawKey || !rawKey.startsWith("sb://") && !isValidR2ObjectKey(rawKey)) {
       return { ok: false, reason: "invalid_object_key" };
     }
@@ -21518,6 +21624,12 @@ function createEducationalFilesRouter(deps = {}) {
       if (fileBuffer.length <= 0) {
         return res.status(400).json({ error: "\u062A\u0639\u0630\u0631 \u0641\u0643 \u062A\u0631\u0645\u064A\u0632 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639." });
       }
+      if (fileBuffer.length > 4 * 1024 * 1024) {
+        return res.status(413).json({
+          code: "USE_PRESIGNED_UPLOAD",
+          error: "\u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0639\u0628\u0631 \u0627\u0644\u062E\u0627\u062F\u0645 \u0645\u062E\u0635\u0635 \u0644\u0644\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0623\u0635\u063A\u0631 \u0645\u0646 4 \u0645\u064A\u062C\u0627\u0628\u0627\u064A\u062A \u0641\u0642\u0637. \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0627\u0644\u0645\u0648\u0642\u0651\u0639 \u0625\u0644\u0649 Supabase Storage."
+        });
+      }
       const validation = validateDeclaredFile({
         fileName: String(body.fileName || ""),
         mimeType: String(body.mimeType || ""),
@@ -21581,7 +21693,7 @@ function createEducationalFilesRouter(deps = {}) {
           uploadMode: "direct_supabase_storage"
         });
         if (replaceFileId && existingRow) {
-          const { data: rpcData, error: rpcErr2 } = await supabaseAdmin.rpc(
+          const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
             "edu_file_replace_with_audit",
             {
               p_file_id: replaceFileId,
@@ -21619,11 +21731,11 @@ function createEducationalFilesRouter(deps = {}) {
           );
           const rpcPayload = rpcData;
           const updatedRow = rpcPayload && typeof rpcPayload.file === "object" && rpcPayload.file !== null ? rpcPayload.file : null;
-          if (rpcErr2 || !updatedRow) {
+          if (rpcErr || !updatedRow) {
             await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {
             });
             const classified = classifyDbMutationError(
-              rpcErr2 || new Error("Invalid RPC response payload"),
+              rpcErr || new Error("Invalid RPC response payload"),
               "replace"
             );
             return res.status(classified.status).json({ code: classified.code, error: classified.error });
@@ -21645,48 +21757,49 @@ function createEducationalFilesRouter(deps = {}) {
           });
         }
         const safeSupabaseUserId = user.supabaseUserId && SAFE_UUID_RE.test(user.supabaseUserId) ? user.supabaseUserId : null;
-        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
-          "edu_file_create_with_audit",
+        const { row: insertedRow, error: insertErr } = await insertEducationalFileRecordWithFallback(
+          supabaseAdmin,
           {
-            p_title: title,
-            p_description: cleanNullableText(body.description, 1e3),
-            p_subject_id: cleanNullableText(body.subjectId, 120),
-            p_subject_name: subjectName,
-            p_chapter_id: cleanNullableText(body.chapterId, 120),
-            p_chapter_name: cleanNullableText(body.chapterName, 160),
-            p_unit_id: cleanNullableText(body.unitId, 120),
-            p_lesson_id: cleanNullableText(body.lessonId, 120),
-            p_lecture_name: cleanNullableText(body.lectureName, 160),
-            p_topic: topic,
-            p_source_type: sourceType,
-            p_source_name: sourceName,
-            p_original_filename: validation.originalFileName,
-            p_sanitized_filename: validation.sanitizedFileName,
-            p_page_number: parsePageNumber(body.pageNumber),
-            p_page_range: cleanNullableText(body.pageRange, 60),
-            p_file_category: validation.rule.category,
-            p_file_extension: validation.rule.extension,
-            p_mime_type: validation.rule.canonicalMime,
-            p_size_bytes: fileBuffer.length,
-            p_checksum_sha256: checksumSha256,
-            p_integrity_verified: true,
-            p_r2_bucket: uploaded.bucket,
-            p_r2_object_key: uploaded.objectKey,
-            p_r2_etag: uploaded.etag,
-            p_visibility: visibility,
-            p_actor_uid: user.uid,
-            p_actor_role: actorRole,
-            p_uploader_name: cleanNullableText(user.displayName, 160),
-            p_uploaded_by_supabase_id: safeSupabaseUserId,
-            p_audit_metadata: safeAuditMetadata
+            title,
+            description: cleanNullableText(body.description, 1e3),
+            subjectId: cleanOptionalUuid(body.subjectId),
+            subjectName,
+            textbookId: cleanOptionalUuid(body.textbookId),
+            chapterId: cleanNullableText(body.chapterId, 120),
+            chapterName: cleanNullableText(body.chapterName, 160),
+            unitId: cleanNullableText(body.unitId, 120),
+            lessonId: cleanNullableText(body.lessonId, 120),
+            lectureName: cleanNullableText(body.lectureName, 160),
+            topic,
+            sourceType,
+            sourceName,
+            originalFileName: validation.originalFileName,
+            sanitizedFileName: validation.sanitizedFileName,
+            pageNumber: parsePageNumber(body.pageNumber),
+            pageRange: cleanNullableText(body.pageRange, 60),
+            fileCategory: validation.rule.category,
+            fileExtension: validation.rule.extension,
+            canonicalMime: validation.rule.canonicalMime,
+            sizeBytes: fileBuffer.length,
+            checksumSha256,
+            integrityVerified: true,
+            storageProvider: "supabase",
+            r2Bucket: SUPABASE_BUCKET_DB_MARKER,
+            rawObjectKey: resolveSupabaseObjectPath(uploaded.objectKey),
+            r2Etag: uploaded.etag,
+            visibility,
+            actorUid: user.uid,
+            actorRole,
+            uploaderName: cleanNullableText(user.displayName, 160),
+            supabaseUserId: safeSupabaseUserId,
+            auditMetadata: safeAuditMetadata
           }
         );
-        const insertedRow = rawInsertedRow && typeof rawInsertedRow === "object" && !Array.isArray(rawInsertedRow) ? rawInsertedRow : null;
-        if (rpcErr || !insertedRow || !insertedRow.id) {
+        if (insertErr || !insertedRow || !insertedRow.id) {
           await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {
           });
           const classified = classifyDbMutationError(
-            rpcErr || new Error("Invalid RPC response payload"),
+            insertErr || new Error("Invalid insert response payload"),
             "insert"
           );
           return res.status(classified.status).json({ code: classified.code, error: classified.error });
@@ -21795,8 +21908,9 @@ function createEducationalFilesRouter(deps = {}) {
         declaredBytes,
         title,
         description: cleanNullableText(body.description, 1e3),
-        subjectId: cleanNullableText(body.subjectId, 120),
+        subjectId: cleanOptionalUuid(body.subjectId),
         subjectName,
+        textbookId: cleanOptionalUuid(body.textbookId),
         chapterId: cleanNullableText(body.chapterId, 120),
         chapterName: cleanNullableText(body.chapterName, 160),
         unitId: cleanNullableText(body.unitId, 120),
@@ -21821,9 +21935,10 @@ function createEducationalFilesRouter(deps = {}) {
           objectKey: sbObjectKey,
           mimeType: validation.rule.canonicalMime
         });
+        const cleanObjectKey = resolveSupabaseObjectPath(sbPresigned.objectKey);
         const uploadToken = signPresignToken({
           ...baseTokenFields,
-          objectKey: sbPresigned.objectKey,
+          objectKey: cleanObjectKey,
           bucket: SUPABASE_BUCKET_DB_MARKER,
           storageProvider: "supabase",
           exp: Date.now() + sbPresigned.expiresInSeconds * 1e3
@@ -21832,7 +21947,10 @@ function createEducationalFilesRouter(deps = {}) {
           uploadId,
           uploadToken,
           uploadUrl: sbPresigned.signedUrl,
-          objectKey: sbPresigned.objectKey,
+          token: sbPresigned.token,
+          path: cleanObjectKey,
+          objectKey: cleanObjectKey,
+          bucket: SUPABASE_STORAGE_BUCKET,
           storageProvider: "supabase",
           fallbackUsed: Boolean(fallbackReason),
           ...fallbackReason ? { fallbackReason } : {},
@@ -21959,7 +22077,12 @@ function createEducationalFilesRouter(deps = {}) {
       };
       const providedSha256 = typeof req.body?.checksumSha256 === "string" && /^[a-f0-9]{64}$/i.test(req.body.checksumSha256.trim()) ? req.body.checksumSha256.trim().toLowerCase() : "";
       try {
-        const head = isSupabaseUpload ? await headObjectInSupabaseStorage(supabaseAdmin, payload.objectKey) : await headObjectInR2(payload.objectKey);
+        const cleanObjectKey = isSupabaseUpload ? resolveSupabaseObjectPath(payload.objectKey) : payload.objectKey;
+        const head = await headObjectWithDriver(supabaseAdmin, {
+          objectKey: cleanObjectKey,
+          bucket: payload.bucket,
+          storageProvider: isSupabaseUpload ? "supabase" : "cloudflare_r2"
+        });
         if (!head.exists) {
           return res.status(404).json({
             code: "OBJECT_NOT_FOUND",
@@ -21990,7 +22113,7 @@ function createEducationalFilesRouter(deps = {}) {
             return res.status(403).json({ error: "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0627\u0633\u062A\u0628\u062F\u0627\u0644." });
           }
           const expectedVersionForReplace = payload.replaceExpectedVersion ?? Number(existingRow.version || 1);
-          const { data: rpcData, error: rpcErr2 } = await supabaseAdmin.rpc(
+          const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
             "edu_file_replace_with_audit",
             {
               p_file_id: payload.replaceFileId,
@@ -22028,10 +22151,10 @@ function createEducationalFilesRouter(deps = {}) {
           );
           const rpcPayload = rpcData;
           const updatedRow = rpcPayload && typeof rpcPayload.file === "object" && rpcPayload.file !== null ? rpcPayload.file : null;
-          if (rpcErr2 || !updatedRow) {
+          if (rpcErr || !updatedRow) {
             await deleteUploaded(payload.objectKey, payload.bucket);
             const classified = classifyDbMutationError(
-              rpcErr2 || new Error("Invalid RPC response payload"),
+              rpcErr || new Error("Invalid RPC response payload"),
               "replace"
             );
             return res.status(classified.status).json({
@@ -22052,47 +22175,48 @@ function createEducationalFilesRouter(deps = {}) {
           });
         }
         const safeSupabaseUserId = payload.supabaseUserId && SAFE_UUID_RE.test(payload.supabaseUserId) ? payload.supabaseUserId : null;
-        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
-          "edu_file_create_with_audit",
+        const { row: insertedRow, error: insertErr } = await insertEducationalFileRecordWithFallback(
+          supabaseAdmin,
           {
-            p_title: payload.title,
-            p_description: payload.description,
-            p_subject_id: payload.subjectId,
-            p_subject_name: payload.subjectName,
-            p_chapter_id: payload.chapterId,
-            p_chapter_name: payload.chapterName,
-            p_unit_id: payload.unitId,
-            p_lesson_id: payload.lessonId,
-            p_lecture_name: payload.lectureName,
-            p_topic: payload.topic,
-            p_source_type: payload.sourceType,
-            p_source_name: payload.sourceName,
-            p_original_filename: payload.originalFileName,
-            p_sanitized_filename: payload.sanitizedFileName,
-            p_page_number: payload.pageNumber,
-            p_page_range: payload.pageRange,
-            p_file_category: payload.fileCategory,
-            p_file_extension: payload.fileExtension,
-            p_mime_type: payload.canonicalMime,
-            p_size_bytes: head.contentLength ?? payload.declaredBytes,
-            p_checksum_sha256: providedSha256 || null,
-            p_integrity_verified: Boolean(head.etag),
-            p_r2_bucket: payload.bucket,
-            p_r2_object_key: payload.objectKey,
-            p_r2_etag: head.etag ?? null,
-            p_visibility: payload.visibility,
-            p_actor_uid: user.uid,
-            p_actor_role: payload.ownerRole,
-            p_uploader_name: cleanNullableText(user.displayName, 160),
-            p_uploaded_by_supabase_id: safeSupabaseUserId,
-            p_audit_metadata: safeAuditMetadata
+            title: payload.title,
+            description: payload.description,
+            subjectId: cleanOptionalUuid(payload.subjectId),
+            subjectName: payload.subjectName,
+            textbookId: cleanOptionalUuid(payload.textbookId),
+            chapterId: payload.chapterId,
+            chapterName: payload.chapterName,
+            unitId: payload.unitId,
+            lessonId: payload.lessonId,
+            lectureName: payload.lectureName,
+            topic: payload.topic,
+            sourceType: payload.sourceType,
+            sourceName: payload.sourceName,
+            originalFileName: payload.originalFileName,
+            sanitizedFileName: payload.sanitizedFileName,
+            pageNumber: payload.pageNumber,
+            pageRange: payload.pageRange,
+            fileCategory: payload.fileCategory,
+            fileExtension: payload.fileExtension,
+            canonicalMime: payload.canonicalMime,
+            sizeBytes: head.contentLength ?? payload.declaredBytes,
+            checksumSha256: providedSha256 || null,
+            integrityVerified: Boolean(head.etag || head.exists),
+            storageProvider: isSupabaseUpload ? "supabase" : "cloudflare_r2",
+            r2Bucket: isSupabaseUpload ? SUPABASE_BUCKET_DB_MARKER : payload.bucket,
+            rawObjectKey: cleanObjectKey,
+            r2Etag: head.etag ?? null,
+            visibility: payload.visibility,
+            actorUid: user.uid,
+            actorRole: payload.ownerRole,
+            uploaderName: cleanNullableText(user.displayName, 160),
+            supabaseUserId: safeSupabaseUserId,
+            auditMetadata: safeAuditMetadata
           }
         );
-        const insertedRow = rawInsertedRow && typeof rawInsertedRow === "object" && !Array.isArray(rawInsertedRow) ? rawInsertedRow : null;
-        if (rpcErr || !insertedRow || !insertedRow.id) {
-          await deleteUploaded(payload.objectKey, payload.bucket);
+        if (insertErr || !insertedRow || !insertedRow.id) {
+          await deleteUploaded(cleanObjectKey, payload.bucket);
           const classified = classifyDbMutationError(
-            rpcErr || new Error("Invalid RPC response payload"),
+            insertErr || new Error("Invalid insert response payload"),
             "insert"
           );
           return res.status(classified.status).json({
@@ -22102,6 +22226,8 @@ function createEducationalFilesRouter(deps = {}) {
         }
         return res.status(201).json({
           file: sanitizePublicFileRow(insertedRow, { canEdit: true, canDelete: true }),
+          objectKey: cleanObjectKey,
+          storageProvider: isSupabaseUpload ? "supabase" : "cloudflare_r2",
           replaced: false
         });
       } catch (err) {
@@ -23996,6 +24122,7 @@ studentCurriculumRouter.post("/progress", async (req, res) => {
 });
 
 // server/routes/curriculum.ts
+var import_node_crypto5 = __toESM(require("node:crypto"), 1);
 var import_express17 = __toESM(require("express"), 1);
 
 // shared/curriculumTypes.ts
@@ -24009,6 +24136,7 @@ var DOMAIN_PROFILES = [
 // server/routes/curriculum.ts
 var curriculumRouter = import_express17.default.Router();
 var SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+var SAFE_UUID_RE2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,95}$/;
 var VALID_STATUSES = /* @__PURE__ */ new Set(["draft", "published", "archived"]);
 var VALID_UNIT_TYPES = /* @__PURE__ */ new Set(["chapter", "section", "lesson", "topic"]);
@@ -24139,6 +24267,21 @@ function assertSafeId(raw, res, label) {
     return null;
   }
   return id;
+}
+function assertSafeUuid(raw, res, label) {
+  const id = String(raw || "").trim();
+  if (!SAFE_UUID_RE2.test(id)) {
+    res.status(400).json({
+      error: `\u0645\u0639\u0631\u0651\u0641 ${label} \u063A\u064A\u0631 \u0635\u0627\u0644\u062D (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u0635\u064A\u063A\u0629 UUID).`,
+      debugCode: "INVALID_UUID"
+    });
+    return null;
+  }
+  return id;
+}
+function cleanOptionalUuid2(raw) {
+  const s = cleanNullableText2(raw, 64);
+  return s && SAFE_UUID_RE2.test(s) ? s : null;
 }
 function buildTextbookUnitsTree(units, problemSets, exercisesBySetId, exerciseSummariesBySetId) {
   const psByUnit = /* @__PURE__ */ new Map();
@@ -24653,9 +24796,18 @@ curriculumRouter.post("/subjects", ...adminOnly, async (req, res) => {
     return res.status(400).json({ error: "\u0642\u064A\u0645\u0629 slug \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629." });
   }
   const status = VALID_STATUSES.has(req.body?.status) ? req.body.status : "published";
+  const rawStageId = cleanNullableText2(req.body?.stage_id, 120);
+  const rawGradeId = cleanNullableText2(req.body?.grade_id, 120);
+  if (rawStageId && !SAFE_UUID_RE2.test(rawStageId)) {
+    return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0631\u062D\u0644\u0629 (stage_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+  }
+  if (rawGradeId && !SAFE_UUID_RE2.test(rawGradeId)) {
+    return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0635\u0641 (grade_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+  }
   const { data, error } = await supabase.from("subjects").insert({
-    stage_id: cleanNullableText2(req.body?.stage_id, 120),
-    grade_id: cleanNullableText2(req.body?.grade_id, 120),
+    id: import_node_crypto5.default.randomUUID(),
+    stage_id: rawStageId,
+    grade_id: rawGradeId,
     slug,
     title,
     grade_level: cleanText4(req.body?.grade_level, 120) || "\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A",
@@ -24670,13 +24822,13 @@ curriculumRouter.post("/subjects", ...adminOnly, async (req, res) => {
   return res.status(201).json({ subject: data });
 });
 curriculumRouter.patch("/subjects/:id", ...adminOnly, async (req, res) => {
-  const id = assertSafeId(req.params.id, res, "\u0627\u0644\u0645\u0627\u062F\u0629");
+  const id = assertSafeUuid(req.params.id, res, "\u0627\u0644\u0645\u0627\u062F\u0629");
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
   const patch = {};
-  if (req.body?.stage_id !== void 0) patch.stage_id = cleanNullableText2(req.body.stage_id, 120);
-  if (req.body?.grade_id !== void 0) patch.grade_id = cleanNullableText2(req.body.grade_id, 120);
+  if (req.body?.stage_id !== void 0) patch.stage_id = cleanOptionalUuid2(req.body.stage_id);
+  if (req.body?.grade_id !== void 0) patch.grade_id = cleanOptionalUuid2(req.body.grade_id);
   if (req.body?.title !== void 0) patch.title = cleanText4(req.body.title, 160);
   if (req.body?.grade_level !== void 0) patch.grade_level = cleanText4(req.body.grade_level, 120);
   if (req.body?.branch !== void 0) patch.branch = cleanText4(req.body.branch, 60);
@@ -24698,7 +24850,7 @@ curriculumRouter.patch("/subjects/:id", ...adminOnly, async (req, res) => {
   return res.json({ subject: data });
 });
 curriculumRouter.delete("/subjects/:id", ...adminOnly, async (req, res) => {
-  const id = assertSafeId(req.params.id, res, "\u0627\u0644\u0645\u0627\u062F\u0629");
+  const id = assertSafeUuid(req.params.id, res, "\u0627\u0644\u0645\u0627\u062F\u0629");
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
@@ -24712,9 +24864,18 @@ curriculumRouter.post("/textbooks", ...staffWrite, async (req, res) => {
   const title = cleanText4(req.body?.title, 220);
   if (!title) return res.status(400).json({ error: "\u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0645\u0637\u0644\u0648\u0628." });
   const status = VALID_STATUSES.has(req.body?.status) ? req.body.status : "published";
+  const rawSubjectId = cleanNullableText2(req.body?.subject_id, 120);
+  const rawGradeId = cleanNullableText2(req.body?.grade_id, 120);
+  if (rawSubjectId && !SAFE_UUID_RE2.test(rawSubjectId)) {
+    return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0627\u062F\u0629 (subject_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+  }
+  if (rawGradeId && !SAFE_UUID_RE2.test(rawGradeId)) {
+    return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0635\u0641 (grade_id) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+  }
   const { data, error } = await supabase.from("textbooks").insert({
-    subject_id: cleanNullableText2(req.body?.subject_id, 120),
-    grade_id: cleanNullableText2(req.body?.grade_id, 120),
+    id: import_node_crypto5.default.randomUUID(),
+    subject_id: rawSubjectId,
+    grade_id: rawGradeId,
     title,
     edition_year: cleanNullableInt(req.body?.edition_year, 1990, 2100),
     edition_label: cleanNullableText2(req.body?.edition_label, 120),
@@ -24728,13 +24889,13 @@ curriculumRouter.post("/textbooks", ...staffWrite, async (req, res) => {
   return res.status(201).json({ textbook: data });
 });
 curriculumRouter.patch("/textbooks/:id", ...staffWrite, async (req, res) => {
-  const id = assertSafeId(req.params.id, res, "\u0627\u0644\u0643\u062A\u0627\u0628");
+  const id = assertSafeUuid(req.params.id, res, "\u0627\u0644\u0643\u062A\u0627\u0628");
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
   const patch = {};
-  if (req.body?.subject_id !== void 0) patch.subject_id = cleanNullableText2(req.body.subject_id, 120);
-  if (req.body?.grade_id !== void 0) patch.grade_id = cleanNullableText2(req.body.grade_id, 120);
+  if (req.body?.subject_id !== void 0) patch.subject_id = cleanOptionalUuid2(req.body.subject_id);
+  if (req.body?.grade_id !== void 0) patch.grade_id = cleanOptionalUuid2(req.body.grade_id);
   if (req.body?.title !== void 0) patch.title = cleanText4(req.body.title, 220);
   if (req.body?.edition_year !== void 0) patch.edition_year = cleanNullableInt(req.body.edition_year, 1990, 2100);
   if (req.body?.edition_label !== void 0) patch.edition_label = cleanNullableText2(req.body.edition_label, 120);
@@ -24750,7 +24911,7 @@ curriculumRouter.patch("/textbooks/:id", ...staffWrite, async (req, res) => {
   return res.json({ textbook: data });
 });
 curriculumRouter.delete("/textbooks/:id", ...adminOnly, async (req, res) => {
-  const id = assertSafeId(req.params.id, res, "\u0627\u0644\u0643\u062A\u0627\u0628");
+  const id = assertSafeUuid(req.params.id, res, "\u0627\u0644\u0643\u062A\u0627\u0628");
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
@@ -26552,7 +26713,6 @@ cortexRouter.post(
 
 // server/routes/cortexIngestion.ts
 var import_express20 = __toESM(require("express"), 1);
-var import_crypto9 = __toESM(require("crypto"), 1);
 
 // server/lib/casVerifier.ts
 var C_ADD = (a, b) => ({ re: a.re + b.re, im: a.im + b.im });
@@ -27375,12 +27535,7 @@ async function generateChunkEmbedding768(text) {
 var cortexIngestionRouter = import_express20.default.Router();
 var staffOnly = [authenticatePlatformUser, requirePlatformRoles(["admin", "teacher"])];
 var SAFE_ID_RE4 = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
-var ALLOWED_UPLOAD_MIMES2 = /* @__PURE__ */ new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "image/webp"
-]);
+var SAFE_UUID_RE3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function requireSupabase2(res) {
   const client = getSupabaseAdminClient();
   if (!client) {
@@ -27423,7 +27578,20 @@ function normalizePageInputs(rawPages) {
   }
   return out;
 }
+async function resolveStorageKeyFromFileId(supabase, fileId) {
+  if (!SAFE_UUID_RE3.test(fileId)) return null;
+  const { data } = await supabase.from("educational_files").select("id, original_filename, mime_type, r2_object_key, r2_bucket, storage_provider").eq("id", fileId).maybeSingle();
+  if (!data) return null;
+  const rawKey = String(data.r2_object_key || "").trim();
+  if (!rawKey) return null;
+  return {
+    storageKey: resolveSupabaseObjectPath(rawKey),
+    fileName: String(data.original_filename || "document.pdf"),
+    mimeType: String(data.mime_type || "application/pdf").toLowerCase()
+  };
+}
 async function resolveTextbookContext(supabase, textbookId) {
+  if (!SAFE_UUID_RE3.test(textbookId)) return null;
   const { data: book } = await supabase.from("textbooks").select("id, title, subject_id, grade_id").eq("id", textbookId).maybeSingle();
   if (!book) return null;
   let domainProfile = "stem_math";
@@ -27438,48 +27606,11 @@ async function resolveTextbookContext(supabase, textbookId) {
 cortexIngestionRouter.post(
   "/ingest/upload",
   ...staffOnly,
-  async (req, res) => {
-    const supabase = requireSupabase2(res);
-    if (!supabase) return;
-    try {
-      const fileName = String(req.body?.fileName || "document.pdf").trim().slice(0, 180);
-      const mimeType = String(req.body?.mimeType || "application/pdf").trim().toLowerCase();
-      const rawBase64 = String(req.body?.dataBase64 || "").trim();
-      const category = String(req.body?.category || "textbook").trim() === "solutions" ? "solutions" : "textbook";
-      const textbookId = String(req.body?.textbookId || "general").trim();
-      if (!ALLOWED_UPLOAD_MIMES2.has(mimeType)) {
-        return res.status(400).json({ error: "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645. \u0627\u0644\u0645\u0633\u0645\u0648\u062D: PDF \u0623\u0648 \u0635\u0648\u0631 JPEG/PNG/WebP." });
-      }
-      if (!rawBase64) {
-        return res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u0644\u0641 \u0645\u0641\u0642\u0648\u062F." });
-      }
-      const idx = rawBase64.indexOf("base64,");
-      const cleanB64 = idx >= 0 ? rawBase64.slice(idx + 7) : rawBase64;
-      const buffer = Buffer.from(cleanB64, "base64");
-      if (buffer.length === 0 || buffer.length > 25 * 1024 * 1024) {
-        return res.status(400).json({ error: "\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u062E\u0627\u0631\u062C \u0627\u0644\u0646\u0637\u0627\u0642 \u0627\u0644\u0645\u0633\u0645\u0648\u062D (\u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 25 \u0645\u064A\u062C\u0627\u0628\u0627\u064A\u062A)." });
-      }
-      const ext = mimeType === "application/pdf" ? "pdf" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
-      const safeName = fileName.replace(/[^\w.\-\u0600-\u06FF]+/g, "_").slice(0, 120) || `studio_${import_crypto9.default.randomBytes(4).toString("hex")}.${ext}`;
-      const safeBook = SAFE_ID_RE4.test(textbookId) ? textbookId : "general";
-      const uploaded = await uploadBufferWithDriver(supabase, {
-        buffer,
-        mimeType,
-        category: mimeType === "application/pdf" ? "pdf" : "image",
-        subjectName: `studio-${safeBook}-${category}`,
-        sanitizedFileName: `${Date.now()}_${safeName}`,
-        forceProvider: "supabase"
-      });
-      return res.json({
-        storageKey: uploaded.prefixedKey,
-        provider: uploaded.provider,
-        fileName,
-        mimeType,
-        sizeBytes: buffer.length
-      });
-    } catch (err) {
-      return sendIngestionError(res, err, "\u062A\u0639\u0630\u0631 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646.", "upload");
-    }
+  (_req, res) => {
+    return res.status(410).json({
+      code: "USE_UNIFIED_UPLOAD",
+      error: "\u062A\u0645 \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0639\u0628\u0631 \u0647\u0630\u0627 \u0627\u0644\u0645\u0633\u0627\u0631. \u0627\u0633\u062A\u062E\u062F\u0645 \u0645\u0633\u0627\u0631 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0648\u062D\u0651\u062F \u0625\u0644\u0649 Supabase Storage (/api/educational-files/presign-upload \u062B\u0645 PUT \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u062B\u0645 /api/educational-files/confirm-upload)."
+    });
   }
 );
 cortexIngestionRouter.get(
@@ -27488,13 +27619,28 @@ cortexIngestionRouter.get(
   async (req, res) => {
     const supabase = requireSupabase2(res);
     if (!supabase) return;
-    const key = String(req.query.key || "").trim();
+    const fileId = String(req.query.fileId || "").trim();
+    let key = String(req.query.key || "").trim();
+    let hintMimeType;
+    let hintFileName;
+    if (fileId) {
+      if (!SAFE_UUID_RE3.test(fileId)) {
+        return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0644\u0641 (fileId) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+      }
+      const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+      if (!resolved) {
+        return res.status(404).json({ error: "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0645\u0643\u062A\u0628\u0629 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
+      }
+      key = resolved.storageKey;
+      hintMimeType = resolved.mimeType;
+      hintFileName = resolved.fileName;
+    }
     if (!key || key.length > 500 || key.includes("..")) {
       return res.status(400).json({ error: "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
     }
     try {
-      const mimeType = /\.png$/i.test(key) ? "image/png" : /\.webp$/i.test(key) ? "image/webp" : /\.(jpg|jpeg)$/i.test(key) ? "image/jpeg" : "application/pdf";
-      const fileName = key.split("/").pop() || "document.pdf";
+      const mimeType = hintMimeType || (/\.png$/i.test(key) ? "image/png" : /\.webp$/i.test(key) ? "image/webp" : /\.(jpg|jpeg)$/i.test(key) ? "image/jpeg" : "application/pdf");
+      const fileName = hintFileName || key.split("/").pop() || "document.pdf";
       const signed = await createSignedDownloadWithDriver(supabase, {
         objectKey: key,
         fileName,
@@ -27505,6 +27651,9 @@ cortexIngestionRouter.get(
       return res.json({
         url: signed.url,
         provider: signed.provider,
+        storageKey: resolveSupabaseObjectPath(key),
+        fileName,
+        mimeType,
         expiresInSeconds: 1800
       });
     } catch (err) {
@@ -27519,17 +27668,54 @@ cortexIngestionRouter.post(
     const supabase = requireSupabase2(res);
     if (!supabase) return;
     const textbookId = String(req.body?.textbookId || "").trim();
-    if (!SAFE_ID_RE4.test(textbookId)) {
-      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    if (!SAFE_UUID_RE3.test(textbookId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u0635\u064A\u063A\u0629 UUID)." });
     }
-    const pages = normalizePageInputs(req.body?.pages);
-    if (!pages.length) {
-      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0644\u0644\u062A\u0641\u0643\u064A\u0643 \u0627\u0644\u0628\u0635\u0631\u064A." });
+    const fileId = String(req.body?.fileId || "").trim() || null;
+    if (fileId && !SAFE_UUID_RE3.test(fileId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0644\u0641 (fileId) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
     }
-    const sourceStorageKey = String(req.body?.sourceStorageKey || "").trim() || null;
-    const sourceFileName = String(req.body?.sourceFileName || "").trim() || null;
+    let sourceStorageKey = resolveSupabaseObjectPath(String(req.body?.storageKey || req.body?.sourceStorageKey || "").trim()) || null;
+    let sourceFileName = String(req.body?.sourceFileName || "").trim() || null;
+    let pages = normalizePageInputs(req.body?.pages);
     const publishImmediately = Boolean(req.body?.publishImmediately);
     try {
+      if (!sourceStorageKey && fileId) {
+        const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+        if (resolved) {
+          sourceStorageKey = resolved.storageKey;
+          if (!sourceFileName) sourceFileName = resolved.fileName;
+        }
+      }
+      if (!pages.length && sourceStorageKey) {
+        const cleanPath = resolveSupabaseObjectPath(sourceStorageKey);
+        const { data: blob, error: dlErr } = await supabase.storage.from(SUPABASE_STORAGE_BUCKET).download(cleanPath);
+        if (dlErr || !blob) {
+          return res.status(404).json({
+            error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0644\u0641 \u0645\u0646 Supabase Storage. \u062A\u0623\u0643\u062F \u0645\u0646 \u0635\u062D\u0629 storageKey \u0623\u0648 \u0623\u0639\u062F \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641.",
+            debugCode: "STORAGE_DOWNLOAD_FAILED"
+          });
+        }
+        const mime = String(blob.type || "").toLowerCase();
+        if (mime === "image/jpeg" || mime === "image/png" || mime === "image/webp") {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          pages = [
+            {
+              pageNumber: Math.max(1, Number(req.body?.pageStart || 1)),
+              mimeType: mime,
+              dataBase64: `data:${mime};base64,${buf.toString("base64")}`
+            }
+          ];
+        } else {
+          return res.status(400).json({
+            code: "PDF_RENDER_REQUIRED",
+            error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u062F\u0641\u0639\u0627\u062A \u0635\u0641\u062D\u0627\u062A PDF \u0627\u0644\u0645\u0635\u0648\u0651\u0631\u0629 (pages) \u0636\u0645\u0646 \u0627\u0644\u0646\u0637\u0627\u0642 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 (pageStart..pageEnd) \u0644\u0636\u0645\u0627\u0646 \u062F\u0642\u0629 \u0627\u0644\u0631\u0624\u064A\u0629 \u0627\u0644\u0628\u0635\u0631\u064A\u0629 \u0648\u062A\u0641\u0627\u062F\u064A \u062D\u062F 4.5MB \u0639\u0644\u0649 Vercel."
+          });
+        }
+      }
+      if (!pages.length) {
+        return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644 \u0623\u0648 \u062A\u0645\u0631\u064A\u0631 storageKey/fileId." });
+      }
       const ctx = await resolveTextbookContext(supabase, textbookId);
       if (!ctx) {
         return res.status(404).json({ error: "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
@@ -27736,17 +27922,57 @@ cortexIngestionRouter.post(
     const supabase = requireSupabase2(res);
     if (!supabase) return;
     const textbookId = String(req.body?.textbookId || "").trim();
-    if (!SAFE_ID_RE4.test(textbookId)) {
-      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    if (!SAFE_UUID_RE3.test(textbookId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D (\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u0635\u064A\u063A\u0629 UUID)." });
     }
     const unitId = String(req.body?.unitId || "").trim() || null;
-    const pages = normalizePageInputs(req.body?.pages);
-    if (!pages.length) {
-      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u062D\u0644\u0648\u0644 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644." });
+    if (unitId && !SAFE_UUID_RE3.test(unitId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0641\u0635\u0644 (unitId) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
     }
-    const sourceStorageKey = String(req.body?.sourceStorageKey || "").trim() || null;
-    const sourceFileName = String(req.body?.sourceFileName || "").trim() || null;
+    const fileId = String(req.body?.fileId || "").trim() || null;
+    if (fileId && !SAFE_UUID_RE3.test(fileId)) {
+      return res.status(400).json({ error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0644\u0641 (fileId) \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    }
+    let sourceStorageKey = resolveSupabaseObjectPath(String(req.body?.storageKey || req.body?.sourceStorageKey || "").trim()) || null;
+    let sourceFileName = String(req.body?.sourceFileName || "").trim() || null;
+    let pages = normalizePageInputs(req.body?.pages);
     try {
+      if (!sourceStorageKey && fileId) {
+        const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+        if (resolved) {
+          sourceStorageKey = resolved.storageKey;
+          if (!sourceFileName) sourceFileName = resolved.fileName;
+        }
+      }
+      if (!pages.length && sourceStorageKey) {
+        const cleanPath = resolveSupabaseObjectPath(sourceStorageKey);
+        const { data: blob, error: dlErr } = await supabase.storage.from(SUPABASE_STORAGE_BUCKET).download(cleanPath);
+        if (dlErr || !blob) {
+          return res.status(404).json({
+            error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0645\u0644\u0641 \u0627\u0644\u062D\u0644\u0648\u0644 \u0645\u0646 Supabase Storage.",
+            debugCode: "STORAGE_DOWNLOAD_FAILED"
+          });
+        }
+        const mime = String(blob.type || "").toLowerCase();
+        if (mime === "image/jpeg" || mime === "image/png" || mime === "image/webp") {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          pages = [
+            {
+              pageNumber: Math.max(1, Number(req.body?.pageStart || 1)),
+              mimeType: mime,
+              dataBase64: `data:${mime};base64,${buf.toString("base64")}`
+            }
+          ];
+        } else {
+          return res.status(400).json({
+            code: "PDF_RENDER_REQUIRED",
+            error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u062F\u0641\u0639\u0627\u062A \u0635\u0641\u062D\u0627\u062A PDF \u0627\u0644\u0645\u0635\u0648\u0651\u0631\u0629 (pages) \u0636\u0645\u0646 \u0627\u0644\u0646\u0637\u0627\u0642 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0644\u0636\u0645\u0627\u0646 \u062F\u0642\u0629 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u062D\u0644\u0648\u0644 \u0648\u062A\u0641\u0627\u062F\u064A \u062D\u062F 4.5MB \u0639\u0644\u0649 Vercel."
+          });
+        }
+      }
+      if (!pages.length) {
+        return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u062D\u0644\u0648\u0644 \u0648\u0627\u062D\u062F\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644." });
+      }
       const ctx = await resolveTextbookContext(supabase, textbookId);
       if (!ctx) {
         return res.status(404).json({ error: "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u062D\u062F\u062F \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
@@ -28139,11 +28365,11 @@ cortexIngestionRouter.delete(
 
 // server/routes/miyarStudio.ts
 var import_express21 = __toESM(require("express"), 1);
-var import_crypto11 = __toESM(require("crypto"), 1);
+var import_crypto10 = __toESM(require("crypto"), 1);
 var import_genai16 = require("@google/genai");
 
 // server/lib/qaMemory.ts
-var import_crypto10 = __toESM(require("crypto"), 1);
+var import_crypto9 = __toESM(require("crypto"), 1);
 var ARABIC_DIGITS = {
   "\u0660": "0",
   "\u0661": "1",
@@ -28194,7 +28420,7 @@ function computeExactQaHash(params) {
     lesson: params.lessonId || "",
     book: params.textbookId || ""
   });
-  const exactHash = import_crypto10.default.createHash("sha256").update(payload).digest("hex");
+  const exactHash = import_crypto9.default.createHash("sha256").update(payload).digest("hex");
   return { exactHash, normalizedQuery, tokens };
 }
 async function lookupQaMemory2(supabase, params) {
@@ -28332,6 +28558,7 @@ var cortexReasonRouter = import_express21.default.Router();
 var STUDIO_MODEL = "gemini-helium";
 var TTS_MODEL = "gemini-3.8-flash-lite-tts";
 var SAFE_ID_RE5 = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+var SAFE_UUID_RE4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var audioAi = process.env.GEMINI_API_KEY ? new import_genai16.GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: "v1beta",
@@ -28373,10 +28600,11 @@ function parseJsonSafe2(raw, fallback) {
   }
 }
 async function resolveTextbookDomain(supabase, textbookId) {
+  if (!SAFE_UUID_RE4.test(textbookId)) return null;
   const { data: book } = await supabase.from("textbooks").select("id, title, subject_id").eq("id", textbookId).maybeSingle();
   if (!book) return null;
   let domainProfile = "stem_math";
-  if (book.subject_id) {
+  if (book.subject_id && SAFE_UUID_RE4.test(String(book.subject_id))) {
     const { data: subj } = await supabase.from("subjects").select("domain_profile").eq("id", book.subject_id).maybeSingle();
     if (subj?.domain_profile) domainProfile = subj.domain_profile;
   }
@@ -28773,7 +29001,7 @@ miyarStudioRouter.post(
     if (!SAFE_ID_RE5.test(textbookId) || !allowedTypes.has(artifactType)) {
       return res.status(400).json({ error: "\u0637\u0644\u0628 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0645\u062D\u062A\u0648\u0649 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
     }
-    const sourcesHash = import_crypto11.default.createHash("sha256").update(`${textbookId}|${unitId || ""}|${artifactType}|${selectedSourceIds.join(",")}`).digest("hex");
+    const sourcesHash = import_crypto10.default.createHash("sha256").update(`${textbookId}|${unitId || ""}|${artifactType}|${selectedSourceIds.join(",")}`).digest("hex");
     try {
       if (!forceRegenerate) {
         let cacheQuery = supabase.from("studio_artifacts").select("id, payload, created_at").eq("textbook_id", textbookId).eq("artifact_type", artifactType).eq("sources_hash", sourcesHash).limit(1);
@@ -29181,10 +29409,16 @@ function createApp() {
   }
   app2.use("/api/uploads", uploadsRouter);
   app2.use("/api/educational-files", educationalFilesRouter);
-  app2.use("/api/curriculum-structurer", aiEndpointLimiter, curriculumStructurerRouter);
   app2.use(import_express22.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
-  app2.use("/api", sanitizeIncomingPayloads);
+  app2.use("/api", (req, res, next) => {
+    const ct = String(req.headers["content-type"] || "").toLowerCase();
+    if (ct.includes("multipart/form-data") || ct.includes("application/octet-stream")) {
+      return next();
+    }
+    return sanitizeIncomingPayloads(req, res, next);
+  });
   app2.use("/api", generalApiLimiter);
+  app2.use("/api/curriculum-structurer", aiEndpointLimiter, curriculumStructurerRouter);
   app2.use("/api/auth", authRouter);
   app2.use("/api/students", studentsRouter);
   app2.use("/api/ai/tutor", aiEndpointLimiter, aiTutorRouter);
@@ -29201,8 +29435,12 @@ function createApp() {
   app2.use("/api/supabase", supabaseRouter);
   app2.use("/api/curriculum", curriculumRouter);
   app2.use("/api/student-curriculum", studentCurriculumRouter);
-  app2.use("/api/cortex", aiEndpointLimiter, cortexReasonRouter);
-  app2.use("/api/studio", aiEndpointLimiter, miyarStudioRouter);
+  app2.post("/api/cortex/reason", aiEndpointLimiter);
+  app2.post("/api/cortex/analyze", aiEndpointLimiter);
+  app2.post("/api/cortex/proposals/generate", aiEndpointLimiter);
+  app2.post("/api/studio/generate", aiEndpointLimiter);
+  app2.use("/api/studio", miyarStudioRouter);
+  app2.use("/api/cortex", cortexReasonRouter);
   app2.use("/api/cortex", cortexIngestionRouter);
   app2.use("/api/cortex", cortexRouter);
   app2.get("/api/health", (_req, res) => {

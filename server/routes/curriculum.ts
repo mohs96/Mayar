@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express, { Response } from 'express';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
@@ -34,6 +35,7 @@ import {
 export const curriculumRouter = express.Router();
 
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,95}$/;
 const VALID_STATUSES = new Set<CurriculumPublishStatus>(['draft', 'published', 'archived']);
 const VALID_UNIT_TYPES = new Set<AcademicUnitType>(['chapter', 'section', 'lesson', 'topic']);
@@ -201,6 +203,23 @@ function assertSafeId(raw: unknown, res: Response, label: string): string | null
     return null;
   }
   return id;
+}
+
+function assertSafeUuid(raw: unknown, res: Response, label: string): string | null {
+  const id = String(raw || '').trim();
+  if (!SAFE_UUID_RE.test(id)) {
+    res.status(400).json({
+      error: `معرّف ${label} غير صالح (يجب أن يكون بصيغة UUID).`,
+      debugCode: 'INVALID_UUID',
+    });
+    return null;
+  }
+  return id;
+}
+
+function cleanOptionalUuid(raw: unknown): string | null {
+  const s = cleanNullableText(raw, 64);
+  return s && SAFE_UUID_RE.test(s) ? s : null;
 }
 
 /* ── Recursive Tree Builder ── */
@@ -978,11 +997,21 @@ curriculumRouter.post('/subjects', ...adminOnly, async (req, res: Response) => {
   }
 
   const status = VALID_STATUSES.has(req.body?.status) ? req.body.status : 'published';
+  const rawStageId = cleanNullableText(req.body?.stage_id, 120);
+  const rawGradeId = cleanNullableText(req.body?.grade_id, 120);
+  if (rawStageId && !SAFE_UUID_RE.test(rawStageId)) {
+    return res.status(400).json({ error: 'معرّف المرحلة (stage_id) غير صالح.' });
+  }
+  if (rawGradeId && !SAFE_UUID_RE.test(rawGradeId)) {
+    return res.status(400).json({ error: 'معرّف الصف (grade_id) غير صالح.' });
+  }
+
   const { data, error } = await supabase
     .from('subjects')
     .insert({
-      stage_id: cleanNullableText(req.body?.stage_id, 120),
-      grade_id: cleanNullableText(req.body?.grade_id, 120),
+      id: crypto.randomUUID(),
+      stage_id: rawStageId,
+      grade_id: rawGradeId,
       slug,
       title,
       grade_level: cleanText(req.body?.grade_level, 120) || 'السادس العلمي',
@@ -1001,14 +1030,14 @@ curriculumRouter.post('/subjects', ...adminOnly, async (req, res: Response) => {
 });
 
 curriculumRouter.patch('/subjects/:id', ...adminOnly, async (req, res: Response) => {
-  const id = assertSafeId(req.params.id, res, 'المادة');
+  const id = assertSafeUuid(req.params.id, res, 'المادة');
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
 
   const patch: Record<string, any> = {};
-  if (req.body?.stage_id !== undefined) patch.stage_id = cleanNullableText(req.body.stage_id, 120);
-  if (req.body?.grade_id !== undefined) patch.grade_id = cleanNullableText(req.body.grade_id, 120);
+  if (req.body?.stage_id !== undefined) patch.stage_id = cleanOptionalUuid(req.body.stage_id);
+  if (req.body?.grade_id !== undefined) patch.grade_id = cleanOptionalUuid(req.body.grade_id);
   if (req.body?.title !== undefined) patch.title = cleanText(req.body.title, 160);
   if (req.body?.grade_level !== undefined) patch.grade_level = cleanText(req.body.grade_level, 120);
   if (req.body?.branch !== undefined) patch.branch = cleanText(req.body.branch, 60);
@@ -1032,7 +1061,7 @@ curriculumRouter.patch('/subjects/:id', ...adminOnly, async (req, res: Response)
 });
 
 curriculumRouter.delete('/subjects/:id', ...adminOnly, async (req, res: Response) => {
-  const id = assertSafeId(req.params.id, res, 'المادة');
+  const id = assertSafeUuid(req.params.id, res, 'المادة');
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
@@ -1049,12 +1078,21 @@ curriculumRouter.post('/textbooks', ...staffWrite, async (req, res: Response) =>
   const title = cleanText(req.body?.title, 220);
   if (!title) return res.status(400).json({ error: 'عنوان الكتاب المنهجي مطلوب.' });
   const status = VALID_STATUSES.has(req.body?.status) ? req.body.status : 'published';
+  const rawSubjectId = cleanNullableText(req.body?.subject_id, 120);
+  const rawGradeId = cleanNullableText(req.body?.grade_id, 120);
+  if (rawSubjectId && !SAFE_UUID_RE.test(rawSubjectId)) {
+    return res.status(400).json({ error: 'معرّف المادة (subject_id) غير صالح.' });
+  }
+  if (rawGradeId && !SAFE_UUID_RE.test(rawGradeId)) {
+    return res.status(400).json({ error: 'معرّف الصف (grade_id) غير صالح.' });
+  }
 
   const { data, error } = await supabase
     .from('textbooks')
     .insert({
-      subject_id: cleanNullableText(req.body?.subject_id, 120),
-      grade_id: cleanNullableText(req.body?.grade_id, 120),
+      id: crypto.randomUUID(),
+      subject_id: rawSubjectId,
+      grade_id: rawGradeId,
       title,
       edition_year: cleanNullableInt(req.body?.edition_year, 1990, 2100),
       edition_label: cleanNullableText(req.body?.edition_label, 120),
@@ -1072,14 +1110,14 @@ curriculumRouter.post('/textbooks', ...staffWrite, async (req, res: Response) =>
 });
 
 curriculumRouter.patch('/textbooks/:id', ...staffWrite, async (req, res: Response) => {
-  const id = assertSafeId(req.params.id, res, 'الكتاب');
+  const id = assertSafeUuid(req.params.id, res, 'الكتاب');
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;
 
   const patch: Record<string, any> = {};
-  if (req.body?.subject_id !== undefined) patch.subject_id = cleanNullableText(req.body.subject_id, 120);
-  if (req.body?.grade_id !== undefined) patch.grade_id = cleanNullableText(req.body.grade_id, 120);
+  if (req.body?.subject_id !== undefined) patch.subject_id = cleanOptionalUuid(req.body.subject_id);
+  if (req.body?.grade_id !== undefined) patch.grade_id = cleanOptionalUuid(req.body.grade_id);
   if (req.body?.title !== undefined) patch.title = cleanText(req.body.title, 220);
   if (req.body?.edition_year !== undefined) patch.edition_year = cleanNullableInt(req.body.edition_year, 1990, 2100);
   if (req.body?.edition_label !== undefined) patch.edition_label = cleanNullableText(req.body.edition_label, 120);
@@ -1097,7 +1135,7 @@ curriculumRouter.patch('/textbooks/:id', ...staffWrite, async (req, res: Respons
 });
 
 curriculumRouter.delete('/textbooks/:id', ...adminOnly, async (req, res: Response) => {
-  const id = assertSafeId(req.params.id, res, 'الكتاب');
+  const id = assertSafeUuid(req.params.id, res, 'الكتاب');
   if (!id) return;
   const supabase = requireSupabase(res);
   if (!supabase) return;

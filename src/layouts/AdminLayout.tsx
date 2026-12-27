@@ -25,6 +25,7 @@ import {
   Cloud,
   Languages,
   BrainCircuit,
+  ChevronDown,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -40,7 +41,7 @@ interface NavItem {
   label: string;
   path: string;
   roles: UserRole[];
-  section: 'core' | 'teaching' | 'content' | 'admin';
+  section: 'core' | 'teaching' | 'content' | 'admin' | 'archive';
 }
 
 interface BottomTabItem {
@@ -60,6 +61,7 @@ export function AdminLayout() {
   const { user, logout } = useAuthStore();
   const { t, language } = useTranslation();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
 
   const role = user?.role;
   const isEn = language === 'en';
@@ -172,32 +174,25 @@ export function AdminLayout() {
         section: 'teaching',
       },
 
-      // Curriculum & Content Studio
+      // Curriculum & Content (Single Clear Workflow)
       {
-        icon: BookOpen,
-        label: t('admin.curriculum'),
-        path: '/admin/curriculum',
+        icon: Cloud,
+        label: isEn ? 'Files & Books Library' : 'مكتبة الملفات والكتب (رفع من الحاسبة)',
+        path: '/admin/educational-files',
         roles: TEACHING_AND_EDITORIAL,
         section: 'content',
       },
       {
         icon: Sparkles,
-        label: isEn ? 'Ingestion Studio' : 'استوديو استيعاب المناهج',
+        label: isEn ? 'Curriculum & Solutions Studio' : 'استوديو المنهج والحلول التفاعلية',
         path: '/admin/curriculum-studio',
         roles: TEACHER_AND_ADMIN,
         section: 'content',
       },
       {
-        icon: Layers,
-        label: t('admin.curriculumCompletion'),
-        path: '/admin/curriculum-completion',
-        roles: EDITORIAL_AND_ADMIN,
-        section: 'content',
-      },
-      {
-        icon: Sparkles,
-        label: t('admin.contentStudio'),
-        path: '/admin/content-studio',
+        icon: BookOpen,
+        label: isEn ? 'Curriculum & Exercises' : 'إدارة المنهج والتمارين',
+        path: '/admin/curriculum',
         roles: TEACHING_AND_EDITORIAL,
         section: 'content',
       },
@@ -215,26 +210,35 @@ export function AdminLayout() {
         roles: EDITORIAL_AND_ADMIN,
         section: 'content',
       },
+
+      // Legacy / Secondary Tools (Collapsed Archive)
       {
-        icon: Cloud,
-        label: t('admin.educationalFiles'),
-        path: '/admin/files',
+        icon: Layers,
+        label: t('admin.curriculumCompletion'),
+        path: '/admin/curriculum-completion',
+        roles: EDITORIAL_AND_ADMIN,
+        section: 'archive',
+      },
+      {
+        icon: Sparkles,
+        label: t('admin.contentStudio'),
+        path: '/admin/content-studio',
         roles: TEACHING_AND_EDITORIAL,
-        section: 'content',
+        section: 'archive',
       },
       {
         icon: BarChart3,
         label: t('admin.chartsStudio'),
         path: '/admin/charts-studio',
         roles: TEACHING_AND_EDITORIAL,
-        section: 'content',
+        section: 'archive',
       },
       {
         icon: Languages,
         label: t('admin.liveTranslate'),
         path: '/admin/live-translate',
         roles: TEACHING_AND_EDITORIAL,
-        section: 'content',
+        section: 'archive',
       },
 
       // Admin-Only Platform Operations & Infrastructure
@@ -331,6 +335,7 @@ export function AdminLayout() {
       { key: 'teaching', title: isEn ? 'Classroom' : 'التدريس والطلاب', items: [] },
       { key: 'content', title: isEn ? 'Curriculum & Studio' : 'المنهج والمحتوى', items: [] },
       { key: 'admin', title: isEn ? 'Platform Admin' : 'إدارة النظام', items: [] },
+      { key: 'archive', title: isEn ? 'Legacy Tools (Archive)' : 'أدوات قديمة (الأرشيف)', items: [] },
     ];
     for (const item of navItems) {
       const target = sections.find((s) => s.key === item.section);
@@ -374,6 +379,14 @@ export function AdminLayout() {
         (location.pathname.startsWith('/admin/students/') &&
           !location.pathname.startsWith('/admin/students/codes') &&
           !location.pathname.startsWith('/admin/students/import'))
+      );
+    }
+    if (path === '/admin/educational-files') {
+      return (
+        location.pathname === '/admin/educational-files' ||
+        location.pathname.startsWith('/admin/educational-files/') ||
+        location.pathname === '/admin/files' ||
+        location.pathname.startsWith('/admin/files/')
       );
     }
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
@@ -431,39 +444,60 @@ export function AdminLayout() {
 
         {/* Role-Filtered Grouped Navigation */}
         <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
-          {groupedSections.map((group) => (
-            <div key={group.key} className="space-y-1">
-              <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-[#7F78A8]">
-                {group.title}
-              </div>
-              {group.items.map((item) => {
-                const isActive = isRouteActive(item.path);
-                return (
-                  <Link
-                    key={item.path}
-                    to={item.path}
-                    className={cn(
-                      'group flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 font-medium text-sm border',
-                      isActive
-                        ? 'bg-[#4D3C82] border-[#8B85C9]/35 text-white font-bold shadow-[0_6px_18px_-10px_rgba(77,60,130,0.9)]'
-                        : 'border-transparent text-[#B9B3D6] hover:bg-[#1F183B] hover:text-white'
-                    )}
+          {groupedSections.map((group) => {
+            const isArchive = group.key === 'archive';
+            const visible = !isArchive || isArchiveOpen;
+            return (
+              <div key={group.key} className="space-y-1">
+                {isArchive ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsArchiveOpen((prev) => !prev)}
+                    className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest text-[#7F78A8] hover:text-[#CFC9E8] hover:bg-[#1F183B]/60 transition-colors cursor-pointer"
                   >
-                    <item.icon
+                    <span>{group.title}</span>
+                    <ChevronDown
                       className={cn(
-                        'w-4 h-4 shrink-0 transition-colors',
-                        isActive ? 'text-[#F0B775]' : 'text-[#8B85C9] group-hover:text-[#CFC9E8]'
+                        'w-3.5 h-3.5 transition-transform',
+                        isArchiveOpen && 'rotate-180'
                       )}
                     />
-                    <span className="truncate flex-1">{item.label}</span>
-                    {isActive && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#F0B775] shrink-0" />
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
+                  </button>
+                ) : (
+                  <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-[#7F78A8]">
+                    {group.title}
+                  </div>
+                )}
+                {visible &&
+                  group.items.map((item) => {
+                    const isActive = isRouteActive(item.path);
+                    return (
+                      <Link
+                        key={item.path}
+                        to={item.path}
+                        className={cn(
+                          'group flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 font-medium text-sm border',
+                          isActive
+                            ? 'bg-[#4D3C82] border-[#8B85C9]/35 text-white font-bold shadow-[0_6px_18px_-10px_rgba(77,60,130,0.9)]'
+                            : 'border-transparent text-[#B9B3D6] hover:bg-[#1F183B] hover:text-white'
+                        )}
+                      >
+                        <item.icon
+                          className={cn(
+                            'w-4 h-4 shrink-0 transition-colors',
+                            isActive ? 'text-[#F0B775]' : 'text-[#8B85C9] group-hover:text-[#CFC9E8]'
+                          )}
+                        />
+                        <span className="truncate flex-1">{item.label}</span>
+                        {isActive && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#F0B775] shrink-0" />
+                        )}
+                      </Link>
+                    );
+                  })}
+              </div>
+            );
+          })}
         </nav>
 
         {/* Sidebar Footer */}
@@ -607,40 +641,61 @@ export function AdminLayout() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
-              {groupedSections.map((group) => (
-                <div key={group.key} className="space-y-1">
-                  <div className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-[#7F78A8]">
-                    {group.title}
-                  </div>
-                  {group.items.map((item) => {
-                    const isActive = isRouteActive(item.path);
-                    return (
-                      <Link
-                        key={item.path}
-                        to={item.path}
-                        onClick={() => setIsDrawerOpen(false)}
-                        className={cn(
-                          'flex items-center gap-3 px-4 min-h-[46px] rounded-xl text-sm font-semibold transition-colors border',
-                          isActive
-                            ? 'bg-[#4D3C82] border-[#8B85C9]/35 text-white font-bold'
-                            : 'border-transparent text-[#CFC9E8] hover:bg-[#1F183B]'
-                        )}
+              {groupedSections.map((group) => {
+                const isArchive = group.key === 'archive';
+                const visible = !isArchive || isArchiveOpen;
+                return (
+                  <div key={group.key} className="space-y-1">
+                    {isArchive ? (
+                      <button
+                        type="button"
+                        onClick={() => setIsArchiveOpen((prev) => !prev)}
+                        className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest text-[#7F78A8] hover:text-[#CFC9E8] transition-colors cursor-pointer"
                       >
-                        <item.icon
+                        <span>{group.title}</span>
+                        <ChevronDown
                           className={cn(
-                            'w-4 h-4 shrink-0',
-                            isActive ? 'text-[#F0B775]' : 'text-[#8B85C9]'
+                            'w-3.5 h-3.5 transition-transform',
+                            isArchiveOpen && 'rotate-180'
                           )}
                         />
-                        <span className="truncate flex-1">{item.label}</span>
-                        {isActive && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#F0B775] shrink-0" />
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
-              ))}
+                      </button>
+                    ) : (
+                      <div className="px-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-[#7F78A8]">
+                        {group.title}
+                      </div>
+                    )}
+                    {visible &&
+                      group.items.map((item) => {
+                        const isActive = isRouteActive(item.path);
+                        return (
+                          <Link
+                            key={item.path}
+                            to={item.path}
+                            onClick={() => setIsDrawerOpen(false)}
+                            className={cn(
+                              'flex items-center gap-3 px-4 min-h-[46px] rounded-xl text-sm font-semibold transition-colors border',
+                              isActive
+                                ? 'bg-[#4D3C82] border-[#8B85C9]/35 text-white font-bold'
+                                : 'border-transparent text-[#CFC9E8] hover:bg-[#1F183B]'
+                            )}
+                          >
+                            <item.icon
+                              className={cn(
+                                'w-4 h-4 shrink-0',
+                                isActive ? 'text-[#F0B775]' : 'text-[#8B85C9]'
+                              )}
+                            />
+                            <span className="truncate flex-1">{item.label}</span>
+                            {isActive && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#F0B775] shrink-0" />
+                            )}
+                          </Link>
+                        );
+                      })}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="p-3.5 border-t border-[#8B85C9]/15 bg-[#100C20] pb-safe space-y-2.5">

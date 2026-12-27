@@ -18,7 +18,7 @@ export const EDUCATIONAL_FILE_RULES: Record<string, AllowedFileRule> = {
     category: 'pdf',
     canonicalMime: 'application/pdf',
     acceptedMimes: ['application/pdf', 'application/x-pdf', 'application/octet-stream', ''],
-    maxBytes: 1024 * 1024 * 1024, // 1 GB
+    maxBytes: 50 * 1024 * 1024, // 50 MB
   },
   '.docx': {
     extension: '.docx',
@@ -30,42 +30,42 @@ export const EDUCATIONAL_FILE_RULES: Record<string, AllowedFileRule> = {
       'application/octet-stream',
       '',
     ],
-    maxBytes: 100 * 1024 * 1024, // 100 MB
+    maxBytes: 15 * 1024 * 1024, // 15 MB
   },
   '.png': {
     extension: '.png',
     category: 'image',
     canonicalMime: 'image/png',
     acceptedMimes: ['image/png', 'application/octet-stream', ''],
-    maxBytes: 25 * 1024 * 1024, // 25 MB
+    maxBytes: 15 * 1024 * 1024, // 15 MB
   },
   '.jpg': {
     extension: '.jpg',
     category: 'image',
     canonicalMime: 'image/jpeg',
     acceptedMimes: ['image/jpeg', 'image/jpg', 'image/pjpeg', 'application/octet-stream', ''],
-    maxBytes: 25 * 1024 * 1024,
+    maxBytes: 15 * 1024 * 1024,
   },
   '.jpeg': {
     extension: '.jpeg',
     category: 'image',
     canonicalMime: 'image/jpeg',
     acceptedMimes: ['image/jpeg', 'image/jpg', 'image/pjpeg', 'application/octet-stream', ''],
-    maxBytes: 25 * 1024 * 1024,
+    maxBytes: 15 * 1024 * 1024,
   },
   '.webp': {
     extension: '.webp',
     category: 'image',
     canonicalMime: 'image/webp',
     acceptedMimes: ['image/webp', 'application/octet-stream', ''],
-    maxBytes: 25 * 1024 * 1024,
+    maxBytes: 15 * 1024 * 1024,
   },
   '.gif': {
     extension: '.gif',
     category: 'image',
     canonicalMime: 'image/gif',
     acceptedMimes: ['image/gif', 'application/octet-stream', ''],
-    maxBytes: 25 * 1024 * 1024,
+    maxBytes: 15 * 1024 * 1024,
   },
 };
 

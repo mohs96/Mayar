@@ -455,7 +455,7 @@ export function QuestionView() {
           </div>
 
           <div className="prose prose-slate dark:prose-invert prose-lg max-w-none prose-headings:font-cairo text-slate-900 dark:text-slate-100 leading-relaxed min-w-0 overflow-x-auto">
-            <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+            <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
               {normalizeMathMarkdown(localizedQuestionText)}
             </ReactMarkdown>
           </div>
@@ -504,7 +504,7 @@ export function QuestionView() {
                       {!isSubmitted && isSelected && <div className="w-2.5 h-2.5 bg-primary-500 rounded-full" />}
                     </div>
                     <div className="prose prose-sm max-w-none">
-                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMathMarkdown(displayOpt)}</ReactMarkdown>
+                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>{normalizeMathMarkdown(displayOpt)}</ReactMarkdown>
                     </div>
                   </div>
                 );
@@ -788,7 +788,7 @@ export function QuestionView() {
             <div className="space-y-3 max-h-80 overflow-y-auto mb-4 p-1 sm:p-2">
               {socraticMessages.map((m, idx) => (
                 <div key={idx} className={cn("p-3 rounded-xl text-sm", m.role === 'ai' ? "bg-white border border-primary-100 text-slate-800" : "bg-primary-600 text-white ms-6 sm:ms-8")}>
-                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{m.text}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>{m.text}</ReactMarkdown>
                 </div>
               ))}
               {isSocraticLoading && (

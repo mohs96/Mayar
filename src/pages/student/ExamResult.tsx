@@ -244,7 +244,7 @@ export function ExamResult() {
               {isExpanded && (
                 <div className="px-5 pb-5 pt-3 border-t border-slate-100 bg-white space-y-4">
                   <div className="prose prose-slate max-w-none font-medium text-slate-800 bg-slate-50 p-4 rounded-xl">
-                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                       {localizedQText}
                     </ReactMarkdown>
                   </div>
@@ -300,7 +300,7 @@ export function ExamResult() {
                         {t('exams.modelSolutionHeading')}
                       </h4>
                       <div className="prose prose-sm max-w-none text-slate-700">
-                        <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                        <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                           {localizedSol || localizedExp || ''}
                         </ReactMarkdown>
                       </div>

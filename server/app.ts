@@ -78,15 +78,22 @@ export function createApp(): express.Express {
     );
   }
 
-  // Upload routers mounted before JSON parser & global rate limiter
+  // Raw binary / upload routes mounted before global JSON parser so multipart/octet-stream stays untouched
   app.use('/api/uploads', uploadsRouter);
   app.use('/api/educational-files', educationalFilesRouter);
-  app.use('/api/curriculum-structurer', aiEndpointLimiter, curriculumStructurerRouter);
 
+  // Global JSON body parser & sanitization BEFORE all JSON-consuming routers (including curriculum-structurer)
   app.use(express.json({ limit: process.env.VERCEL ? '4mb' : '35mb' }));
-  app.use('/api', sanitizeIncomingPayloads);
+  app.use('/api', (req, res, next) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.includes('multipart/form-data') || ct.includes('application/octet-stream')) {
+      return next();
+    }
+    return sanitizeIncomingPayloads(req, res, next);
+  });
   app.use('/api', generalApiLimiter);
 
+  app.use('/api/curriculum-structurer', aiEndpointLimiter, curriculumStructurerRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/students', studentsRouter);
   app.use('/api/ai/tutor', aiEndpointLimiter, aiTutorRouter);
@@ -103,8 +110,15 @@ export function createApp(): express.Express {
   app.use('/api/supabase', supabaseRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/student-curriculum', studentCurriculumRouter);
-  app.use('/api/cortex', aiEndpointLimiter, cortexReasonRouter);
-  app.use('/api/studio', aiEndpointLimiter, miyarStudioRouter);
+
+  // Apply AI rate limiter strictly to actual AI generation endpoints (NOT /ingest/* or /audit/* or metadata routes)
+  app.post('/api/cortex/reason', aiEndpointLimiter);
+  app.post('/api/cortex/analyze', aiEndpointLimiter);
+  app.post('/api/cortex/proposals/generate', aiEndpointLimiter);
+  app.post('/api/studio/generate', aiEndpointLimiter);
+
+  app.use('/api/studio', miyarStudioRouter);
+  app.use('/api/cortex', cortexReasonRouter);
   app.use('/api/cortex', cortexIngestionRouter);
   app.use('/api/cortex', cortexRouter);
 

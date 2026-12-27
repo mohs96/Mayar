@@ -100,7 +100,7 @@ export function MathMarkdown({
       >
         <ReactMarkdown
           remarkPlugins={[remarkMath, remarkGfm]}
-          rehypePlugins={[rehypeKatex]}
+          rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}
           urlTransform={safeUrlTransform}
           components={INLINE_MARKDOWN_COMPONENTS}
         >
@@ -117,7 +117,7 @@ export function MathMarkdown({
     >
       <ReactMarkdown
         remarkPlugins={[remarkMath, remarkGfm]}
-        rehypePlugins={[rehypeKatex]}
+        rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}
         urlTransform={safeUrlTransform}
         components={SAFE_MARKDOWN_COMPONENTS}
       >

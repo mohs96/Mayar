@@ -177,7 +177,7 @@ export function AssignmentPlayer() {
 
           <div className="p-4 sm:p-6 md:p-8 flex-1 overflow-y-auto">
              <div className="prose prose-slate max-w-none mb-6 sm:mb-8 text-base sm:text-lg md:text-xl leading-relaxed text-slate-800">
-                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                   {getLocalizedField(currentQ.questionText, currentQ.questionTextEn, language)}
                 </ReactMarkdown>
              </div>
@@ -206,7 +206,7 @@ export function AssignmentPlayer() {
                        />
                      </div>
                      <div className="flex-1 min-w-0 prose prose-slate prose-sm sm:prose-base max-w-none text-slate-700">
-                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                          {displayOpt}
                        </ReactMarkdown>
                      </div>

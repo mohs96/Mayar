@@ -149,23 +149,11 @@ export function resolveActiveStorageProvider(
   let provider: ActiveStorageProvider = 'none';
   let fallbackActive = false;
 
-  if (preferredMode === 'supabase') {
-    provider = supabaseReady ? 'supabase' : 'none';
-  } else if (preferredMode === 'r2') {
-    if (r2Status.configured) {
-      provider = 'cloudflare_r2';
-    } else if (supabaseReady) {
-      // Explicit safety fallback only when caller didn't force strict failure
-      provider = 'none';
-    }
+  if (preferredMode === 'r2') {
+    provider = r2Status.configured ? 'cloudflare_r2' : 'none';
   } else {
-    // auto mode
-    if (r2Status.configured) {
-      provider = 'cloudflare_r2';
-    } else if (supabaseReady) {
-      provider = 'supabase';
-      fallbackActive = true;
-    }
+    // supabase / default mode: zero R2 dependency
+    provider = supabaseReady ? 'supabase' : 'none';
   }
 
   return {
@@ -258,8 +246,8 @@ export async function uploadBufferWithDriver(
     return {
       provider: 'supabase',
       bucket: uploaded.bucket || SUPABASE_BUCKET_DB_MARKER,
-      objectKey: uploaded.objectKey,
-      prefixedKey: encodeStorageKey('supabase', uploaded.objectKey),
+      objectKey: resolveSupabaseObjectPath(uploaded.objectKey),
+      prefixedKey: resolveSupabaseObjectPath(uploaded.objectKey),
       etag: uploaded.etag,
     };
   } catch (err) {
@@ -379,9 +367,9 @@ export async function createSignedUploadWithDriver(
     return {
       provider: 'supabase',
       uploadUrl: signedSb.signedUrl,
-      bucket: SUPABASE_BUCKET_DB_MARKER,
-      objectKey: signedSb.objectKey,
-      prefixedKey: encodeStorageKey('supabase', signedSb.objectKey),
+      bucket: SUPABASE_STORAGE_BUCKET,
+      objectKey: resolveSupabaseObjectPath(signedSb.objectKey),
+      prefixedKey: resolveSupabaseObjectPath(signedSb.objectKey),
       expiresInSeconds: signedSb.expiresInSeconds,
       expiresAt: signedSb.expiresAt,
       fallbackUsed,

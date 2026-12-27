@@ -510,7 +510,7 @@ export function TeacherGradingCenter() {
                   </div>
 
                   <div className="prose prose-sm max-w-none rtl text-slate-800 max-h-40 overflow-y-auto">
-                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                       {currentQuestion?.questionText || 'جاري تحميل نص السؤال...'}
                     </ReactMarkdown>
                   </div>
@@ -521,7 +521,7 @@ export function TeacherGradingCenter() {
                         عرض الحل النموذجي وسلم التنقيط المعتمد
                       </summary>
                       <div className="mt-2 p-3 bg-slate-50 rounded-lg text-slate-800 border border-slate-200 max-h-48 overflow-y-auto prose prose-xs rtl">
-                        <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                        <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                           {currentQuestion.solution}
                         </ReactMarkdown>
                       </div>

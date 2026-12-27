@@ -23,6 +23,7 @@ export const cortexReasonRouter = express.Router();
 const STUDIO_MODEL = 'gemini-helium';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Dedicated module-scope v1beta client for Gemini TTS (per @google/genai >= 3.0 rules)
 const audioAi = process.env.GEMINI_API_KEY
@@ -85,6 +86,7 @@ async function resolveTextbookDomain(
   supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
   textbookId: string
 ): Promise<{ title: string; domainProfile: DomainProfile } | null> {
+  if (!SAFE_UUID_RE.test(textbookId)) return null;
   const { data: book } = await supabase
     .from('textbooks')
     .select('id, title, subject_id')
@@ -93,7 +95,7 @@ async function resolveTextbookDomain(
   if (!book) return null;
 
   let domainProfile: DomainProfile = 'stem_math';
-  if ((book as any).subject_id) {
+  if ((book as any).subject_id && SAFE_UUID_RE.test(String((book as any).subject_id))) {
     const { data: subj } = await supabase
       .from('subjects')
       .select('domain_profile')

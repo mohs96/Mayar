@@ -20,6 +20,8 @@ import {
   fetchTextbookTree,
 } from '../../services/universalCurriculumService';
 import {
+  fetchLibraryPdfsForStudio,
+  fetchSignedPreviewUrlByFileId,
   fileToDataUrl,
   ingestSolutionsBatch,
   ingestTextbookBatch,
@@ -27,6 +29,7 @@ import {
   type RenderedPagePayload,
   type SolutionIngestMatchItem,
 } from '../../services/curriculumStudioService';
+import type { EducationalFileRecord } from '../../types/educationalFiles';
 import type {
   CurriculumCatalogResponse,
   TextbookUnitTreeNode,
@@ -51,6 +54,11 @@ export function AdminCurriculumStudio() {
   const [units, setUnits] = useState<TextbookUnitTreeNode[]>([]);
   const [targetUnitId, setTargetUnitId] = useState('');
   const [addModalKind, setAddModalKind] = useState<AddEntityKind | null>(null);
+
+  // Shared Library PDFs (reuse already-uploaded files without re-uploading)
+  const [libraryPdfs, setLibraryPdfs] = useState<EducationalFileRecord[]>([]);
+  const [selectedBookLibraryFileId, setSelectedBookLibraryFileId] = useState('');
+  const [selectedSolLibraryFileId, setSelectedSolLibraryFileId] = useState('');
 
   // Tab 1: Textbook Upload & Extraction state
   const [bookFile, setBookFile] = useState<File | null>(null);
@@ -112,8 +120,14 @@ export function AdminCurriculumStudio() {
     }
   };
 
+  const loadLibraryPdfs = async () => {
+    const files = await fetchLibraryPdfsForStudio();
+    setLibraryPdfs(files);
+  };
+
   useEffect(() => {
     void loadCatalog(false);
+    void loadLibraryPdfs();
   }, []);
 
   useEffect(() => {
@@ -137,6 +151,7 @@ export function AdminCurriculumStudio() {
 
   const handleBookFileSelected = async (file: File | null) => {
     setBookFile(file);
+    if (file) setSelectedBookLibraryFileId('');
     setBookSummary(null);
     setBookError(null);
     if (!file) {
@@ -155,35 +170,89 @@ export function AdminCurriculumStudio() {
     }
   };
 
+  const handleBookLibrarySelected = async (fileId: string) => {
+    setSelectedBookLibraryFileId(fileId);
+    setBookSummary(null);
+    setBookError(null);
+    if (!fileId) {
+      setBookTotalPages(0);
+      return;
+    }
+    setBookFile(null);
+    try {
+      const signed = await fetchSignedPreviewUrlByFileId(fileId);
+      const doc = await pdfjsLib.getDocument({
+        url: signed.url,
+        cMapUrl: PDFJS_CMAP_URL,
+        cMapPacked: true,
+      }).promise;
+      setBookTotalPages(doc.numPages);
+      setPageStart(1);
+      setPageEnd(Math.min(doc.numPages, 5));
+      await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
+    } catch (err: any) {
+      setBookTotalPages(0);
+      setBookError(err?.message || 'تعذر معاينة ملف المكتبة المحدد.');
+    }
+  };
+
   const handleStartTextbookIngestion = async () => {
     if (!textbookId) {
       setBookError('يرجى اختيار الكتاب أولاً من الشريط العلوي.');
       return;
     }
-    if (!bookFile) {
-      setBookError('يرجى اختيار ملف PDF للكتاب أولاً.');
+    if (!bookFile && !selectedBookLibraryFileId) {
+      setBookError('يرجى اختيار ملف PDF للكتاب أو تحديد ملف مرفوع مسبقاً من المكتبة.');
       return;
     }
 
     setBookRunning(true);
     setBookError(null);
     setBookSummary(null);
-    setBookProgressPct(5);
-    setBookProgress('جاري رفع الكتاب إلى مساحة التخزين الآمنة...');
+    setBookProgressPct(2);
+    setBookProgress('جاري تجهيز الكتاب...');
 
     try {
-      const uploaded = await uploadStudioFile({
-        file: bookFile,
-        textbookId,
-        category: 'textbook',
-      });
+      let sourceStorageKey: string | null = null;
+      let sourceFileId: string | null = null;
+      let sourceFileName = '';
+      let pdfDoc: any;
 
-      const buf = await bookFile.arrayBuffer();
-      const pdfDoc = await pdfjsLib.getDocument({
-        data: buf,
-        cMapUrl: PDFJS_CMAP_URL,
-        cMapPacked: true,
-      }).promise;
+      if (bookFile) {
+        const uploaded = await uploadStudioFile({
+          file: bookFile,
+          textbookId,
+          subjectName: selectedSubject?.title || 'الرياضيات (السادس العلمي)',
+          category: 'textbook',
+          onProgress: (prog) => {
+            setBookProgress(prog.stageLabel);
+            setBookProgressPct(Math.round(prog.percent * 0.45));
+          },
+        });
+        sourceStorageKey = uploaded.storageKey;
+        sourceFileId = uploaded.fileId;
+        sourceFileName = bookFile.name;
+        void loadLibraryPdfs();
+
+        const buf = await bookFile.arrayBuffer();
+        pdfDoc = await pdfjsLib.getDocument({
+          data: buf,
+          cMapUrl: PDFJS_CMAP_URL,
+          cMapPacked: true,
+        }).promise;
+      } else {
+        setBookProgress('جاري جلب الملف المرفوع مسبقاً من Supabase Storage...');
+        const signed = await fetchSignedPreviewUrlByFileId(selectedBookLibraryFileId);
+        sourceStorageKey = signed.storageKey || null;
+        sourceFileId = selectedBookLibraryFileId;
+        sourceFileName = signed.fileName || 'library-textbook.pdf';
+        setBookProgressPct(25);
+        pdfDoc = await pdfjsLib.getDocument({
+          url: signed.url,
+          cMapUrl: PDFJS_CMAP_URL,
+          cMapPacked: true,
+        }).promise;
+      }
 
       const start = Math.max(1, Math.min(pageStart, pdfDoc.numPages));
       const end = Math.max(start, Math.min(pageEnd, pdfDoc.numPages));
@@ -222,8 +291,12 @@ export function AdminCurriculumStudio() {
         setBookProgress(`جاري التفكيك البصري الذكي للصفحات ${batchNums.join('–')}...`);
         const res = await ingestTextbookBatch({
           textbookId,
-          sourceStorageKey: uploaded.storageKey,
-          sourceFileName: bookFile.name,
+          fileId: sourceFileId,
+          storageKey: sourceStorageKey,
+          sourceStorageKey,
+          sourceFileName,
+          pageStart: batchNums[0],
+          pageEnd: batchNums[batchNums.length - 1],
           pages: renderedPages,
         });
 
@@ -233,7 +306,7 @@ export function AdminCurriculumStudio() {
         totals.insertedChunks += res.summary.insertedChunks;
 
         const doneCount = batchEnd - start + 1;
-        setBookProgressPct(Math.round(15 + (doneCount / total) * 85));
+        setBookProgressPct(Math.round(45 + (doneCount / total) * 55));
       }
 
       await (pdfDoc as unknown as { destroy?: () => Promise<void> }).destroy?.();
@@ -252,8 +325,8 @@ export function AdminCurriculumStudio() {
       setSolError('يرجى اختيار الكتاب أولاً.');
       return;
     }
-    if (!solutionFiles.length) {
-      setSolError('يرجى اختيار ملف PDF أو صور لصفحات الحلول أولاً.');
+    if (!solutionFiles.length && !selectedSolLibraryFileId) {
+      setSolError('يرجى اختيار ملف PDF/صور للحلول أو تحديد ملف مرفوع مسبقاً من المكتبة.');
       return;
     }
 
@@ -261,7 +334,7 @@ export function AdminCurriculumStudio() {
     setSolError(null);
     setSolSummary(null);
     setSolMatches([]);
-    setSolProgress('جاري رفع ملف الحلول...');
+    setSolProgress('جاري تجهيز ملف الحلول...');
 
     const aggSummary = {
       solutionsExtracted: 0,
@@ -273,13 +346,76 @@ export function AdminCurriculumStudio() {
     };
     const allMatches: SolutionIngestMatchItem[] = [];
 
+    const processRenderedPages = async (
+      renderedPages: RenderedPagePayload[],
+      meta: { fileId: string | null; storageKey: string | null; fileName: string }
+    ) => {
+      for (let i = 0; i < renderedPages.length; i += 2) {
+        const slice = renderedPages.slice(i, i + 2);
+        setSolProgress(`جاري تفكيك ومطابقة الحلول (صفحات ${slice.map((p) => p.pageNumber).join('، ')})...`);
+        const res = await ingestSolutionsBatch({
+          textbookId,
+          unitId: targetUnitId || null,
+          fileId: meta.fileId,
+          storageKey: meta.storageKey,
+          sourceStorageKey: meta.storageKey,
+          sourceFileName: meta.fileName,
+          pageStart: slice[0]?.pageNumber,
+          pageEnd: slice[slice.length - 1]?.pageNumber,
+          pages: slice,
+        });
+
+        aggSummary.solutionsExtracted += res.summary.solutionsExtracted;
+        aggSummary.matchedCount += res.summary.matchedCount;
+        aggSummary.createdExtraExercises += res.summary.createdExtraExercises;
+        aggSummary.verifiedCount += res.summary.verifiedCount;
+        aggSummary.flaggedCount += res.summary.flaggedCount;
+        aggSummary.pendingCount += res.summary.pendingCount;
+        allMatches.push(...(res.results || []));
+      }
+    };
+
     try {
+      if (selectedSolLibraryFileId && !solutionFiles.length) {
+        const signed = await fetchSignedPreviewUrlByFileId(selectedSolLibraryFileId);
+        const doc = await pdfjsLib.getDocument({
+          url: signed.url,
+          cMapUrl: PDFJS_CMAP_URL,
+          cMapPacked: true,
+        }).promise;
+        const limit = Math.min(doc.numPages, 12);
+        const renderedPages: RenderedPagePayload[] = [];
+        for (let pageNum = 1; pageNum <= limit; pageNum++) {
+          setSolProgress(`جاري تصيير صفحة الحلول ${pageNum} من ${limit}...`);
+          const page = await doc.getPage(pageNum);
+          const img = await renderPdfPageToOptimizedImage(page, {
+            targetScale: 1.5,
+            maxDimensionPx: 1450,
+            jpegQuality: 0.85,
+          });
+          renderedPages.push({
+            pageNumber: pageNum,
+            mimeType: img.mimeType,
+            dataBase64: img.dataUrl,
+          });
+        }
+        await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
+        await processRenderedPages(renderedPages, {
+          fileId: selectedSolLibraryFileId,
+          storageKey: signed.storageKey || null,
+          fileName: signed.fileName || 'library-solutions.pdf',
+        });
+      }
+
       for (const file of solutionFiles) {
         const uploaded = await uploadStudioFile({
           file,
           textbookId,
+          subjectName: selectedSubject?.title || 'الرياضيات (السادس العلمي)',
           category: 'solutions',
+          onProgress: (prog) => setSolProgress(`${file.name}: ${prog.stageLabel} (${prog.percent}%)`),
         });
+        void loadLibraryPdfs();
 
         const renderedPages: RenderedPagePayload[] = [];
         if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
@@ -316,26 +452,11 @@ export function AdminCurriculumStudio() {
           });
         }
 
-        // Process 1–2 pages per request cleanly
-        for (let i = 0; i < renderedPages.length; i += 2) {
-          const slice = renderedPages.slice(i, i + 2);
-          setSolProgress(`جاري تفكيك ومطابقة الحلول (صفحات ${slice.map((p) => p.pageNumber).join('، ')})...`);
-          const res = await ingestSolutionsBatch({
-            textbookId,
-            unitId: targetUnitId || null,
-            sourceStorageKey: uploaded.storageKey,
-            sourceFileName: file.name,
-            pages: slice,
-          });
-
-          aggSummary.solutionsExtracted += res.summary.solutionsExtracted;
-          aggSummary.matchedCount += res.summary.matchedCount;
-          aggSummary.createdExtraExercises += res.summary.createdExtraExercises;
-          aggSummary.verifiedCount += res.summary.verifiedCount;
-          aggSummary.flaggedCount += res.summary.flaggedCount;
-          aggSummary.pendingCount += res.summary.pendingCount;
-          allMatches.push(...(res.results || []));
-        }
+        await processRenderedPages(renderedPages, {
+          fileId: uploaded.fileId,
+          storageKey: uploaded.storageKey,
+          fileName: file.name,
+        });
       }
 
       setSolSummary(aggSummary);
@@ -562,12 +683,12 @@ export function AdminCurriculumStudio() {
             <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#D3CCE6] bg-[#FAF9FE] px-6 py-10 text-center transition-colors hover:border-[#8B85C9] hover:bg-[#F4F1FA]">
               <FileUp className="mb-2.5 h-8 w-8 text-[#4D3C82]" />
               <span className="font-cairo text-sm font-bold text-[#231B42]">
-                {bookFile ? bookFile.name : 'اسحب ملف PDF للكتاب هنا أو اضغط للاختيار'}
+                {bookFile ? bookFile.name : 'اسحب ملف PDF للكتاب هنا أو اضغط للاختيار (حتى 50MB)'}
               </span>
               <span className="mt-1 text-xs text-[#6B6682]">
                 {bookTotalPages > 0
                   ? `تم اكتشاف ${bookTotalPages} صفحة داخل الملف`
-                  : 'يُحفظ الملف تلقائياً في مخزن Supabase الخاص'}
+                  : 'يُرفع مباشرةً من الحاسبة إلى Supabase Storage ويُحفظ تلقائياً في المكتبة'}
               </span>
               <input
                 type="file"
@@ -576,6 +697,26 @@ export function AdminCurriculumStudio() {
                 onChange={(e) => void handleBookFileSelected(e.target.files?.[0] || null)}
               />
             </label>
+
+            {libraryPdfs.length > 0 ? (
+              <div className="mt-4">
+                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">
+                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة
+                </label>
+                <select
+                  value={selectedBookLibraryFileId}
+                  onChange={(e) => void handleBookLibrarySelected(e.target.value)}
+                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+                >
+                  <option value="">-- اختر من مكتبة الملفات (دون إعادة الرفع) --</option>
+                  {libraryPdfs.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.title} ({f.original_filename})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
@@ -603,7 +744,7 @@ export function AdminCurriculumStudio() {
               <div className="flex items-end">
                 <button
                   type="button"
-                  disabled={bookRunning || !bookFile || !textbookId}
+                  disabled={bookRunning || (!bookFile && !selectedBookLibraryFileId) || !textbookId}
                   onClick={() => void handleStartTextbookIngestion()}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#4D3C82] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3E306B] disabled:opacity-50"
                 >
@@ -721,14 +862,41 @@ export function AdminCurriculumStudio() {
                 multiple
                 accept="application/pdf,image/jpeg,image/png,image/webp"
                 className="sr-only"
-                onChange={(e) => setSolutionFiles(Array.from(e.target.files || []))}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  setSolutionFiles(files);
+                  if (files.length) setSelectedSolLibraryFileId('');
+                }}
               />
             </label>
+
+            {libraryPdfs.length > 0 ? (
+              <div className="mt-4">
+                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">
+                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة
+                </label>
+                <select
+                  value={selectedSolLibraryFileId}
+                  onChange={(e) => {
+                    setSelectedSolLibraryFileId(e.target.value);
+                    if (e.target.value) setSolutionFiles([]);
+                  }}
+                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
+                >
+                  <option value="">-- اختر من مكتبة الملفات (دون إعادة الرفع) --</option>
+                  {libraryPdfs.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.title} ({f.original_filename})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             <div className="mt-5 flex justify-end">
               <button
                 type="button"
-                disabled={solRunning || !solutionFiles.length || !textbookId}
+                disabled={solRunning || (!solutionFiles.length && !selectedSolLibraryFileId) || !textbookId}
                 onClick={() => void handleStartSolutionsIngestion()}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#4D3C82] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3E306B] disabled:opacity-50"
               >

@@ -447,7 +447,7 @@ export function AdminEducationalFiles() {
 
     setIsUploadingQueue(false);
     if (uploadedCount > 0) {
-      setBannerSuccess(`تم فحص وتخزين (${uploadedCount}) ملف في Cloudflare R2 وتوثيقه في Supabase بنجاح.`);
+      setBannerSuccess(`تم فحص وتخزين (${uploadedCount}) ملف في Supabase Storage وتوثيقه في قاعدة البيانات بنجاح.`);
       await refreshFilesList();
     }
   };
@@ -536,7 +536,7 @@ export function AdminEducationalFiles() {
         }
       );
 
-      setBannerSuccess(`تم استبدال الملف "${target.title}" وتحديث الإصدار في R2 و Supabase بنجاح.`);
+      setBannerSuccess(`تم استبدال الملف "${target.title}" وتحديث الإصدار في Supabase Storage بنجاح.`);
       await refreshFilesList();
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
@@ -604,7 +604,7 @@ export function AdminEducationalFiles() {
       await educationalFilesService.deleteFile(file.id);
       setFiles((prev) => prev.filter((f) => f.id !== file.id));
       setConfirmDeleteId(null);
-      setBannerSuccess(`تم حذف الملف "${file.title}" نهائياً من Cloudflare R2 و Supabase.`);
+      setBannerSuccess(`تم حذف الملف "${file.title}" نهائياً من مساحة التخزين وقاعدة البيانات.`);
     } catch (err: any) {
       setBannerError(err?.message || 'تعذر حذف الملف.');
     } finally {
@@ -645,7 +645,7 @@ export function AdminEducationalFiles() {
             هيكلة المنهج ومستودع الملفات الآمن
           </h1>
           <p className="text-xs sm:text-sm text-white/80 max-w-2xl leading-relaxed">
-            نظّم فصول الرياضيات الستة ومواضيعها ومسائلها المحلولة وبطاقات القوانين، وارفع ملفات PDF وDOCX والصور مع تحويل تلقائي آمن إلى Supabase Storage عند تعذر R2.
+            نظّم فصول المنهج ومواضيعها ومسائلها المحلولة وبطاقات القوانين، وارفع ملفات PDF (حتى 50MB) وDOCX والصور مباشرةً إلى Supabase Storage.
           </p>
         </div>
 
@@ -1073,7 +1073,7 @@ export function AdminEducationalFiles() {
               اسحب وأفلت عدة ملفات هنا أو اضغط لاختيار الملفات
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              يتم فحص ترويسة الملفات وبصمة SHA-256 قبل التوثيق في Supabase والتخزين الخاص في Cloudflare R2
+              يتم فحص ترويسة الملفات وبصمة SHA-256 قبل الرفع المباشر إلى Supabase Storage والتوثيق في قاعدة البيانات
             </p>
           </div>
 
@@ -1112,7 +1112,7 @@ export function AdminEducationalFiles() {
                     ) : (
                       <Cloud className="w-4 h-4" />
                     )}
-                    <span>{isUploadingQueue ? 'جاري الرفع...' : 'بدء رفع الملفات إلى R2'}</span>
+                    <span>{isUploadingQueue ? 'جاري الرفع...' : 'بدء رفع الملفات إلى المكتبة'}</span>
                   </Button>
                 </div>
               </div>

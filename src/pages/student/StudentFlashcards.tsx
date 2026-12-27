@@ -637,7 +637,7 @@ export function StudentFlashcards() {
                       </button>
                     </div>
                     <div className="text-sm text-slate-800 leading-relaxed font-cairo">
-                      <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                      <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                         {aiResponse}
                       </ReactMarkdown>
                     </div>

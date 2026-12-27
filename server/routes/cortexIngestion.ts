@@ -8,8 +8,11 @@ import {
 } from '../middleware/platformAuth';
 import {
   createSignedDownloadWithDriver,
-  uploadBufferWithDriver,
 } from '../lib/storageDriver';
+import {
+  resolveSupabaseObjectPath,
+  SUPABASE_STORAGE_BUCKET,
+} from '../lib/supabaseStorage';
 import { extractMathSignature } from '../lib/mathSafeNormalizer';
 import { verifySolutionWithCas } from '../lib/casVerifier';
 import {
@@ -27,12 +30,7 @@ export const cortexIngestionRouter = express.Router();
 
 const staffOnly = [authenticatePlatformUser, requirePlatformRoles(['admin', 'teacher'])];
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
-const ALLOWED_UPLOAD_MIMES = new Set([
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-]);
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function requireSupabase(res: Response) {
   const client = getSupabaseAdminClient();
@@ -86,7 +84,28 @@ function normalizePageInputs(rawPages: unknown): VisionPageInput[] {
   return out;
 }
 
+async function resolveStorageKeyFromFileId(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  fileId: string
+): Promise<{ storageKey: string; fileName: string; mimeType: string } | null> {
+  if (!SAFE_UUID_RE.test(fileId)) return null;
+  const { data } = await supabase
+    .from('educational_files')
+    .select('id, original_filename, mime_type, r2_object_key, r2_bucket, storage_provider')
+    .eq('id', fileId)
+    .maybeSingle();
+  if (!data) return null;
+  const rawKey = String((data as any).r2_object_key || '').trim();
+  if (!rawKey) return null;
+  return {
+    storageKey: resolveSupabaseObjectPath(rawKey),
+    fileName: String((data as any).original_filename || 'document.pdf'),
+    mimeType: String((data as any).mime_type || 'application/pdf').toLowerCase(),
+  };
+}
+
 async function resolveTextbookContext(supabase: NonNullable<ReturnType<typeof getSupabaseAdminClient>>, textbookId: string) {
+  if (!SAFE_UUID_RE.test(textbookId)) return null;
   const { data: book } = await supabase
     .from('textbooks')
     .select('id, title, subject_id, grade_id')
@@ -109,76 +128,25 @@ async function resolveTextbookContext(supabase: NonNullable<ReturnType<typeof ge
 }
 
 /**
- * POST /api/cortex/ingest/upload
- * Uploads a PDF or image to Phase 1 storage driver (prefers Supabase Storage private bucket)
- * using JSON base64 payload (size-bounded for serverless) OR raw binary header hints.
+ * POST /api/cortex/ingest/upload (DEPRECATED / RETIRED)
+ * Raw base64 uploads through serverless routes hit Vercel 4.5MB payload limits.
+ * All uploads MUST go through the unified direct-to-Supabase signed upload flow.
  */
 cortexIngestionRouter.post(
   '/ingest/upload',
   ...staffOnly,
-  async (req: PlatformAuthenticatedRequest, res: Response) => {
-    const supabase = requireSupabase(res);
-    if (!supabase) return;
-
-    try {
-      const fileName = String(req.body?.fileName || 'document.pdf').trim().slice(0, 180);
-      const mimeType = String(req.body?.mimeType || 'application/pdf').trim().toLowerCase();
-      const rawBase64 = String(req.body?.dataBase64 || '').trim();
-      const category = String(req.body?.category || 'textbook').trim() === 'solutions' ? 'solutions' : 'textbook';
-      const textbookId = String(req.body?.textbookId || 'general').trim();
-
-      if (!ALLOWED_UPLOAD_MIMES.has(mimeType)) {
-        return res.status(400).json({ error: 'نوع الملف غير مدعوم. المسموح: PDF أو صور JPEG/PNG/WebP.' });
-      }
-      if (!rawBase64) {
-        return res.status(400).json({ error: 'محتوى الملف مفقود.' });
-      }
-
-      const idx = rawBase64.indexOf('base64,');
-      const cleanB64 = idx >= 0 ? rawBase64.slice(idx + 7) : rawBase64;
-      const buffer = Buffer.from(cleanB64, 'base64');
-      if (buffer.length === 0 || buffer.length > 25 * 1024 * 1024) {
-        return res.status(400).json({ error: 'حجم الملف خارج النطاق المسموح (الحد الأقصى 25 ميجابايت).' });
-      }
-
-      const ext =
-        mimeType === 'application/pdf'
-          ? 'pdf'
-          : mimeType === 'image/png'
-            ? 'png'
-            : mimeType === 'image/webp'
-              ? 'webp'
-              : 'jpg';
-      const safeName = fileName
-        .replace(/[^\w.\-\u0600-\u06FF]+/g, '_')
-        .slice(0, 120) || `studio_${crypto.randomBytes(4).toString('hex')}.${ext}`;
-      const safeBook = SAFE_ID_RE.test(textbookId) ? textbookId : 'general';
-
-      const uploaded = await uploadBufferWithDriver(supabase, {
-        buffer,
-        mimeType,
-        category: mimeType === 'application/pdf' ? 'pdf' : 'image',
-        subjectName: `studio-${safeBook}-${category}`,
-        sanitizedFileName: `${Date.now()}_${safeName}`,
-        forceProvider: 'supabase',
-      });
-
-      return res.json({
-        storageKey: uploaded.prefixedKey,
-        provider: uploaded.provider,
-        fileName,
-        mimeType,
-        sizeBytes: buffer.length,
-      });
-    } catch (err) {
-      return sendIngestionError(res, err, 'تعذر رفع الملف إلى مساحة التخزين.', 'upload');
-    }
+  (_req: PlatformAuthenticatedRequest, res: Response) => {
+    return res.status(410).json({
+      code: 'USE_UNIFIED_UPLOAD',
+      error:
+        'تم إيقاف الرفع المباشر عبر هذا المسار. استخدم مسار الرفع الموحّد إلى Supabase Storage (/api/educational-files/presign-upload ثم PUT المباشر ثم /api/educational-files/confirm-upload).',
+    });
   }
 );
 
 /**
- * GET /api/cortex/ingest/file-url?key=...
- * Returns a short-lived signed preview URL for side-by-side audit PDF/image viewing.
+ * GET /api/cortex/ingest/file-url?key=... OR ?fileId=...
+ * Returns a short-lived signed preview URL for side-by-side audit PDF/image viewing or client-side rendering.
  */
 cortexIngestionRouter.get(
   '/ingest/file-url',
@@ -187,20 +155,39 @@ cortexIngestionRouter.get(
     const supabase = requireSupabase(res);
     if (!supabase) return;
 
-    const key = String(req.query.key || '').trim();
+    const fileId = String(req.query.fileId || '').trim();
+    let key = String(req.query.key || '').trim();
+    let hintMimeType: string | undefined;
+    let hintFileName: string | undefined;
+
+    if (fileId) {
+      if (!SAFE_UUID_RE.test(fileId)) {
+        return res.status(400).json({ error: 'معرّف الملف (fileId) غير صالح.' });
+      }
+      const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+      if (!resolved) {
+        return res.status(404).json({ error: 'الملف غير موجود في مكتبة الملفات.' });
+      }
+      key = resolved.storageKey;
+      hintMimeType = resolved.mimeType;
+      hintFileName = resolved.fileName;
+    }
+
     if (!key || key.length > 500 || key.includes('..')) {
       return res.status(400).json({ error: 'مفتاح الملف غير صالح.' });
     }
 
     try {
-      const mimeType = /\.png$/i.test(key)
-        ? 'image/png'
-        : /\.webp$/i.test(key)
-          ? 'image/webp'
-          : /\.(jpg|jpeg)$/i.test(key)
-            ? 'image/jpeg'
-            : 'application/pdf';
-      const fileName = key.split('/').pop() || 'document.pdf';
+      const mimeType =
+        hintMimeType ||
+        (/\.png$/i.test(key)
+          ? 'image/png'
+          : /\.webp$/i.test(key)
+            ? 'image/webp'
+            : /\.(jpg|jpeg)$/i.test(key)
+              ? 'image/jpeg'
+              : 'application/pdf');
+      const fileName = hintFileName || key.split('/').pop() || 'document.pdf';
       const signed = await createSignedDownloadWithDriver(supabase, {
         objectKey: key,
         fileName,
@@ -211,6 +198,9 @@ cortexIngestionRouter.get(
       return res.json({
         url: signed.url,
         provider: signed.provider,
+        storageKey: resolveSupabaseObjectPath(key),
+        fileName,
+        mimeType,
         expiresInSeconds: 1800,
       });
     } catch (err) {
@@ -221,7 +211,8 @@ cortexIngestionRouter.get(
 
 /**
  * POST /api/cortex/ingest/textbook
- * Mode A: Extract units, problem sets, exercises, and grounded source_chunks from rendered page images.
+ * Mode A: Extract units, problem sets, exercises, and grounded source_chunks from rendered page images
+ * (or directly downloaded image bytes from Supabase Storage via storageKey/fileId).
  */
 cortexIngestionRouter.post(
   '/ingest/textbook',
@@ -231,20 +222,65 @@ cortexIngestionRouter.post(
     if (!supabase) return;
 
     const textbookId = String(req.body?.textbookId || '').trim();
-    if (!SAFE_ID_RE.test(textbookId)) {
-      return res.status(400).json({ error: 'معرّف الكتاب غير صالح.' });
+    if (!SAFE_UUID_RE.test(textbookId)) {
+      return res.status(400).json({ error: 'معرّف الكتاب غير صالح (يجب أن يكون بصيغة UUID).' });
     }
 
-    const pages = normalizePageInputs(req.body?.pages);
-    if (!pages.length) {
-      return res.status(400).json({ error: 'يرجى إرسال صورة صفحة واحدة على الأقل للتفكيك البصري.' });
+    const fileId = String(req.body?.fileId || '').trim() || null;
+    if (fileId && !SAFE_UUID_RE.test(fileId)) {
+      return res.status(400).json({ error: 'معرّف الملف (fileId) غير صالح.' });
     }
 
-    const sourceStorageKey = String(req.body?.sourceStorageKey || '').trim() || null;
-    const sourceFileName = String(req.body?.sourceFileName || '').trim() || null;
+    let sourceStorageKey =
+      resolveSupabaseObjectPath(String(req.body?.storageKey || req.body?.sourceStorageKey || '').trim()) || null;
+    let sourceFileName = String(req.body?.sourceFileName || '').trim() || null;
+    let pages = normalizePageInputs(req.body?.pages);
     const publishImmediately = Boolean(req.body?.publishImmediately);
 
     try {
+      if (!sourceStorageKey && fileId) {
+        const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+        if (resolved) {
+          sourceStorageKey = resolved.storageKey;
+          if (!sourceFileName) sourceFileName = resolved.fileName;
+        }
+      }
+
+      // If client did not send pre-rendered page images, try downloading directly from Supabase Storage
+      if (!pages.length && sourceStorageKey) {
+        const cleanPath = resolveSupabaseObjectPath(sourceStorageKey);
+        const { data: blob, error: dlErr } = await supabase.storage
+          .from(SUPABASE_STORAGE_BUCKET)
+          .download(cleanPath);
+        if (dlErr || !blob) {
+          return res.status(404).json({
+            error: 'تعذر تحميل الملف من Supabase Storage. تأكد من صحة storageKey أو أعد رفع الملف.',
+            debugCode: 'STORAGE_DOWNLOAD_FAILED',
+          });
+        }
+        const mime = String(blob.type || '').toLowerCase();
+        if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          pages = [
+            {
+              pageNumber: Math.max(1, Number(req.body?.pageStart || 1)),
+              mimeType: mime as VisionPageInput['mimeType'],
+              dataBase64: `data:${mime};base64,${buf.toString('base64')}`,
+            },
+          ];
+        } else {
+          return res.status(400).json({
+            code: 'PDF_RENDER_REQUIRED',
+            error:
+              'يرجى إرسال دفعات صفحات PDF المصوّرة (pages) ضمن النطاق المطلوب (pageStart..pageEnd) لضمان دقة الرؤية البصرية وتفادي حد 4.5MB على Vercel.',
+          });
+        }
+      }
+
+      if (!pages.length) {
+        return res.status(400).json({ error: 'يرجى إرسال صورة صفحة واحدة على الأقل أو تمرير storageKey/fileId.' });
+      }
+
       const ctx = await resolveTextbookContext(supabase, textbookId);
       if (!ctx) {
         return res.status(404).json({ error: 'الكتاب المحدد غير موجود.' });
@@ -523,20 +559,68 @@ cortexIngestionRouter.post(
     if (!supabase) return;
 
     const textbookId = String(req.body?.textbookId || '').trim();
-    if (!SAFE_ID_RE.test(textbookId)) {
-      return res.status(400).json({ error: 'معرّف الكتاب غير صالح.' });
+    if (!SAFE_UUID_RE.test(textbookId)) {
+      return res.status(400).json({ error: 'معرّف الكتاب غير صالح (يجب أن يكون بصيغة UUID).' });
     }
 
     const unitId = String(req.body?.unitId || '').trim() || null;
-    const pages = normalizePageInputs(req.body?.pages);
-    if (!pages.length) {
-      return res.status(400).json({ error: 'يرجى إرسال صورة صفحة حلول واحدة على الأقل.' });
+    if (unitId && !SAFE_UUID_RE.test(unitId)) {
+      return res.status(400).json({ error: 'معرّف الفصل (unitId) غير صالح.' });
     }
 
-    const sourceStorageKey = String(req.body?.sourceStorageKey || '').trim() || null;
-    const sourceFileName = String(req.body?.sourceFileName || '').trim() || null;
+    const fileId = String(req.body?.fileId || '').trim() || null;
+    if (fileId && !SAFE_UUID_RE.test(fileId)) {
+      return res.status(400).json({ error: 'معرّف الملف (fileId) غير صالح.' });
+    }
+
+    let sourceStorageKey =
+      resolveSupabaseObjectPath(String(req.body?.storageKey || req.body?.sourceStorageKey || '').trim()) || null;
+    let sourceFileName = String(req.body?.sourceFileName || '').trim() || null;
+    let pages = normalizePageInputs(req.body?.pages);
 
     try {
+      if (!sourceStorageKey && fileId) {
+        const resolved = await resolveStorageKeyFromFileId(supabase, fileId);
+        if (resolved) {
+          sourceStorageKey = resolved.storageKey;
+          if (!sourceFileName) sourceFileName = resolved.fileName;
+        }
+      }
+
+      if (!pages.length && sourceStorageKey) {
+        const cleanPath = resolveSupabaseObjectPath(sourceStorageKey);
+        const { data: blob, error: dlErr } = await supabase.storage
+          .from(SUPABASE_STORAGE_BUCKET)
+          .download(cleanPath);
+        if (dlErr || !blob) {
+          return res.status(404).json({
+            error: 'تعذر تحميل ملف الحلول من Supabase Storage.',
+            debugCode: 'STORAGE_DOWNLOAD_FAILED',
+          });
+        }
+        const mime = String(blob.type || '').toLowerCase();
+        if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          pages = [
+            {
+              pageNumber: Math.max(1, Number(req.body?.pageStart || 1)),
+              mimeType: mime as VisionPageInput['mimeType'],
+              dataBase64: `data:${mime};base64,${buf.toString('base64')}`,
+            },
+          ];
+        } else {
+          return res.status(400).json({
+            code: 'PDF_RENDER_REQUIRED',
+            error:
+              'يرجى إرسال دفعات صفحات PDF المصوّرة (pages) ضمن النطاق المطلوب لضمان دقة استخراج الحلول وتفادي حد 4.5MB على Vercel.',
+          });
+        }
+      }
+
+      if (!pages.length) {
+        return res.status(400).json({ error: 'يرجى إرسال صورة صفحة حلول واحدة على الأقل.' });
+      }
+
       const ctx = await resolveTextbookContext(supabase, textbookId);
       if (!ctx) {
         return res.status(404).json({ error: 'الكتاب المحدد غير موجود.' });

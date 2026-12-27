@@ -183,7 +183,7 @@ export function AdminLessonEditor() {
                 {formData.content ? (
                   <ReactMarkdown 
                     remarkPlugins={[remarkMath, remarkGfm]}
-                    rehypePlugins={[rehypeKatex]}
+                    rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}
                   >
                     {formData.content}
                   </ReactMarkdown>

@@ -232,7 +232,7 @@ export function TutorPracticePanel({
                 </div>
 
                 <div className="prose prose-sm max-w-none text-slate-900 font-medium rtl">
-                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                     {q.questionText}
                   </ReactMarkdown>
                 </div>
@@ -251,7 +251,7 @@ export function TutorPracticePanel({
                             : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                        <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                           {opt}
                         </ReactMarkdown>
                       </button>
@@ -308,7 +308,7 @@ export function TutorPracticePanel({
 
                     {submitted.explanation && (
                       <div className="prose prose-xs max-w-none rtl">
-                        <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                        <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                           {submitted.explanation}
                         </ReactMarkdown>
                       </div>
@@ -402,7 +402,7 @@ export function TutorPracticePanel({
                 <div className="p-2.5 rounded-lg bg-white border border-slate-200">
                   <span className="font-bold text-slate-700 block mb-1">التصحيح المنهجي:</span>
                   <div className="prose prose-xs max-w-none rtl">
-                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                       {stepResult.correctionStep}
                     </ReactMarkdown>
                   </div>

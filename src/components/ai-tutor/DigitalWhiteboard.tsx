@@ -221,7 +221,7 @@ export function DigitalWhiteboard({
                         <p>{cmd.text}</p>
                         {cmd.latex && (
                           <div className="bg-slate-950/90 rounded-md px-3 py-2 border border-slate-800 overflow-x-auto" dir="ltr">
-                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                               {`$$${cmd.latex}$$`}
                             </ReactMarkdown>
                           </div>

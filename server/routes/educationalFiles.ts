@@ -33,10 +33,12 @@ import {
   getPreferredStorageMode,
   headObjectInSupabaseStorage,
   isSupabaseStoredFile,
+  resolveSupabaseObjectPath,
   SUPABASE_BUCKET_DB_MARKER,
+  SUPABASE_STORAGE_BUCKET,
   uploadBufferToSupabaseStorage,
 } from '../lib/supabaseStorage';
-import { getStorageDriverStatus } from '../lib/storageDriver';
+import { getStorageDriverStatus, headObjectWithDriver } from '../lib/storageDriver';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
   authenticatePlatformUser,
@@ -275,6 +277,7 @@ interface PresignUploadTokenPayload {
   description: string | null;
   subjectId: string | null;
   subjectName: string;
+  textbookId: string | null;
   chapterId: string | null;
   chapterName: string | null;
   unitId: string | null;
@@ -293,10 +296,217 @@ interface PresignUploadTokenPayload {
 
 function getPresignSigningSecret(): Buffer {
   const secret =
-    String(process.env.R2_SECRET_ACCESS_KEY || '').trim() ||
+    String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
     String(process.env.SUPABASE_SECRET_KEY || '').trim() ||
-    crypto.randomBytes(32).toString('hex');
+    String(process.env.R2_SECRET_ACCESS_KEY || '').trim() ||
+    String(process.env.SESSION_SECRET || '').trim() ||
+    String(process.env.FIREBASE_PRIVATE_KEY || '').trim() ||
+    'miyar-presign-ephemeral-fallback';
   return crypto.createHash('sha256').update(`mear-presign:${secret}`).digest();
+}
+
+function cleanOptionalUuid(raw: unknown): string | null {
+  const val = String(raw ?? '').trim();
+  return val && SAFE_UUID_RE.test(val) ? val : null;
+}
+
+async function insertEducationalFileRecordWithFallback(
+  supabaseAdmin: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  params: {
+    title: string;
+    description: string | null;
+    subjectId: string | null;
+    subjectName: string;
+    textbookId: string | null;
+    chapterId: string | null;
+    chapterName: string | null;
+    unitId: string | null;
+    lessonId: string | null;
+    lectureName: string | null;
+    topic: string;
+    sourceType: string;
+    sourceName: string;
+    originalFileName: string;
+    sanitizedFileName: string;
+    pageNumber: number | null;
+    pageRange: string | null;
+    fileCategory: EducationalFileCategory;
+    fileExtension: string;
+    canonicalMime: string;
+    sizeBytes: number;
+    checksumSha256: string | null;
+    integrityVerified: boolean;
+    storageProvider: 'supabase' | 'cloudflare_r2';
+    r2Bucket: string;
+    rawObjectKey: string;
+    r2Etag: string | null;
+    visibility: 'private' | 'published' | 'archived';
+    actorUid: string;
+    actorRole: 'teacher' | 'admin';
+    uploaderName: string | null;
+    supabaseUserId: string | null;
+    auditMetadata: Record<string, unknown>;
+  }
+): Promise<{ row: Record<string, any> | null; error: any | null }> {
+  const safeSubjectId = cleanOptionalUuid(params.subjectId);
+  const safeTextbookId = cleanOptionalUuid(params.textbookId);
+  const cleanKey = resolveSupabaseObjectPath(params.rawObjectKey);
+
+  // Attempt canonical RPC first (atomic file insert + audit log)
+  const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
+    'edu_file_create_with_audit',
+    {
+      p_title: params.title,
+      p_description: params.description,
+      p_subject_id: safeSubjectId,
+      p_subject_name: params.subjectName,
+      p_chapter_id: params.chapterId,
+      p_chapter_name: params.chapterName,
+      p_unit_id: params.unitId,
+      p_lesson_id: params.lessonId,
+      p_lecture_name: params.lectureName,
+      p_topic: params.topic,
+      p_source_type: params.sourceType,
+      p_source_name: params.sourceName,
+      p_original_filename: params.originalFileName,
+      p_sanitized_filename: params.sanitizedFileName,
+      p_page_number: params.pageNumber,
+      p_page_range: params.pageRange,
+      p_file_category: params.fileCategory,
+      p_file_extension: params.fileExtension,
+      p_mime_type: params.canonicalMime,
+      p_size_bytes: params.sizeBytes,
+      p_checksum_sha256: params.checksumSha256,
+      p_integrity_verified: params.integrityVerified,
+      p_r2_bucket: params.r2Bucket,
+      p_r2_object_key: cleanKey,
+      p_r2_etag: params.r2Etag,
+      p_visibility: params.visibility,
+      p_actor_uid: params.actorUid,
+      p_actor_role: params.actorRole,
+      p_uploader_name: params.uploaderName,
+      p_uploaded_by_supabase_id: params.supabaseUserId,
+      p_audit_metadata: params.auditMetadata,
+    }
+  );
+
+  const rpcRow =
+    rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
+      ? (rawInsertedRow as Record<string, any>)
+      : null;
+
+  if (!rpcErr && rpcRow?.id) {
+    // Best-effort link of optional textbook_id / storage_key / storage_bucket columns
+    const optionalPatch: Record<string, any> = {};
+    if (safeTextbookId) optionalPatch.textbook_id = safeTextbookId;
+    if (params.storageProvider === 'supabase') {
+      optionalPatch.storage_provider = 'supabase';
+      optionalPatch.storage_bucket = SUPABASE_STORAGE_BUCKET;
+      optionalPatch.storage_key = cleanKey;
+    }
+    if (Object.keys(optionalPatch).length > 0) {
+      await supabaseAdmin
+        .from('educational_files')
+        .update(optionalPatch)
+        .eq('id', rpcRow.id)
+        .then(() => undefined, () => undefined);
+    }
+    return { row: { ...rpcRow, ...optionalPatch }, error: null };
+  }
+
+  const errCode = String(rpcErr?.code || '').toUpperCase();
+  const shouldFallbackDirectInsert =
+    errCode === 'PGRST202' ||
+    errCode === '42883' ||
+    errCode === 'PGRST204' ||
+    errCode === '42703' ||
+    errCode === '22P02' ||
+    !rpcRow?.id;
+
+  if (!shouldFallbackDirectInsert) {
+    return { row: null, error: rpcErr };
+  }
+
+  const directRow: Record<string, any> = {
+    id: crypto.randomUUID(),
+    title: params.title,
+    description: params.description,
+    subject_id: safeSubjectId,
+    subject_name: params.subjectName,
+    textbook_id: safeTextbookId,
+    chapter_id: params.chapterId,
+    chapter_name: params.chapterName,
+    unit_id: params.unitId,
+    lesson_id: params.lessonId,
+    lecture_name: params.lectureName,
+    topic: params.topic,
+    source_type: params.sourceType,
+    source_name: params.sourceName,
+    original_filename: params.originalFileName,
+    sanitized_filename: params.sanitizedFileName,
+    page_number: params.pageNumber,
+    page_range: params.pageRange,
+    file_category: params.fileCategory,
+    file_extension: params.fileExtension,
+    mime_type: params.canonicalMime,
+    size_bytes: params.sizeBytes,
+    checksum_sha256: params.checksumSha256,
+    integrity_verified: params.integrityVerified,
+    storage_provider: params.storageProvider,
+    storage_bucket:
+      params.storageProvider === 'supabase' ? SUPABASE_STORAGE_BUCKET : params.r2Bucket,
+    storage_key: cleanKey,
+    r2_bucket: params.r2Bucket,
+    r2_object_key: cleanKey,
+    r2_etag: params.r2Etag,
+    is_private: true,
+    visibility: params.visibility,
+    version: 1,
+    uploaded_by_uid: params.actorUid,
+    uploader_name: params.uploaderName,
+    uploader_role: params.actorRole,
+    uploaded_by_supabase_id: params.supabaseUserId,
+  };
+
+  let attemptRow = { ...directRow };
+  let lastError: any = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data: inserted, error: insertErr } = await supabaseAdmin
+      .from('educational_files')
+      .insert(attemptRow)
+      .select('*')
+      .single();
+
+    if (!insertErr && inserted) {
+      await writeEducationalFileAuditLog(supabaseAdmin, {
+        file_id: inserted.id,
+        file_version: 1,
+        action: 'UPLOAD',
+        actor_uid: params.actorUid,
+        actor_role: params.actorRole,
+        new_object_key: cleanKey,
+        metadata: params.auditMetadata,
+      }).catch(() => undefined);
+      return { row: inserted as Record<string, any>, error: null };
+    }
+
+    lastError = insertErr;
+    const iCode = String(insertErr?.code || '').toUpperCase();
+    const iMsg = String(insertErr?.message || '');
+    const colMatch =
+      iMsg.match(/Could not find the '([^']+)' column/i) ||
+      iMsg.match(/column "([^"]+)" of relation/i);
+    if ((iCode === 'PGRST204' || iCode === '42703') && colMatch?.[1]) {
+      const missingCol = colMatch[1];
+      if (['textbook_id', 'storage_bucket', 'storage_key', 'storage_provider', 'uploaded_by_supabase_id', 'r2_etag'].includes(missingCol)) {
+        delete attemptRow[missingCol];
+        continue;
+      }
+    }
+    break;
+  }
+
+  return { row: null, error: lastError || rpcErr };
 }
 
 function signPresignToken(payload: PresignUploadTokenPayload): string {
@@ -430,10 +640,15 @@ export function validateStoredFileForSignedUrl(
     return { ok: false, reason: 'object_not_private' };
   }
   if (isSb) {
-    if (fileRow.r2_bucket && fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER && fileRow.r2_bucket !== expectedBucket) {
+    if (
+      fileRow.r2_bucket &&
+      fileRow.r2_bucket !== SUPABASE_BUCKET_DB_MARKER &&
+      fileRow.r2_bucket !== SUPABASE_STORAGE_BUCKET &&
+      fileRow.r2_bucket !== expectedBucket
+    ) {
       return { ok: false, reason: 'bucket_mismatch' };
     }
-    const rawKey = String(fileRow.r2_object_key || '');
+    const rawKey = String(fileRow.r2_object_key || fileRow.storage_key || '');
     if (!rawKey || (!rawKey.startsWith('sb://') && !isValidR2ObjectKey(rawKey))) {
       return { ok: false, reason: 'invalid_object_key' };
     }
@@ -1043,6 +1258,13 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       if (fileBuffer.length <= 0) {
         return res.status(400).json({ error: 'تعذر فك ترميز الملف المرفوع.' });
       }
+      if (fileBuffer.length > 4 * 1024 * 1024) {
+        return res.status(413).json({
+          code: 'USE_PRESIGNED_UPLOAD',
+          error:
+            'الرفع المباشر عبر الخادم مخصص للملفات الأصغر من 4 ميجابايت فقط. يرجى استخدام الرفع المباشر الموقّع إلى Supabase Storage.',
+        });
+      }
 
       const validation = validateDeclaredFile({
         fileName: String(body.fileName || ''),
@@ -1198,52 +1420,49 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         const safeSupabaseUserId =
           user.supabaseUserId && SAFE_UUID_RE.test(user.supabaseUserId) ? user.supabaseUserId : null;
 
-        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
-          'edu_file_create_with_audit',
+        const { row: insertedRow, error: insertErr } = await insertEducationalFileRecordWithFallback(
+          supabaseAdmin,
           {
-            p_title: title,
-            p_description: cleanNullableText(body.description, 1000),
-            p_subject_id: cleanNullableText(body.subjectId, 120),
-            p_subject_name: subjectName,
-            p_chapter_id: cleanNullableText(body.chapterId, 120),
-            p_chapter_name: cleanNullableText(body.chapterName, 160),
-            p_unit_id: cleanNullableText(body.unitId, 120),
-            p_lesson_id: cleanNullableText(body.lessonId, 120),
-            p_lecture_name: cleanNullableText(body.lectureName, 160),
-            p_topic: topic,
-            p_source_type: sourceType,
-            p_source_name: sourceName,
-            p_original_filename: validation.originalFileName,
-            p_sanitized_filename: validation.sanitizedFileName,
-            p_page_number: parsePageNumber(body.pageNumber),
-            p_page_range: cleanNullableText(body.pageRange, 60),
-            p_file_category: validation.rule.category,
-            p_file_extension: validation.rule.extension,
-            p_mime_type: validation.rule.canonicalMime,
-            p_size_bytes: fileBuffer.length,
-            p_checksum_sha256: checksumSha256,
-            p_integrity_verified: true,
-            p_r2_bucket: uploaded.bucket,
-            p_r2_object_key: uploaded.objectKey,
-            p_r2_etag: uploaded.etag,
-            p_visibility: visibility,
-            p_actor_uid: user.uid,
-            p_actor_role: actorRole,
-            p_uploader_name: cleanNullableText(user.displayName, 160),
-            p_uploaded_by_supabase_id: safeSupabaseUserId,
-            p_audit_metadata: safeAuditMetadata,
+            title,
+            description: cleanNullableText(body.description, 1000),
+            subjectId: cleanOptionalUuid(body.subjectId),
+            subjectName,
+            textbookId: cleanOptionalUuid(body.textbookId),
+            chapterId: cleanNullableText(body.chapterId, 120),
+            chapterName: cleanNullableText(body.chapterName, 160),
+            unitId: cleanNullableText(body.unitId, 120),
+            lessonId: cleanNullableText(body.lessonId, 120),
+            lectureName: cleanNullableText(body.lectureName, 160),
+            topic,
+            sourceType,
+            sourceName,
+            originalFileName: validation.originalFileName,
+            sanitizedFileName: validation.sanitizedFileName,
+            pageNumber: parsePageNumber(body.pageNumber),
+            pageRange: cleanNullableText(body.pageRange, 60),
+            fileCategory: validation.rule.category,
+            fileExtension: validation.rule.extension,
+            canonicalMime: validation.rule.canonicalMime,
+            sizeBytes: fileBuffer.length,
+            checksumSha256,
+            integrityVerified: true,
+            storageProvider: 'supabase',
+            r2Bucket: SUPABASE_BUCKET_DB_MARKER,
+            rawObjectKey: resolveSupabaseObjectPath(uploaded.objectKey),
+            r2Etag: uploaded.etag,
+            visibility,
+            actorUid: user.uid,
+            actorRole,
+            uploaderName: cleanNullableText(user.displayName, 160),
+            supabaseUserId: safeSupabaseUserId,
+            auditMetadata: safeAuditMetadata,
           }
         );
 
-        const insertedRow =
-          rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
-            ? (rawInsertedRow as Record<string, any>)
-            : null;
-
-        if (rpcErr || !insertedRow || !insertedRow.id) {
+        if (insertErr || !insertedRow || !insertedRow.id) {
           await deleteObjectFromSupabaseStorage(supabaseAdmin, uploaded.objectKey).catch(() => {});
           const classified = classifyDbMutationError(
-            rpcErr || new Error('Invalid RPC response payload'),
+            insertErr || new Error('Invalid insert response payload'),
             'insert'
           );
           return res.status(classified.status).json({ code: classified.code, error: classified.error });
@@ -1378,8 +1597,9 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         declaredBytes,
         title,
         description: cleanNullableText(body.description, 1000),
-        subjectId: cleanNullableText(body.subjectId, 120),
+        subjectId: cleanOptionalUuid(body.subjectId),
         subjectName,
+        textbookId: cleanOptionalUuid(body.textbookId),
         chapterId: cleanNullableText(body.chapterId, 120),
         chapterName: cleanNullableText(body.chapterName, 160),
         unitId: cleanNullableText(body.unitId, 120),
@@ -1405,9 +1625,10 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           objectKey: sbObjectKey,
           mimeType: validation.rule.canonicalMime,
         });
+        const cleanObjectKey = resolveSupabaseObjectPath(sbPresigned.objectKey);
         const uploadToken = signPresignToken({
           ...baseTokenFields,
-          objectKey: sbPresigned.objectKey,
+          objectKey: cleanObjectKey,
           bucket: SUPABASE_BUCKET_DB_MARKER,
           storageProvider: 'supabase',
           exp: Date.now() + sbPresigned.expiresInSeconds * 1000,
@@ -1416,7 +1637,10 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           uploadId,
           uploadToken,
           uploadUrl: sbPresigned.signedUrl,
-          objectKey: sbPresigned.objectKey,
+          token: sbPresigned.token,
+          path: cleanObjectKey,
+          objectKey: cleanObjectKey,
+          bucket: SUPABASE_STORAGE_BUCKET,
           storageProvider: 'supabase',
           fallbackUsed: Boolean(fallbackReason),
           ...(fallbackReason ? { fallbackReason } : {}),
@@ -1566,9 +1790,14 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           : '';
 
       try {
-        const head = isSupabaseUpload
-          ? await headObjectInSupabaseStorage(supabaseAdmin, payload.objectKey)
-          : await headObjectInR2(payload.objectKey);
+        const cleanObjectKey = isSupabaseUpload
+          ? resolveSupabaseObjectPath(payload.objectKey)
+          : payload.objectKey;
+        const head = await headObjectWithDriver(supabaseAdmin, {
+          objectKey: cleanObjectKey,
+          bucket: payload.bucket,
+          storageProvider: isSupabaseUpload ? 'supabase' : 'cloudflare_r2',
+        });
         if (!head.exists) {
           return res.status(404).json({
             code: 'OBJECT_NOT_FOUND',
@@ -1686,52 +1915,49 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             ? payload.supabaseUserId
             : null;
 
-        const { data: rawInsertedRow, error: rpcErr } = await supabaseAdmin.rpc(
-          'edu_file_create_with_audit',
+        const { row: insertedRow, error: insertErr } = await insertEducationalFileRecordWithFallback(
+          supabaseAdmin,
           {
-            p_title: payload.title,
-            p_description: payload.description,
-            p_subject_id: payload.subjectId,
-            p_subject_name: payload.subjectName,
-            p_chapter_id: payload.chapterId,
-            p_chapter_name: payload.chapterName,
-            p_unit_id: payload.unitId,
-            p_lesson_id: payload.lessonId,
-            p_lecture_name: payload.lectureName,
-            p_topic: payload.topic,
-            p_source_type: payload.sourceType,
-            p_source_name: payload.sourceName,
-            p_original_filename: payload.originalFileName,
-            p_sanitized_filename: payload.sanitizedFileName,
-            p_page_number: payload.pageNumber,
-            p_page_range: payload.pageRange,
-            p_file_category: payload.fileCategory,
-            p_file_extension: payload.fileExtension,
-            p_mime_type: payload.canonicalMime,
-            p_size_bytes: head.contentLength ?? payload.declaredBytes,
-            p_checksum_sha256: providedSha256 || null,
-            p_integrity_verified: Boolean(head.etag),
-            p_r2_bucket: payload.bucket,
-            p_r2_object_key: payload.objectKey,
-            p_r2_etag: head.etag ?? null,
-            p_visibility: payload.visibility,
-            p_actor_uid: user.uid,
-            p_actor_role: payload.ownerRole,
-            p_uploader_name: cleanNullableText(user.displayName, 160),
-            p_uploaded_by_supabase_id: safeSupabaseUserId,
-            p_audit_metadata: safeAuditMetadata,
+            title: payload.title,
+            description: payload.description,
+            subjectId: cleanOptionalUuid(payload.subjectId),
+            subjectName: payload.subjectName,
+            textbookId: cleanOptionalUuid(payload.textbookId),
+            chapterId: payload.chapterId,
+            chapterName: payload.chapterName,
+            unitId: payload.unitId,
+            lessonId: payload.lessonId,
+            lectureName: payload.lectureName,
+            topic: payload.topic,
+            sourceType: payload.sourceType,
+            sourceName: payload.sourceName,
+            originalFileName: payload.originalFileName,
+            sanitizedFileName: payload.sanitizedFileName,
+            pageNumber: payload.pageNumber,
+            pageRange: payload.pageRange,
+            fileCategory: payload.fileCategory,
+            fileExtension: payload.fileExtension,
+            canonicalMime: payload.canonicalMime,
+            sizeBytes: head.contentLength ?? payload.declaredBytes,
+            checksumSha256: providedSha256 || null,
+            integrityVerified: Boolean(head.etag || head.exists),
+            storageProvider: isSupabaseUpload ? 'supabase' : 'cloudflare_r2',
+            r2Bucket: isSupabaseUpload ? SUPABASE_BUCKET_DB_MARKER : payload.bucket,
+            rawObjectKey: cleanObjectKey,
+            r2Etag: head.etag ?? null,
+            visibility: payload.visibility,
+            actorUid: user.uid,
+            actorRole: payload.ownerRole,
+            uploaderName: cleanNullableText(user.displayName, 160),
+            supabaseUserId: safeSupabaseUserId,
+            auditMetadata: safeAuditMetadata,
           }
         );
 
-        const insertedRow =
-          rawInsertedRow && typeof rawInsertedRow === 'object' && !Array.isArray(rawInsertedRow)
-            ? (rawInsertedRow as Record<string, any>)
-            : null;
-
-        if (rpcErr || !insertedRow || !insertedRow.id) {
-          await deleteUploaded(payload.objectKey, payload.bucket);
+        if (insertErr || !insertedRow || !insertedRow.id) {
+          await deleteUploaded(cleanObjectKey, payload.bucket);
           const classified = classifyDbMutationError(
-            rpcErr || new Error('Invalid RPC response payload'),
+            insertErr || new Error('Invalid insert response payload'),
             'insert'
           );
           return res.status(classified.status).json({
@@ -1742,6 +1968,8 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
 
         return res.status(201).json({
           file: sanitizePublicFileRow(insertedRow, { canEdit: true, canDelete: true }),
+          objectKey: cleanObjectKey,
+          storageProvider: isSupabaseUpload ? 'supabase' : 'cloudflare_r2',
           replaced: false,
         });
       } catch (err) {

@@ -15,11 +15,12 @@ export const SUPABASE_BUCKET_DB_MARKER = 'supabase-storage';
 
 export type StorageProviderMode = 'auto' | 'r2' | 'supabase';
 
+export const SUPABASE_STORAGE_FILE_SIZE_LIMIT = 52428800; // 50 MB
+
 export function getPreferredStorageMode(): StorageProviderMode {
-  const raw = String(process.env.STORAGE_PROVIDER || 'auto').trim().toLowerCase();
-  if (raw === 'supabase') return 'supabase';
+  const raw = String(process.env.STORAGE_PROVIDER || 'supabase').trim().toLowerCase();
   if (raw === 'r2' || raw === 'cloudflare_r2') return 'r2';
-  return 'auto';
+  return 'supabase';
 }
 
 export function isSupabaseStoredFile(row: {
@@ -92,6 +93,7 @@ export async function ensureSupabaseStorageBucket(
       SUPABASE_STORAGE_BUCKET,
       {
         public: false,
+        fileSizeLimit: SUPABASE_STORAGE_FILE_SIZE_LIMIT,
       }
     );
     if (createErr && !/already exists|duplicate/i.test(createErr.message)) {
@@ -142,17 +144,19 @@ export async function createSignedSupabaseUploadUrl(
   }
 ): Promise<{
   signedUrl: string;
+  token: string | null;
   objectKey: string;
   path: string;
+  bucket: string;
   expiresInSeconds: number;
   expiresAt: string;
 }> {
   await ensureSupabaseStorageBucket(supabaseAdmin);
-  const path = resolveSupabaseObjectPath(params.objectKey);
+  const cleanObjectKey = resolveSupabaseObjectPath(params.objectKey);
 
   const { data, error } = await supabaseAdmin.storage
     .from(SUPABASE_STORAGE_BUCKET)
-    .createSignedUploadUrl(path, { upsert: true });
+    .createSignedUploadUrl(cleanObjectKey, { upsert: true });
 
   if (error || !data?.signedUrl) {
     throw new Error(error?.message || 'تعذر إنشاء رابط الرفع المؤقت في Supabase Storage.');
@@ -161,8 +165,10 @@ export async function createSignedSupabaseUploadUrl(
   const expiresInSeconds = 600;
   return {
     signedUrl: data.signedUrl,
-    objectKey: params.objectKey,
-    path,
+    token: typeof (data as { token?: unknown }).token === 'string' ? (data as { token: string }).token : null,
+    objectKey: cleanObjectKey,
+    path: cleanObjectKey,
+    bucket: SUPABASE_STORAGE_BUCKET,
     expiresInSeconds,
     expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),
   };

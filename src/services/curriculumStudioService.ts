@@ -1,5 +1,11 @@
 import { getAuthHeaders, parseJsonResponse } from '../lib/api';
+import { uploadLocalFileToMiyar } from './unifiedUploadService';
+import { educationalFilesService } from './educationalFilesService';
 import type { DomainProfile } from '../../shared/curriculumTypes';
+import type {
+  EducationalFileRecord,
+  EducationalFileUploadProgress,
+} from '../types/educationalFiles';
 
 export interface RenderedPagePayload {
   pageNumber: number;
@@ -8,6 +14,7 @@ export interface RenderedPagePayload {
 }
 
 export interface UploadedStudioFile {
+  fileId: string;
   storageKey: string;
   provider: string;
   fileName: string;
@@ -149,19 +156,41 @@ export function fileToDataUrl(file: File): Promise<string> {
 export async function uploadStudioFile(params: {
   file: File;
   textbookId: string;
+  subjectName?: string;
   category: 'textbook' | 'solutions';
+  onProgress?: (progress: EducationalFileUploadProgress) => void;
 }): Promise<UploadedStudioFile> {
-  const dataBase64 = await fileToDataUrl(params.file);
-  return studioFetch<UploadedStudioFile>('/api/cortex/ingest/upload', {
-    method: 'POST',
-    body: JSON.stringify({
-      fileName: params.file.name,
-      mimeType: params.file.type || 'application/pdf',
-      dataBase64,
+  const result = await uploadLocalFileToMiyar(
+    params.file,
+    {
+      title: params.file.name.replace(/\.[^.]+$/, ''),
+      subjectName: params.subjectName || 'الرياضيات (السادس العلمي)',
       textbookId: params.textbookId,
-      category: params.category,
-    }),
-  });
+      topic: params.category === 'solutions' ? 'حلول نموذجية' : 'كتاب منهجي',
+      sourceType: params.category === 'solutions' ? 'solution' : 'textbook',
+      sourceName: 'استوديو المنهج',
+      visibility: 'published',
+    },
+    params.onProgress
+  );
+
+  return {
+    fileId: result.fileId,
+    storageKey: result.objectKey,
+    provider: result.storageProvider,
+    fileName: params.file.name,
+    mimeType: params.file.type || 'application/pdf',
+    sizeBytes: params.file.size,
+  };
+}
+
+export async function fetchLibraryPdfsForStudio(): Promise<EducationalFileRecord[]> {
+  try {
+    const res = await educationalFilesService.listFiles({ category: 'pdf', limit: 100 });
+    return res.files || [];
+  } catch {
+    return [];
+  }
 }
 
 export function fetchSignedPreviewUrl(storageKey: string): Promise<{ url: string; provider: string }> {
@@ -170,11 +199,27 @@ export function fetchSignedPreviewUrl(storageKey: string): Promise<{ url: string
   );
 }
 
+export function fetchSignedPreviewUrlByFileId(fileId: string): Promise<{
+  url: string;
+  provider: string;
+  storageKey?: string;
+  fileName?: string;
+  mimeType?: string;
+}> {
+  return studioFetch(
+    `/api/cortex/ingest/file-url?fileId=${encodeURIComponent(fileId)}`
+  );
+}
+
 export function ingestTextbookBatch(payload: {
   textbookId: string;
+  fileId?: string | null;
+  storageKey?: string | null;
   sourceStorageKey?: string | null;
   sourceFileName?: string | null;
-  pages: RenderedPagePayload[];
+  pageStart?: number;
+  pageEnd?: number;
+  pages?: RenderedPagePayload[];
   publishImmediately?: boolean;
 }): Promise<TextbookIngestBatchResponse> {
   return studioFetch<TextbookIngestBatchResponse>('/api/cortex/ingest/textbook', {
@@ -186,9 +231,13 @@ export function ingestTextbookBatch(payload: {
 export function ingestSolutionsBatch(payload: {
   textbookId: string;
   unitId?: string | null;
+  fileId?: string | null;
+  storageKey?: string | null;
   sourceStorageKey?: string | null;
   sourceFileName?: string | null;
-  pages: RenderedPagePayload[];
+  pageStart?: number;
+  pageEnd?: number;
+  pages?: RenderedPagePayload[];
 }): Promise<SolutionsIngestBatchResponse> {
   return studioFetch<SolutionsIngestBatchResponse>('/api/cortex/ingest/solutions', {
     method: 'POST',

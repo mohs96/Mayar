@@ -235,7 +235,7 @@ export function TextbookAiDrawer({
               <div className="p-3.5 bg-slate-800/60 rounded-xl border border-white/10 space-y-2">
                 <span className="font-bold text-[11px] text-slate-300 block">الشرح والتوضيح:</span>
                 <div className="prose prose-invert prose-xs max-w-none text-slate-200 leading-relaxed rtl">
-                  <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                  <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                     {aiResponse.explanation}
                   </ReactMarkdown>
                 </div>
@@ -245,7 +245,7 @@ export function TextbookAiDrawer({
             {/* Formula LaTeX if available */}
             {aiResponse.formulaLatex && (
               <div className="p-3 bg-slate-950 rounded-xl border border-primary-500/30 text-center overflow-x-auto text-primary-200 py-2">
-                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                   {`$$${aiResponse.formulaLatex}$$`}
                 </ReactMarkdown>
               </div>

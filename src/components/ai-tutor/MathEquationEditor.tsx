@@ -141,7 +141,7 @@ export function MathEquationEditor({ onInsertLatex, onUseForStepCheck }: MathEqu
       {/* Live KaTeX Preview */}
       <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 min-h-[60px] flex items-center justify-center overflow-x-auto" dir="ltr">
         {latex.trim() ? (
-          <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+          <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
             {`$$${latex}$$`}
           </ReactMarkdown>
         ) : (

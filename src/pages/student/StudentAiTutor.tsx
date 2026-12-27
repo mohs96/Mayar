@@ -879,7 +879,7 @@ export function StudentAiTutor() {
                   )}
 
                   <div className={`prose prose-sm max-w-none ${msg.role === 'user' ? 'prose-invert' : 'prose-slate'}`}>
-                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+                    <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                       {msg.content}
                     </ReactMarkdown>
                   </div>
@@ -912,13 +912,13 @@ export function StudentAiTutor() {
                                   {st.stepNumber || sIdx + 1}. {st.title}
                                 </div>
                                 <div className="text-slate-700 prose prose-xs max-w-none">
-                                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                                     {st.explanation || ''}
                                   </ReactMarkdown>
                                 </div>
                                 {st.formulaLatex && (
                                   <div className="bg-white rounded px-2 py-1 border border-slate-200 overflow-x-auto" dir="ltr">
-                                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                                       {`$$${st.formulaLatex}$$`}
                                     </ReactMarkdown>
                                   </div>

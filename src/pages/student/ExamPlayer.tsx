@@ -506,7 +506,7 @@ export function ExamPlayer() {
                   {isSelected && <div className="w-2.5 h-2.5 bg-primary-500 rounded-full" />}
                 </div>
                 <div className="prose prose-sm max-w-none font-medium">
-                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                     {displayOpt}
                   </ReactMarkdown>
                 </div>
@@ -739,7 +739,7 @@ export function ExamPlayer() {
             </div>
 
             <div className="prose prose-slate prose-base sm:prose-lg max-w-none font-medium text-slate-800 mb-6 sm:mb-8">
-              <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
+              <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[[rehypeKatex, { strict: false, trust: true, throwOnError: false }]]}>
                 {getLocalizedField(q.questionText, q.questionTextEn, language)}
               </ReactMarkdown>
             </div>
