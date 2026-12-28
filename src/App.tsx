@@ -6,6 +6,7 @@ import { AdminLayout } from './layouts/AdminLayout';
 import { ParentLayout } from './layouts/ParentLayout';
 import { SupervisorLayout } from './layouts/SupervisorLayout';
 import { AuthProvider } from './contexts/AuthContext';
+import { FocusModeProvider } from './context/FocusModeContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { RoleGuard } from './components/guards/RoleGuard';
 import { Home } from './pages/public/Home';
@@ -18,6 +19,7 @@ import { PrivacyPolicy } from './pages/public/PrivacyPolicy';
 // Lazy-loaded Student pages
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard').then((m) => ({ default: m.StudentDashboard })));
 const StudentStudyPlan = lazy(() => import('./pages/student/StudentStudyPlan').then((m) => ({ default: m.StudentStudyPlan })));
+const StudyOsDashboard = lazy(() => import('./pages/student/StudyOsDashboard').then((m) => ({ default: m.StudyOsDashboard })));
 const StudentMistakes = lazy(() => import('./pages/student/StudentMistakes').then((m) => ({ default: m.StudentMistakes })));
 const StudentAdaptivePractice = lazy(() => import('./pages/student/StudentAdaptivePractice').then((m) => ({ default: m.StudentAdaptivePractice })));
 const StudentAchievements = lazy(() => import('./pages/student/StudentAchievements').then((m) => ({ default: m.StudentAchievements })));
@@ -31,6 +33,7 @@ const LessonView = lazy(() => import('./pages/student/LessonView').then((m) => (
 const QuestionsBank = lazy(() => import('./pages/student/QuestionsBank').then((m) => ({ default: m.QuestionsBank })));
 const QuestionView = lazy(() => import('./pages/student/QuestionView').then((m) => ({ default: m.QuestionView })));
 const MinisterialQuestions = lazy(() => import('./pages/student/MinisterialQuestions').then((m) => ({ default: m.MinisterialQuestions })));
+const MinisterialExamPage = lazy(() => import('./pages/student/MinisterialExamPage').then((m) => ({ default: m.MinisterialExamPage })));
 const StudentExams = lazy(() => import('./pages/student/StudentExams').then((m) => ({ default: m.StudentExams })));
 const ExamPlayer = lazy(() => import('./pages/student/ExamPlayer').then((m) => ({ default: m.ExamPlayer })));
 const ExamResult = lazy(() => import('./pages/student/ExamResult').then((m) => ({ default: m.ExamResult })));
@@ -117,6 +120,7 @@ export default function App() {
     <ErrorBoundary>
       <BrowserRouter>
         <AuthProvider>
+          <FocusModeProvider>
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
               {/* Public Routes */}
@@ -151,6 +155,7 @@ export default function App() {
                 <Route path="questions" element={<QuestionsBank />} />
                 <Route path="question/:id" element={<QuestionView />} />
                 <Route path="ministerial" element={<MinisterialQuestions />} />
+                <Route path="ministerial-exam" element={<MinisterialExamPage />} />
                 <Route path="exams" element={<StudentExams />} />
                 <Route path="exam/:id" element={<ExamPlayer />} />
                 <Route path="result/:id" element={<ExamResult />} />
@@ -161,7 +166,9 @@ export default function App() {
                 <Route path="notifications" element={<StudentNotifications />} />
                 <Route path="calendar" element={<StudentCalendar />} />
                 <Route path="ai-tutor" element={<StudentAiTutor />} />
-                <Route path="study-plan" element={<StudentStudyPlan />} />
+                <Route path="study-plan" element={<StudyOsDashboard />} />
+                <Route path="study-os" element={<StudyOsDashboard />} />
+                <Route path="legacy-study-plan" element={<StudentStudyPlan />} />
                 <Route path="adaptive-practice" element={<StudentAdaptivePractice />} />
                 <Route path="mistakes" element={<StudentMistakes />} />
                 <Route path="achievements" element={<StudentAchievements />} />
@@ -176,6 +183,9 @@ export default function App() {
                 <Route path="profile" element={<StudentProfile />} />
                 <Route path="subscription" element={<StudentSubscriptionPage />} />
               </Route>
+
+              {/* Convenience alias for Ministerial Exam Simulator */}
+              <Route path="/ministerial-exam" element={<Navigate to="/student/ministerial-exam" replace />} />
 
               {/* Parent Portal Routes */}
               <Route
@@ -284,6 +294,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
+          </FocusModeProvider>
         </AuthProvider>
       </BrowserRouter>
     </ErrorBoundary>

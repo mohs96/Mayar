@@ -3,25 +3,52 @@ import {
   AlertTriangle,
   Award,
   BookOpen,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  Download,
   ExternalLink,
   Eye,
   GraduationCap,
   HelpCircle,
   Layers,
+  Lightbulb,
   Loader2,
   RotateCcw,
   Shuffle,
   Sparkles,
   Target,
+  Trash2,
   Trophy,
+  WifiOff,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { MathMarkdown } from '../ui/MathMarkdown';
+import { NotebookGraderModal } from '../student/NotebookGraderModal';
+import { PrerequisiteRescueModal } from '../student/PrerequisiteRescueModal';
+import { MicroAudioExplainerCard } from '../student/MicroAudioExplainerCard';
+import {
+  deleteOfflineChapterPack,
+  formatBytesArabic,
+  getOfflineChapterPack,
+  saveChapterPackOffline,
+} from '../../lib/offlineCurriculumStore';
 import { fetchChapterStudySuite } from '../../services/hybridIngestionService';
+import { sendStudyOsPracticeSignal } from '../../services/studyOsService';
+import {
+  ActiveThinkingApiError,
+  logMistakeSignal,
+  requestStartCue,
+  requestTwinQuestion,
+} from '../../services/activeThinkingService';
+import type {
+  StartCueResponse,
+  TwinExercisePayload,
+} from '../../../shared/activeThinkingTypes';
 import type {
   QuizletExerciseItem,
   QuizletStudyPayload,
@@ -32,6 +59,7 @@ type StudyTab = 'solutions' | 'flashcards' | 'learn' | 'test' | 'match' | 'radar
 interface QuizletStudySuiteProps {
   chapterId: string;
   chapterTitle?: string;
+  textbookId?: string;
 }
 
 function difficultyBadge(diff: string) {
@@ -50,7 +78,7 @@ function shuffleArray<T>(arr: T[]): T[] {
   return copy;
 }
 
-export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuiteProps) {
+export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: QuizletStudySuiteProps) {
   const [activeTab, setActiveTab] = useState<StudyTab>('solutions');
   const [data, setData] = useState<QuizletStudyPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -92,42 +120,133 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
   const [matchElapsedSec, setMatchElapsedSec] = useState<number>(0);
   const [matchBestSec, setMatchBestSec] = useState<number | null>(null);
 
+  // Active Thinking state (Start Cue, Twin Problems, Notebook Grader)
+  const [startCues, setStartCues] = useState<Record<string, StartCueResponse>>({});
+  const [startCueLoading, setStartCueLoading] = useState<Record<string, boolean>>({});
+  const [startCueErrors, setStartCueErrors] = useState<Record<string, string>>({});
+  const [visibleHintsCount, setVisibleHintsCount] = useState<Record<string, number>>({});
+  const [openCueId, setOpenCueId] = useState<Record<string, boolean>>({});
+
+  const [twins, setTwins] = useState<Record<string, TwinExercisePayload>>({});
+  const [twinLoading, setTwinLoading] = useState<Record<string, boolean>>({});
+  const [twinErrors, setTwinErrors] = useState<Record<string, string>>({});
+  const [twinRevealedSteps, setTwinRevealedSteps] = useState<Record<string, number>>({});
+  const [twinCueOpen, setTwinCueOpen] = useState<Record<string, boolean>>({});
+
+  const [graderTarget, setGraderTarget] = useState<{
+    exerciseId?: string | null;
+    problemStatement: string;
+    customProblem?: {
+      statement: string;
+      finalAnswer: string;
+      steps?: any[];
+      unitId: string;
+      chapterId: string;
+      marks?: number;
+    };
+  } | null>(null);
+
+  const [rescueTarget, setRescueTarget] = useState<{
+    exerciseId?: string;
+    mistakeCategory?: string;
+    mistakeText?: string;
+    statement?: string;
+    lessonTitle?: string;
+    unitId?: string;
+    chapterId?: string;
+    textbookId?: string;
+  } | null>(null);
+  const [lastWrongLearnItem, setLastWrongLearnItem] = useState<QuizletExerciseItem | null>(null);
+  const [learnMissCounts, setLearnMissCounts] = useState<Record<string, number>>({});
+
+  // Offline PWA state
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [usingOfflineData, setUsingOfflineData] = useState(false);
+  const [offlinePackMeta, setOfflinePackMeta] = useState<{ savedAtIso: string; approxBytes: number } | null>(null);
+  const [savingOffline, setSavingOffline] = useState(false);
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
+
   const masteredStorageKey = `miyar_fc_mastered_${chapterId}`;
   const matchBestStorageKey = `miyar_match_best_${chapterId}`;
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const applyStudyPayload = (res: QuizletStudyPayload, offlineMode: boolean) => {
+    setData(res);
+    setUsingOfflineData(offlineMode);
+    setFcOrder(res.flashcards.map((f) => f.id));
+    setFcIndex(0);
+    setFcFlipped(false);
+
+    const ladder = [
+      ...res.explanationLadder,
+      ...res.homeworkBank,
+      ...res.ministerialBank,
+    ];
+    const uniqueMap = new Map<string, QuizletExerciseItem>();
+    for (const item of ladder) uniqueMap.set(item.id, item);
+    const sorted = Array.from(uniqueMap.values()).sort(
+      (a, b) => a.level - b.level || a.order_index - b.order_index
+    );
+    setLearnQueue(sorted);
+    setLearnMastered([]);
+    setLearnRevealed(false);
+    setLearnFeedback(null);
+    setLoading(false);
+  };
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError(null);
-    fetchChapterStudySuite(chapterId)
-      .then((res) => {
-        if (!alive) return;
-        setData(res);
-        setFcOrder(res.flashcards.map((f) => f.id));
-        setFcIndex(0);
-        setFcFlipped(false);
+    setOfflineNotice(null);
 
-        const ladder = [
-          ...res.explanationLadder,
-          ...res.homeworkBank,
-          ...res.ministerialBank,
-        ];
-        const uniqueMap = new Map<string, QuizletExerciseItem>();
-        for (const item of ladder) uniqueMap.set(item.id, item);
-        const sorted = Array.from(uniqueMap.values()).sort(
-          (a, b) => a.level - b.level || a.order_index - b.order_index
-        );
-        setLearnQueue(sorted);
-        setLearnMastered([]);
-        setLearnRevealed(false);
-        setLearnFeedback(null);
-        setLoading(false);
-      })
-      .catch((err) => {
+    void getOfflineChapterPack(chapterId).then((pack) => {
+      if (!alive || !pack) return;
+      setOfflinePackMeta({ savedAtIso: pack.savedAtIso, approxBytes: pack.approxBytes });
+    });
+
+    const loadSuite = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const pack = await getOfflineChapterPack(chapterId);
         if (!alive) return;
+        if (pack?.payload) {
+          applyStudyPayload(pack.payload as QuizletStudyPayload, true);
+          return;
+        }
+        setError('أنت بدون إنترنت وهذا الفصل غير محفوظ للأوفلاين بعد.');
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await fetchChapterStudySuite(chapterId);
+        if (!alive) return;
+        applyStudyPayload(res, false);
+      } catch (err: any) {
+        const pack = await getOfflineChapterPack(chapterId);
+        if (!alive) return;
+        if (pack?.payload) {
+          applyStudyPayload(pack.payload as QuizletStudyPayload, true);
+          return;
+        }
         setError(err?.message || 'تعذر تحميل جناح الدراسة لهذا الفصل.');
         setLoading(false);
-      });
+      }
+    };
+
+    void loadSuite();
 
     try {
       const savedMastered = JSON.parse(localStorage.getItem(masteredStorageKey) || '[]');
@@ -142,6 +261,36 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
       alive = false;
     };
   }, [chapterId]);
+
+  const handleSaveChapterOffline = async () => {
+    if (!data) return;
+    setSavingOffline(true);
+    setOfflineNotice(null);
+    try {
+      const fresh =
+        isOnline ? await fetchChapterStudySuite(chapterId).catch(() => data) : data;
+      const saved = await saveChapterPackOffline({
+        chapterId,
+        textbookId: textbookId || '',
+        chapterTitle: fresh.chapter?.title || chapterTitle || 'فصل منهجي',
+        payload: fresh,
+        cachedAudioScripts: {},
+      });
+      setOfflinePackMeta({ savedAtIso: saved.savedAtIso, approxBytes: saved.approxBytes });
+      setOfflineNotice(`تم حفظ الفصل للأوفلاين (${formatBytesArabic(saved.approxBytes)}) ✓`);
+    } catch {
+      setOfflineNotice('تعذر حفظ الفصل على هذا المتصفح.');
+    } finally {
+      setSavingOffline(false);
+    }
+  };
+
+  const handleDeleteChapterOffline = async () => {
+    await deleteOfflineChapterPack(chapterId);
+    setOfflinePackMeta(null);
+    setUsingOfflineData(false);
+    setOfflineNotice('تم حذف نسخة الأوفلاين من جهازك.');
+  };
 
   const orderedFlashcards = useMemo(() => {
     if (!data) return [];
@@ -192,12 +341,20 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
 
   const toggleCardMastered = (id: string) => {
     setMasteredIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      const becomingMastered = !prev.includes(id);
+      const next = becomingMastered ? [...prev, id] : prev.filter((x) => x !== id);
       try {
         localStorage.setItem(masteredStorageKey, JSON.stringify(next));
       } catch {
         // ignore
       }
+      sendStudyOsPracticeSignal({
+        unitId: chapterId,
+        chapterId,
+        textbookId,
+        isCorrect: becomingMastered,
+        kind: 'flashcard',
+      });
       return next;
     });
   };
@@ -225,17 +382,95 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
     return allExercises;
   }, [data, solutionsFilter, allExercises]);
 
+  const handleToggleStartCue = async (ex: QuizletExerciseItem) => {
+    const id = ex.id;
+    if (openCueId[id] && startCues[id]) {
+      setOpenCueId((p) => ({ ...p, [id]: false }));
+      return;
+    }
+    setOpenCueId((p) => ({ ...p, [id]: true }));
+    if (startCues[id]) return;
+
+    setStartCueLoading((p) => ({ ...p, [id]: true }));
+    setStartCueErrors((p) => ({ ...p, [id]: '' }));
+    try {
+      const cue = await requestStartCue({
+        exerciseId: id,
+        statement: ex.statement,
+        steps: ex.solution?.steps || [],
+        commonMistake: ex.solution?.common_mistake || '',
+      });
+      setStartCues((p) => ({ ...p, [id]: cue }));
+      setVisibleHintsCount((p) => ({ ...p, [id]: 0 }));
+    } catch (err: any) {
+      const msg =
+        err instanceof ActiveThinkingApiError
+          ? err.message
+          : err?.message || 'تعذر توليد تلميح البداية.';
+      setStartCueErrors((p) => ({ ...p, [id]: msg }));
+    } finally {
+      setStartCueLoading((p) => ({ ...p, [id]: false }));
+    }
+  };
+
+  const handleGenerateTwin = async (ex: QuizletExerciseItem) => {
+    const id = ex.id;
+    setTwinLoading((p) => ({ ...p, [id]: true }));
+    setTwinErrors((p) => ({ ...p, [id]: '' }));
+    try {
+      const twin = await requestTwinQuestion(id);
+      setTwins((p) => ({ ...p, [id]: twin }));
+      setTwinRevealedSteps((p) => ({ ...p, [id]: 0 }));
+      setTwinCueOpen((p) => ({ ...p, [id]: false }));
+    } catch (err: any) {
+      const msg =
+        err instanceof ActiveThinkingApiError
+          ? err.message
+          : err?.message || 'تعذر توليد سؤال توأم.';
+      setTwinErrors((p) => ({ ...p, [id]: msg }));
+    } finally {
+      setTwinLoading((p) => ({ ...p, [id]: false }));
+    }
+  };
+
   const handleLearnAnswer = (correct: boolean) => {
     const current = learnQueue[0];
     if (!current) return;
+    sendStudyOsPracticeSignal({
+      unitId: current.unit_id || chapterId,
+      chapterId,
+      textbookId,
+      isCorrect: correct,
+      kind: 'learn',
+    });
+    if (!correct) {
+      logMistakeSignal({
+        unitId: current.unit_id || chapterId,
+        chapterId,
+        lessonTitle: current.lesson_title || chapterTitle,
+        exerciseId: current.id,
+        category: 'concept_gap',
+        titleAr: current.lesson_title ? `خطأ في: ${current.lesson_title}` : 'مراجعة مطلوبة',
+        whatWentWrongAr:
+          current.solution?.common_mistake || 'احتاج الطالب إعادة المحاولة في وضع التعلّم التكيفي.',
+        howToAvoidAr: 'راجع تلميح «شلون أبدأ؟» وحاول حل سؤال توأم للتأكّد من الفهم.',
+        textbookId,
+      });
+    }
     setLearnFeedback(correct ? 'correct' : 'wrong');
     window.setTimeout(() => {
       setLearnFeedback(null);
       setLearnRevealed(false);
       if (correct) {
+        setLastWrongLearnItem(null);
         setLearnMastered((prev) => (prev.includes(current.id) ? prev : [...prev, current.id]));
         setLearnQueue((prev) => prev.slice(1));
       } else {
+        setLearnMissCounts((prev) => ({
+          ...prev,
+          [current.id]: (prev[current.id] || 0) + 1,
+        }));
+        setLastWrongLearnItem(current);
         // Re-queue slightly later so student revisits after seeing the common mistake
         setLearnQueue((prev) => {
           const rest = prev.slice(1);
@@ -386,27 +621,71 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
       <div className="bg-gradient-to-l from-[#4D3C82] via-[#5E4D99] to-[#8B85C9] text-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-semibold mb-2">
-              <Sparkles className="w-3.5 h-3.5 text-[#F0B775]" />
-              <span>جناح الدراسة التفاعلي</span>
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-semibold">
+                <Sparkles className="w-3.5 h-3.5 text-[#F0B775]" />
+                <span>جناح الدراسة التفاعلي</span>
+              </div>
+              {usingOfflineData && (
+                <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F0B775] text-[#2D2352] text-[11px] font-black">
+                  <WifiOff className="w-3 h-3" />
+                  <span>وضع الأوفلاين (نسخة محفوظة)</span>
+                </div>
+              )}
             </div>
             <h2 className="font-cairo text-lg sm:text-xl font-bold">{data.chapter.title}</h2>
             <p className="text-xs text-white/85 mt-0.5">
               {allExercises.length} سؤال وحل موثّق • {data.flashcards.length} بطاقة ذكية • {data.commonMistakes.length} تنبيه خطأ شائع
             </p>
           </div>
-          {data.telegramUrl && (
-            <a
-              href={data.telegramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 rounded-xl bg-[#F0B775] hover:bg-[#e5a862] text-[#2D2352] font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              تحميل الملف الأصلي (Telegram)
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {offlinePackMeta ? (
+              <div className="flex items-center gap-1.5 bg-white/15 rounded-xl px-2.5 py-1.5">
+                <button
+                  type="button"
+                  disabled={savingOffline || !isOnline}
+                  onClick={() => void handleSaveChapterOffline()}
+                  className="text-xs font-bold text-white hover:text-[#F0B775] disabled:opacity-60 flex items-center gap-1"
+                >
+                  {savingOffline ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 text-[#F0B775]" />}
+                  <span>محفوظ أوفلاين ({formatBytesArabic(offlinePackMeta.approxBytes)})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteChapterOffline()}
+                  title="حذف نسخة الأوفلاين"
+                  className="p-1 rounded-lg hover:bg-white/20 text-white/80 hover:text-white"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={savingOffline}
+                onClick={() => void handleSaveChapterOffline()}
+                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-bold text-xs flex items-center gap-1.5 transition"
+              >
+                {savingOffline ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5 text-[#F0B775]" />}
+                <span>حفظ الفصل للأوفلاين</span>
+              </button>
+            )}
+            {data.telegramUrl && (
+              <a
+                href={data.telegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2 rounded-xl bg-[#F0B775] hover:bg-[#e5a862] text-[#2D2352] font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                تحميل الملف الأصلي (Telegram)
+              </a>
+            )}
+          </div>
         </div>
+        {offlineNotice && (
+          <div className="mt-2.5 text-[11px] font-bold text-[#F0B775]">{offlineNotice}</div>
+        )}
 
         {/* 6 Mode Tabs */}
         <div className="mt-5 flex gap-2 overflow-x-auto pb-1">
@@ -513,6 +792,279 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
                       <div className="text-sm sm:text-base font-semibold text-[#1E1A2E] leading-relaxed">
                         <MathMarkdown content={ex.statement} />
                       </div>
+
+                      {/* Active Thinking 3-Button Toolbar */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleStartCue(ex)}
+                          className="px-3 py-1.5 rounded-xl bg-[#FEF5E8] hover:bg-[#FDE9CB] border border-[#F0B775]/70 text-[#945B1A] text-xs font-bold flex items-center gap-1.5 transition"
+                        >
+                          <Lightbulb className="w-3.5 h-3.5" />
+                          شلون أبدأ؟
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isOnline}
+                          title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتصحيح صورة الدفتر' : undefined}
+                          onClick={() =>
+                            setGraderTarget({
+                              exerciseId: ex.id,
+                              problemStatement: ex.statement,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-[#4D3C82] hover:bg-[#3F306E] text-white text-xs font-bold flex items-center gap-1.5 transition shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-[#F0B775]" />
+                          {isOnline ? 'صوّر حلك للتصحيح الوزاري (من 10)' : 'تصحيح الورقة (يتطلب إنترنت)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={twinLoading[ex.id] || !isOnline}
+                          title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتوليد سؤال توأم' : undefined}
+                          onClick={() => void handleGenerateTwin(ex)}
+                          className="px-3 py-1.5 rounded-xl bg-[#F3F0FA] hover:bg-[#E7E1F6] border border-[#D8D2EB] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                        >
+                          {twinLoading[ex.id] ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {isOnline ? 'سؤال توأم (تأكّد إنك فهمت)' : 'سؤال توأم (أونلاين فقط)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRescueTarget({
+                              exerciseId: ex.id,
+                              statement: ex.statement,
+                              mistakeText: ex.solution?.common_mistake || undefined,
+                              lessonTitle: ex.lesson_title || chapterTitle,
+                              unitId: ex.unit_id || chapterId,
+                              chapterId,
+                              textbookId,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5 transition"
+                        >
+                          <Wrench className="w-3.5 h-3.5 text-amber-700" />
+                          أساسيات (3 دقائق)
+                        </button>
+                        {(ex.difficulty === 'hard' || ex.difficulty === 'very_hard' || ex.is_ministerial) && (
+                          <MicroAudioExplainerCard
+                            chapterId={chapterId}
+                            request={{
+                              targetType: 'exercise',
+                              targetId: ex.id,
+                              title: ex.lesson_title || 'شرح الفكرة بـ 60 ثانية',
+                              statementOrContent: ex.statement,
+                              solutionSummary: ex.solution?.final_answer || null,
+                              commonMistake: ex.solution?.common_mistake || null,
+                              lessonTitle: ex.lesson_title || chapterTitle || null,
+                            }}
+                          />
+                        )}
+                      </div>
+
+                      {/* Inline Non-Spoiling Start Cue Panel */}
+                      {openCueId[ex.id] && (
+                        <div className="rounded-2xl bg-[#FEF9F1] border border-[#F0B775]/70 p-4 space-y-2.5 text-xs sm:text-sm">
+                          {startCueLoading[ex.id] ? (
+                            <div className="flex items-center gap-2 text-[#945B1A] font-bold">
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              جارٍ تجهيز فكرة البداية بدون حرق الحل...
+                            </div>
+                          ) : startCueErrors[ex.id] ? (
+                            <div className="text-rose-700 font-bold">{startCueErrors[ex.id]}</div>
+                          ) : startCues[ex.id] ? (
+                            <>
+                              <div className="font-black text-[#945B1A] flex items-center gap-1.5">
+                                <Lightbulb className="w-4 h-4" />
+                                فكرة البداية (بدون حرق الجواب):
+                              </div>
+                              <div className="text-[#4A3315]">
+                                <MathMarkdown content={startCues[ex.id].startCueAr} />
+                              </div>
+                              <div className="text-xs text-[#6D4211]">
+                                <strong>لماذا هذه الطريقة؟ </strong>
+                                <MathMarkdown content={startCues[ex.id].methodChoiceReasonAr} />
+                              </div>
+                              {startCues[ex.id].keyLawLatex && (
+                                <div className="bg-white rounded-xl border border-[#F0B775]/40 p-2 text-center overflow-x-auto">
+                                  <MathMarkdown
+                                    content={`$$${startCues[ex.id].keyLawLatex!.replace(/^\$\$|\$\$$/g, '')}$$`}
+                                  />
+                                </div>
+                              )}
+                              {startCues[ex.id].stepHints.length > 0 && (
+                                <div className="space-y-1.5 pt-1">
+                                  {startCues[ex.id].stepHints
+                                    .slice(0, visibleHintsCount[ex.id] || 0)
+                                    .map((h) => (
+                                      <div
+                                        key={h.stepNumber}
+                                        className="rounded-lg bg-white/90 border border-[#F0B775]/35 p-2.5 text-xs text-[#4A3315]"
+                                      >
+                                        <strong>تلميح خطوة {h.stepNumber}: </strong>
+                                        <MathMarkdown content={h.hintAr} />
+                                        {h.nudgeLatex && (
+                                          <div className="mt-1 overflow-x-auto">
+                                            <MathMarkdown content={h.nudgeLatex} />
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  {(visibleHintsCount[ex.id] || 0) <
+                                    startCues[ex.id].stepHints.length && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setVisibleHintsCount((p) => ({
+                                          ...p,
+                                          [ex.id]: (p[ex.id] || 0) + 1,
+                                        }))
+                                      }
+                                      className="px-3 py-1 rounded-lg bg-[#F0B775] text-[#2D2352] text-[11px] font-bold"
+                                    >
+                                      تلميح الخطوة التالية ({visibleHintsCount[ex.id] || 0}/
+                                      {startCues[ex.id].stepHints.length})
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          ) : null}
+                        </div>
+                      )}
+
+                      {twinErrors[ex.id] && (
+                        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-bold text-rose-800">
+                          {twinErrors[ex.id]}
+                        </div>
+                      )}
+
+                      {/* Inline Anti-Memorization Twin Problem Card */}
+                      {twins[ex.id] && (() => {
+                        const tw = twins[ex.id];
+                        const twShown = twinRevealedSteps[ex.id] || 0;
+                        return (
+                          <div className="rounded-2xl bg-[#F4F1FC] border-2 border-[#8B85C9] p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-black text-[#4D3C82] flex items-center gap-1.5">
+                                <Copy className="w-4 h-4" />
+                                {tw.title}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={twinLoading[ex.id]}
+                                onClick={() => void handleGenerateTwin(ex)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-[#D8D2EB] text-[#4D3C82] text-[11px] font-bold flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                توليد توأم آخر
+                              </button>
+                            </div>
+                            <div className="bg-white rounded-xl border border-[#DDD7F0] p-3.5 text-sm font-semibold text-[#1E1A2E]">
+                              <MathMarkdown content={tw.statement} />
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTwinCueOpen((p) => ({ ...p, [ex.id]: !p[ex.id] }))
+                                }
+                                className="px-3 py-1 rounded-lg bg-[#FEF5E8] text-[#945B1A] border border-[#F0B775]/60 text-[11px] font-bold"
+                              >
+                                شلون أبدأ التوأم؟
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGraderTarget({
+                                    exerciseId: null,
+                                    problemStatement: tw.statement,
+                                    customProblem: {
+                                      statement: tw.statement,
+                                      finalAnswer: tw.final_answer,
+                                      steps: tw.steps,
+                                      unitId: tw.unitId,
+                                      chapterId: tw.chapterId,
+                                      marks: 10,
+                                    },
+                                  })
+                                }
+                                className="px-3 py-1 rounded-lg bg-[#4D3C82] text-white text-[11px] font-bold flex items-center gap-1"
+                              >
+                                <Camera className="w-3 h-3 text-[#F0B775]" />
+                                صوّر حل التوأم للتصحيح
+                              </button>
+                            </div>
+                            {twinCueOpen[ex.id] && tw.startCueAr && (
+                              <div className="rounded-xl bg-[#FEF9F1] border border-[#F0B775]/50 p-2.5 text-xs text-[#4A3315]">
+                                <MathMarkdown content={tw.startCueAr} />
+                              </div>
+                            )}
+                            {twShown > 0 && (
+                              <div className="space-y-2">
+                                {tw.steps.slice(0, twShown).map((st, si) => (
+                                  <div
+                                    key={si}
+                                    className="rounded-xl bg-white border border-[#E7E3F3] p-3 text-xs space-y-1"
+                                  >
+                                    <div className="font-bold text-[#4D3C82]">
+                                      خطوة {st.step_number}: {st.title}
+                                    </div>
+                                    <MathMarkdown content={st.body} />
+                                    {st.math_latex && (
+                                      <div className="bg-[#FAF9FE] p-2 rounded-lg text-center overflow-x-auto">
+                                        <MathMarkdown
+                                          content={`$$${st.math_latex.replace(/^\$\$|\$\$$/g, '')}$$`}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {twShown >= tw.steps.length && tw.final_answer && (
+                              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5 text-xs font-bold text-emerald-900">
+                                الجواب النهائي للتوأم: <MathMarkdown content={tw.final_answer} />
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {twShown < tw.steps.length && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTwinRevealedSteps((p) => ({
+                                      ...p,
+                                      [ex.id]: twShown + 1,
+                                    }))
+                                  }
+                                  className="px-3 py-1 rounded-lg bg-[#4D3C82] text-white text-[11px] font-bold"
+                                >
+                                  إظهار خطوة من حل التوأم ({twShown}/{tw.steps.length})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  sendStudyOsPracticeSignal({
+                                    unitId: tw.unitId,
+                                    chapterId: tw.chapterId,
+                                    textbookId,
+                                    isCorrect: true,
+                                    kind: 'learn',
+                                  })
+                                }
+                                className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
+                              >
+                                حللته وحدي ✓
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {steps.length > 0 && (
                         <div className="space-y-2.5 pt-2 border-t border-[#F0ECF8]">
@@ -626,6 +1178,18 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
                     )}
                     <div className="text-sm">
                       <MathMarkdown content={c.content_markdown} />
+                    </div>
+                    <div className="pt-2">
+                      <MicroAudioExplainerCard
+                        chapterId={chapterId}
+                        request={{
+                          targetType: 'chunk',
+                          targetId: c.id,
+                          title: c.title || chapterTitle || 'فكرة الدرس',
+                          statementOrContent: c.content_markdown,
+                          lessonTitle: chapterTitle || null,
+                        }}
+                      />
                     </div>
                   </div>
                 ))}
@@ -763,6 +1327,59 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
                 />
               </div>
             </div>
+
+            {lastWrongLearnItem && (
+              <div className="space-y-2.5">
+                <div className="rounded-2xl bg-[#FEF5E8] border border-[#F0B775] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8A5012]">
+                  <span className="font-bold flex items-center gap-1.5">
+                    <Wrench className="w-4 h-4 shrink-0" />
+                    تعثّرت في السؤال السابق؟ راجع القاعدة الأساسية في 3 دقائق دون مغادرة الصفحة.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRescueTarget({
+                          exerciseId: lastWrongLearnItem.id,
+                          statement: lastWrongLearnItem.statement,
+                          mistakeCategory: 'concept_gap',
+                          mistakeText: lastWrongLearnItem.solution?.common_mistake || undefined,
+                          lessonTitle: lastWrongLearnItem.lesson_title || chapterTitle,
+                          unitId: lastWrongLearnItem.unit_id || chapterId,
+                          chapterId,
+                          textbookId,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-[#8A5012] text-white font-bold hover:bg-[#70400E] transition"
+                    >
+                      افتح جسر الأساسيات (3 د)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLastWrongLearnItem(null)}
+                      className="px-2 py-1 text-[#8A5012]/70 hover:text-[#8A5012] font-bold"
+                    >
+                      إخفاء
+                    </button>
+                  </div>
+                </div>
+                {(learnMissCounts[lastWrongLearnItem.id] || 0) >= 2 && (
+                  <MicroAudioExplainerCard
+                    chapterId={chapterId}
+                    label="واجهت صعوبة؟ اسمع شرح الفكرة بـ 60 ثانية"
+                    request={{
+                      targetType: 'exercise',
+                      targetId: lastWrongLearnItem.id,
+                      title: lastWrongLearnItem.lesson_title || 'شرح الفكرة بـ 60 ثانية',
+                      statementOrContent: lastWrongLearnItem.statement,
+                      solutionSummary: lastWrongLearnItem.solution?.final_answer || null,
+                      commonMistake: lastWrongLearnItem.solution?.common_mistake || null,
+                      lessonTitle: lastWrongLearnItem.lesson_title || chapterTitle || null,
+                    }}
+                  />
+                )}
+              </div>
+            )}
 
             {learnQueue.length === 0 ? (
               <div className="bg-white rounded-2xl border border-emerald-200 p-10 text-center space-y-3">
@@ -963,7 +1580,35 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
                 {!testSubmitted && (
                   <button
                     type="button"
-                    onClick={() => setTestSubmitted(true)}
+                    onClick={() => {
+                      setTestSubmitted(true);
+                      for (const q of testQuestions) {
+                        const ans = testAnswers[q.id];
+                        if (ans === 'got_it' || ans === 'missed') {
+                          sendStudyOsPracticeSignal({
+                            unitId: q.unit_id || chapterId,
+                            chapterId,
+                            textbookId,
+                            isCorrect: ans === 'got_it',
+                            kind: 'test',
+                          });
+                          if (ans === 'missed') {
+                            logMistakeSignal({
+                              unitId: q.unit_id || chapterId,
+                              chapterId,
+                              lessonTitle: q.lesson_title || chapterTitle,
+                              exerciseId: q.id,
+                              category: 'concept_gap',
+                              titleAr: q.lesson_title ? `خطأ اختبار: ${q.lesson_title}` : 'خطأ في الاختبار',
+                              whatWentWrongAr:
+                                q.solution?.common_mistake || 'أخطأ الطالب في هذا السؤال أثناء الاختبار السريع.',
+                              howToAvoidAr: 'راجع حل السؤال ثم جرّب «سؤال توأم» لتثبيت الطريقة.',
+                              textbookId,
+                            });
+                          }
+                        }
+                      }
+                    }}
                     className="w-full py-3 rounded-xl bg-[#4D3C82] text-white font-bold text-sm"
                   >
                     تصحيح الاختبار وإظهار النتيجة
@@ -1122,6 +1767,22 @@ export function QuizletStudySuite({ chapterId, chapterTitle }: QuizletStudySuite
           </div>
         )}
       </div>
+
+      {/* Zero-Storage Ministerial Paper Grader Modal */}
+      <NotebookGraderModal
+        open={Boolean(graderTarget)}
+        onClose={() => setGraderTarget(null)}
+        exerciseId={graderTarget?.exerciseId}
+        problemStatement={graderTarget?.problemStatement || ''}
+        customProblem={graderTarget?.customProblem}
+      />
+
+      {/* 3-Minute Prerequisite Rescue Bridge Modal */}
+      <PrerequisiteRescueModal
+        open={Boolean(rescueTarget)}
+        onClose={() => setRescueTarget(null)}
+        context={rescueTarget}
+      />
     </section>
   );
 }

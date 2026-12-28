@@ -61,6 +61,7 @@ export const en: TranslationDictionary = {
     practiceShort: 'Practice',
     ministerial: 'Ministerial Questions',
     ministerialShort: 'Ministerials',
+    ministerialExam: 'Ministerial Simulator',
     flashcards: 'Smart Flashcards',
     flashcardsShort: 'Flashcards',
     flashcardsSub: '5-min exam recap',

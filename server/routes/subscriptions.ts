@@ -9,14 +9,19 @@ import {
 import {
   activateUserSubscription,
   computeEffectiveStatus,
-  generateSubscriptionVoucherCode,
   getActivePlans,
   getOrInitUserEntitlement,
   getPaymentSettings,
   invalidatePaymentSettingsCache,
-  normalizeVoucherCode,
   resolveStudentProfileMeta,
 } from '../lib/entitlements';
+import {
+  generateSubscriptionVouchers,
+  listSubscriptionVouchers,
+  redeemActivationCode,
+  revokeSubscriptionVoucher,
+  verifyActivationCode,
+} from '../lib/activationCodesService';
 import {
   createCardCheckoutSession,
   createZainCashCheckoutSession,
@@ -302,8 +307,41 @@ subscriptionsRouter.get(
 );
 
 /**
+ * POST /api/subscriptions/verify-voucher
+ * Non-mutating verification / preview of a SUB-... subscription activation voucher.
+ */
+subscriptionsRouter.post(
+  '/verify-voucher',
+  authenticatePlatformUser,
+  async (req: PlatformAuthenticatedRequest, res: Response) => {
+    const supabase = requireSupabase(res);
+    if (!supabase) return;
+    const user = req.platformUser!;
+
+    const result = await verifyActivationCode({
+      supabase,
+      rawCode: req.body?.code,
+      userId: user.uid,
+    });
+
+    if (!result.ok) {
+      return res.status(result.httpStatus).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        ...(result.pgCode ? { pgCode: result.pgCode } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+      });
+    }
+
+    return res.json(result);
+  }
+);
+
+/**
  * POST /api/subscriptions/redeem-voucher
- * Redeems a SUB-... subscription activation voucher strictly separated from MYR-... registration codes.
+ * Atomically redeems a SUB-... subscription activation voucher strictly separated from MYR-... registration codes.
+ * Automatically falls back from RPC to optimistic-locked table updates when migration 0012 RPC is absent.
  */
 subscriptionsRouter.post(
   '/redeem-voucher',
@@ -313,61 +351,45 @@ subscriptionsRouter.post(
     if (!supabase) return;
     const user = req.platformUser!;
 
-    const code = normalizeVoucherCode(req.body?.code);
-    if (!code) {
-      return res.status(400).json({ error: 'يرجى إدخال كود تفعيل الاشتراك.' });
-    }
-
-    if (code.startsWith('MYR-')) {
-      return res.status(400).json({
-        error:
-          'هذا كود تسجيل حساب وليس كود تفعيل اشتراك. يرجى إدخال كود بطاقة الاشتراك الذي يبدأ بـ SUB-',
-        code: 'IS_REGISTRATION_CODE',
-      });
-    }
-
-    if (!/^SUB-[A-Z0-9-]{4,56}$/.test(code)) {
-      return res.status(400).json({
-        error: 'صيغة كود الاشتراك غير صحيحة. يجب أن يبدأ الكود بـ SUB-',
-        code: 'INVALID_FORMAT',
-      });
-    }
-
     try {
       const profileMeta = await resolveStudentProfileMeta(user);
-      const { data, error } = await supabase.rpc('redeem_subscription_voucher', {
-        p_code: code,
-        p_user_id: user.uid,
-        p_student_code: profileMeta.studentCode,
-        p_full_name: profileMeta.fullName,
-        p_email: profileMeta.email,
+      const result = await redeemActivationCode({
+        supabase,
+        rawCode: req.body?.code,
+        user,
+        profileMeta,
       });
 
-      if (error) {
-        console.error('[Subscriptions:redeem-voucher]', error);
-        return res.status(500).json({
-          error: 'تعذر التحقق من كود التفعيل حالياً. تأكد من تنفيذ ترحيل قاعدة البيانات 0012.',
-        });
-      }
-
-      const result = data as any;
-      if (!result?.ok) {
-        return res.status(400).json({
-          error: result?.message || 'تعذر تفعيل الكود.',
-          code: result?.error_code || 'VOUCHER_REJECTED',
+      if (!result.ok) {
+        return res.status(result.httpStatus).json({
+          ok: false,
+          code: result.code,
+          error: result.error,
+          ...(result.pgCode ? { pgCode: result.pgCode } : {}),
+          ...(result.detail ? { detail: result.detail } : {}),
         });
       }
 
       const entitlement = await getOrInitUserEntitlement(user);
       return res.json({
         ok: true,
-        message: `تم تفعيل ${result.plan_name_ar || 'اشتراكك'} بنجاح!`,
-        redemption: result,
+        source: result.source,
+        message: result.message,
+        code: result.code,
+        plan: result.plan,
+        expiresAt: result.expiresAt,
+        subscription: result.subscription,
+        redemption: result.redemption,
         entitlement,
       });
     } catch (err: any) {
       console.error('[Subscriptions:redeem-voucher:err]', err);
-      return res.status(500).json({ error: 'حدث خطأ أثناء تفعيل الكود.' });
+      return res.status(500).json({
+        ok: false,
+        code: 'DB_ERROR',
+        error: 'حدث خطأ غير متوقع أثناء تفعيل الكود.',
+        detail: String(err?.message || '').slice(0, 200) || undefined,
+      });
     }
   }
 );
@@ -833,72 +855,27 @@ subscriptionsRouter.post(
     const supabase = requireSupabase(res);
     if (!supabase) return;
 
-    const planId = String(req.body?.planId || '').trim();
-    const count = Math.min(1000, Math.max(1, Math.floor(Number(req.body?.count || 10))));
-    const distributorName = String(req.body?.distributorName || '').trim().slice(0, 120) || null;
-    const batchLabel = String(req.body?.batchLabel || '').trim().slice(0, 120) || null;
-    const rawExpires = String(req.body?.expiresAt || '').trim();
-
-    const { data: plan } = await supabase
-      .from('subscription_plans')
-      .select('*')
-      .eq('id', planId)
-      .maybeSingle();
-
-    if (!plan) {
-      return res.status(404).json({ error: 'الباقة المحددة غير موجودة.' });
-    }
-
-    let expiresAt: string | null = null;
-    if (rawExpires) {
-      const parsed = new Date(rawExpires.length === 10 ? `${rawExpires}T23:59:59.999Z` : rawExpires);
-      if (Number.isNaN(parsed.getTime())) {
-        return res.status(400).json({ error: 'تاريخ انتهاء صلاحية الأكواد غير صالح.' });
-      }
-      expiresAt = parsed.toISOString();
-    }
-
-    const batchId = `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto
-      .randomBytes(2)
-      .toString('hex')
-      .toUpperCase()}`;
-
-    const generatedCodes = new Set<string>();
-    const maxAttempts = count * 5;
-    let attempts = 0;
-    while (generatedCodes.size < count && attempts < maxAttempts) {
-      attempts++;
-      generatedCodes.add(generateSubscriptionVoucherCode(plan.voucher_prefix_tag || 'SUB'));
-    }
-
-    const rows = Array.from(generatedCodes).map((code) => ({
-      code,
-      plan_id: plan.id,
-      duration_days: Number(plan.duration_days),
-      status: 'unused',
-      batch_id: batchId,
-      batch_label: batchLabel || `${plan.name_ar} — ${new Date().toISOString().slice(0, 10)}`,
-      distributor_name: distributorName,
-      expires_at: expiresAt,
-      created_by: req.platformUser?.email || req.platformUser?.uid || 'admin',
-    }));
-
-    const { data: inserted, error } = await supabase
-      .from('subscription_vouchers')
-      .insert(rows)
-      .select('*');
-
-    if (error) {
-      console.error('[Subscriptions:admin:vouchers:generate]', error);
-      return res.status(500).json({ error: 'تعذر توليد دفعة الأكواد حالياً.' });
-    }
-
-    return res.status(201).json({
-      ok: true,
-      batchId,
-      count: (inserted || []).length,
-      vouchers: (inserted || []).map((v: any) => ({ ...v, plan_name_ar: plan.name_ar })),
+    const result = await generateSubscriptionVouchers({
+      supabase,
+      planId: String(req.body?.planId || ''),
+      count: Number(req.body?.count || 10),
+      distributorName: req.body?.distributorName ? String(req.body.distributorName) : null,
+      batchLabel: req.body?.batchLabel ? String(req.body.batchLabel) : null,
+      expiresAt: req.body?.expiresAt ? String(req.body.expiresAt) : null,
+      createdBy: req.platformUser?.email || req.platformUser?.uid || 'admin',
     });
+
+    if (!result.ok) {
+      return res.status(result.httpStatus).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        ...(result.pgCode ? { pgCode: result.pgCode } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+      });
+    }
+
+    return res.status(201).json(result);
   }
 );
 
@@ -912,47 +889,28 @@ subscriptionsRouter.get('/admin/vouchers', ...adminOnly, async (req, res: Respon
   const search = String(req.query.search || '').trim();
   const format = String(req.query.format || '').trim().toLowerCase();
 
-  let query = supabase
-    .from('subscription_vouchers')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(format === 'csv' ? 2000 : 300);
+  const plans = await getActivePlans(supabase, true);
+  const result = await listSubscriptionVouchers({
+    supabase,
+    plans,
+    status: statusFilter,
+    distributorName: distributor,
+    batchId,
+    search,
+    limit: format === 'csv' ? 2000 : 300,
+  });
 
-  if (statusFilter === 'unused' || statusFilter === 'redeemed' || statusFilter === 'revoked') {
-    query = query.eq('status', statusFilter);
-  }
-  if (distributor) {
-    query = query.ilike('distributor_name', `%${distributor}%`);
-  }
-  if (batchId) {
-    query = query.eq('batch_id', batchId);
-  }
-
-  const [{ data, error }, plans] = await Promise.all([query, getActivePlans(supabase, true)]);
-  if (error) {
-    return res.status(500).json({ error: 'تعذر جلب أكواد التفعيل.' });
-  }
-
-  const planMap = new Map(plans.map((p) => [p.id, p.name_ar]));
-  const nowMs = Date.now();
-  let items = (data || []).map((v: any) => ({
-    ...v,
-    plan_name_ar: planMap.get(v.plan_id) || v.plan_id,
-    is_expired: Boolean(v.status === 'unused' && v.expires_at && new Date(v.expires_at).getTime() < nowMs),
-  }));
-
-  if (statusFilter === 'expired') {
-    items = items.filter((v) => v.is_expired);
+  if (!result.ok) {
+    return res.status(result.httpStatus).json({
+      ok: false,
+      code: result.code,
+      error: result.error,
+      ...(result.pgCode ? { pgCode: result.pgCode } : {}),
+      ...(result.detail ? { detail: result.detail } : {}),
+    });
   }
 
-  if (search) {
-    const q = search.toLowerCase();
-    items = items.filter((v) =>
-      `${v.code} ${v.redeemed_by_student_code || ''} ${v.redeemed_by_name || ''} ${v.distributor_name || ''} ${v.batch_id || ''}`
-        .toLowerCase()
-        .includes(q)
-    );
-  }
+  const items = result.items;
 
   if (format === 'csv') {
     const header = ['الكود', 'الباقة', 'المدة (يوم)', 'الحالة', 'المكتبة / الموزع', 'الدفعة', 'الطالب المفعّل', 'كود تسجيل الطالب', 'تاريخ التفعيل', 'تاريخ انتهاء الكود'];
@@ -990,31 +948,23 @@ subscriptionsRouter.patch(
     const supabase = requireSupabase(res);
     if (!supabase) return;
 
-    const code = normalizeVoucherCode(req.params.code);
-    const { data: existing } = await supabase
-      .from('subscription_vouchers')
-      .select('code, status')
-      .eq('code', code)
-      .maybeSingle();
+    const result = await revokeSubscriptionVoucher({
+      supabase,
+      rawCode: req.params.code,
+      actor: req.platformUser?.email || req.platformUser?.uid || 'admin',
+    });
 
-    if (!existing) return res.status(404).json({ error: 'الكود غير موجود.' });
-    if (existing.status === 'redeemed') {
-      return res.status(400).json({ error: 'لا يمكن إيقاف كود تم استخدامه مسبقاً.' });
+    if (!result.ok) {
+      return res.status(result.httpStatus).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        ...(result.pgCode ? { pgCode: result.pgCode } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+      });
     }
 
-    const { data, error } = await supabase
-      .from('subscription_vouchers')
-      .update({
-        status: 'revoked',
-        revoked_at: new Date().toISOString(),
-        revoked_by: req.platformUser?.email || req.platformUser?.uid || 'admin',
-      })
-      .eq('code', code)
-      .select('*')
-      .single();
-
-    if (error) return res.status(500).json({ error: 'تعذر إيقاف الكود.' });
-    return res.json({ ok: true, voucher: data });
+    return res.json(result);
   }
 );
 

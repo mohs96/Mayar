@@ -34,7 +34,7 @@ __export(app_exports, {
   default: () => app_default
 });
 module.exports = __toCommonJS(app_exports);
-var import_express25 = __toESM(require("express"), 1);
+var import_express29 = __toESM(require("express"), 1);
 var import_path2 = __toESM(require("path"), 1);
 
 // server/routes/aiTutor.ts
@@ -34901,6 +34901,3988 @@ aiEvolutionRouter.post("/patches/:patchId/rollback", async (req, res) => {
   }
 });
 
+// server/routes/studyOs.ts
+var import_express25 = __toESM(require("express"), 1);
+
+// server/lib/studyOsEngine.ts
+var import_crypto11 = __toESM(require("crypto"), 1);
+var import_genai22 = require("@google/genai");
+var STUDY_OS_STATE_MAX_BYTES = 3e4;
+function getIraqDateIso(now = /* @__PURE__ */ new Date()) {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Baghdad",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    });
+    return fmt.format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+function diffDaysIso(fromIso, toIso3) {
+  const fromMs = Date.parse(`${fromIso.slice(0, 10)}T00:00:00Z`);
+  const toMs = Date.parse(`${toIso3.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  return Math.round((toMs - fromMs) / 864e5);
+}
+function addDaysIso(baseIso, days) {
+  const baseMs = Date.parse(`${baseIso.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(baseMs)) return baseIso.slice(0, 10);
+  const d = new Date(baseMs + days * 864e5);
+  return d.toISOString().slice(0, 10);
+}
+function clampPct(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+function nextReviewDateForMastery(masteryPct, todayIso) {
+  if (masteryPct < 60) return addDaysIso(todayIso, 1);
+  if (masteryPct < 80) return addDaysIso(todayIso, 3);
+  return addDaysIso(todayIso, 7);
+}
+function buildStudySuiteRoute(textbookId, chapterId) {
+  const params = new URLSearchParams();
+  if (chapterId) params.set("chapter", chapterId);
+  const qs = params.toString();
+  return `/curriculum/textbooks/${encodeURIComponent(textbookId)}${qs ? `?${qs}` : ""}`;
+}
+function computeExpectedMinisterialScore(textbookId, units, masteryMap) {
+  if (units.length === 0) {
+    return {
+      scoreBreakdown: {
+        expectedScore: 0,
+        confidenceLabelAr: "\u062A\u0642\u062F\u064A\u0631 \u0623\u0648\u0644\u064A",
+        answeredCount: 0,
+        ministerialReadinessPct: 0,
+        syllabusCoveragePct: 0,
+        topWeakPoints: []
+      },
+      chapterProgress: []
+    };
+  }
+  let totalWeight = 0;
+  let weightedMasterySum = 0;
+  let coveredUnits = 0;
+  let totalAnswered = 0;
+  let ministerialWeightTotal = 0;
+  let ministerialWeightedSum = 0;
+  const chapterMap = /* @__PURE__ */ new Map();
+  const weakCandidates = [];
+  for (const unit of units) {
+    const w = Math.max(1, unit.ministerialWeight);
+    const rec = masteryMap[unit.id];
+    const mastery = rec ? clampPct(rec.masteryPct) : 0;
+    const attempts = rec ? Math.max(0, rec.attempts) : 0;
+    totalWeight += w;
+    weightedMasterySum += mastery * w;
+    totalAnswered += attempts;
+    if (attempts > 0 || mastery > 0) coveredUnits += 1;
+    if (unit.ministerialCount > 0) {
+      const mw = w * (1 + unit.ministerialCount * 0.25);
+      ministerialWeightTotal += mw;
+      ministerialWeightedSum += mastery * mw;
+    }
+    const ch = chapterMap.get(unit.chapterId) || {
+      chapterId: unit.chapterId,
+      title: unit.chapterTitle,
+      orderIndex: unit.chapterOrderIndex,
+      weightSum: 0,
+      masteryWeightedSum: 0,
+      completedLessons: 0,
+      totalLessons: 0
+    };
+    ch.weightSum += w;
+    ch.masteryWeightedSum += mastery * w;
+    ch.totalLessons += 1;
+    if (mastery >= 70) ch.completedLessons += 1;
+    chapterMap.set(unit.chapterId, ch);
+    if (mastery < 80) {
+      const unitShare = totalWeight > 0 ? w : 1;
+      weakCandidates.push({
+        unitId: unit.id,
+        chapterId: unit.chapterId,
+        lessonTitle: unit.title,
+        chapterTitle: unit.chapterTitle,
+        currentMasteryPct: mastery,
+        potentialScoreGain: 0,
+        // computed once totalWeight is finalized
+        targetRoute: buildStudySuiteRoute(textbookId, unit.chapterId),
+        reasonAr: attempts > 0 && mastery < 60 ? "\u0623\u062F\u0627\u0621 \u0645\u0646\u062E\u0641\u0636 \u0641\u064A \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0645\u0642\u064A\u0651\u0645\u0629 \u2014 \u064A\u062D\u062A\u0627\u062C \u0645\u0631\u0627\u062C\u0639\u0629 \u0645\u0631\u0643\u0651\u0632\u0629" : unit.ministerialCount > 0 ? `\u062F\u0631\u0633 \u0639\u0627\u0644\u064A \u0627\u0644\u0623\u0647\u0645\u064A\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 (${unit.ministerialCount} \u0633\u0624\u0627\u0644 \u0648\u0632\u0627\u0631\u064A)` : attempts === 0 ? "\u0644\u0645 \u064A\u064F\u062E\u062A\u0628\u064E\u0631 \u0628\u0639\u062F \u2014 \u0625\u062A\u0642\u0627\u0646\u0647 \u064A\u0631\u0641\u0639 \u062A\u063A\u0637\u064A\u062A\u0643 \u0644\u0644\u0645\u0646\u0647\u062C" : "\u0642\u0631\u064A\u0628 \u0645\u0646 \u0627\u0644\u0625\u062A\u0642\u0627\u0646 \u2014 \u062F\u0641\u0639\u0629 \u0642\u0635\u064A\u0631\u0629 \u062A\u062B\u0628\u0651\u062A \u0627\u0644\u062F\u0631\u062C\u0629",
+        sortPriority: (attempts > 0 && mastery < 60 ? 2 : 1) * unitShare * (85 - mastery)
+      });
+    }
+  }
+  const rawWeightedMastery = totalWeight > 0 ? weightedMasterySum / totalWeight : 0;
+  const syllabusCoveragePct = clampPct(coveredUnits / units.length * 100);
+  const ministerialReadinessPct = ministerialWeightTotal > 0 ? clampPct(ministerialWeightedSum / ministerialWeightTotal) : clampPct(rawWeightedMastery);
+  let blended = rawWeightedMastery * 0.65 + ministerialReadinessPct * 0.2 + syllabusCoveragePct * 0.15;
+  if (totalAnswered === 0) {
+    blended = 0;
+  } else if (totalAnswered < 5) {
+    blended = Math.min(blended, 45 + totalAnswered * 4);
+  }
+  const expectedScore = clampPct(blended);
+  let confidenceLabelAr = "\u062A\u0642\u062F\u064A\u0631 \u0623\u0648\u0644\u064A";
+  if (totalAnswered >= 20 && syllabusCoveragePct >= 45) {
+    confidenceLabelAr = "\u062A\u0642\u062F\u064A\u0631 \u062F\u0642\u064A\u0642";
+  } else if (totalAnswered >= 8) {
+    confidenceLabelAr = "\u062A\u0642\u062F\u064A\u0631 \u0645\u062A\u0648\u0633\u0637";
+  }
+  const topWeakPoints = weakCandidates.map((c) => {
+    const unit = units.find((u) => u.id === c.unitId);
+    const w = unit ? Math.max(1, unit.ministerialWeight) : 1;
+    const deltaMastery = Math.max(0, 85 - c.currentMasteryPct);
+    const directShare = totalWeight > 0 ? w / totalWeight * deltaMastery * 0.85 : 0;
+    const coverageBonus = c.currentMasteryPct === 0 && units.length > 0 ? 1 / units.length * 15 : 0;
+    const gain = Math.max(1, Math.round(directShare + coverageBonus));
+    const { sortPriority: _ignore, ...clean } = c;
+    return { ...clean, potentialScoreGain: Math.min(25, gain), _p: c.sortPriority };
+  }).sort((a, b) => b._p - a._p).slice(0, 3).map(({ _p, ...item }) => item);
+  const chapterProgress = Array.from(chapterMap.values()).sort((a, b) => a.orderIndex - b.orderIndex).map((ch) => ({
+    chapterId: ch.chapterId,
+    title: ch.title,
+    masteryPct: ch.weightSum > 0 ? clampPct(ch.masteryWeightedSum / ch.weightSum) : 0,
+    completedLessons: ch.completedLessons,
+    totalLessons: ch.totalLessons
+  }));
+  return {
+    scoreBreakdown: {
+      expectedScore,
+      confidenceLabelAr,
+      answeredCount: totalAnswered,
+      ministerialReadinessPct,
+      syllabusCoveragePct,
+      topWeakPoints
+    },
+    chapterProgress
+  };
+}
+function generateDailyMission(profile, units, masteryMap, todayIso, previousNotice, mistakeLog) {
+  if (units.length === 0) {
+    return { tasks: [], totalMinutes: 0, rescheduleNotice: null };
+  }
+  const budget = Math.max(20, Math.min(180, Number(profile.dailyMinutes) || 45));
+  const missedDays = profile.lastActiveDateIso ? Math.max(0, diffDaysIso(profile.lastActiveDateIso, todayIso)) : 0;
+  const triggerReschedule = missedDays >= 2;
+  const orderedUnits = [...units].sort(
+    (a, b) => a.chapterOrderIndex - b.chapterOrderIndex || a.orderIndex - b.orderIndex
+  );
+  const tasks = [];
+  const usedUnits = /* @__PURE__ */ new Set();
+  let remaining = budget;
+  const addTask = (task) => {
+    if (tasks.length >= 4) return false;
+    if (task.estimatedMinutes > remaining && tasks.length > 0) return false;
+    const mins = Math.min(task.estimatedMinutes, Math.max(10, remaining));
+    tasks.push({
+      ...task,
+      estimatedMinutes: mins,
+      targetRoute: buildStudySuiteRoute(profile.textbookId, task.chapterId),
+      completed: false,
+      completedAtIso: null
+    });
+    usedUnits.add(task.unitId);
+    remaining -= mins;
+    return true;
+  };
+  let rescheduleNotice = previousNotice || null;
+  if (triggerReschedule) {
+    const quickWinUnit = orderedUnits.find((u) => {
+      const m = masteryMap[u.id];
+      return m && m.attempts > 0 && m.masteryPct >= 50;
+    }) || orderedUnits[0];
+    const quickWinTitle = `\u0625\u062D\u0645\u0627\u0621 \u0633\u0631\u064A\u0639: ${quickWinUnit.title}`;
+    addTask({
+      id: `qw-${todayIso}-${quickWinUnit.id.slice(0, 8)}`,
+      kind: "flashcard_review",
+      title: quickWinTitle,
+      subtitle: `${quickWinUnit.chapterTitle} \u2014 \u062A\u0646\u0634\u064A\u0637 \u0627\u0644\u0630\u0627\u0643\u0631\u0629 \u0628\u062F\u0648\u0646 \u0636\u063A\u0637`,
+      estimatedMinutes: 10,
+      chapterId: quickWinUnit.chapterId,
+      unitId: quickWinUnit.id,
+      priorityReason: "\u0628\u062F\u0627\u064A\u0629 \u0633\u0631\u064A\u0639\u0629 \u0628\u0639\u062F \u0627\u0644\u063A\u064A\u0627\u0628"
+    });
+    const daysLeft = Math.max(1, diffDaysIso(todayIso, profile.examDateIso));
+    rescheduleNotice = {
+      triggered: true,
+      missedDays,
+      messageAr: `\u0639\u062F\u0646\u0627 \u0628\u0647\u062F\u0648\u0621 \u0628\u0639\u062F \u063A\u064A\u0627\u0628 ${missedDays} \u0623\u064A\u0627\u0645 \u2014 \u0623\u0639\u062F\u0646\u0627 \u062A\u0648\u0632\u064A\u0639 \u062E\u0637\u062A\u0643 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B \u0628\u062F\u0648\u0646 \u062A\u0631\u0627\u0643\u0645 \u0639\u0644\u0649 \u0627\u0644\u0640 ${daysLeft} \u064A\u0648\u0645\u0627\u064B \u0627\u0644\u0645\u062A\u0628\u0642\u064A\u0629\u060C \u0648\u0628\u062F\u0623\u0646\u0627 \u0644\u0643 \u0628\u0645\u0647\u0645\u0629 \u0633\u0631\u064A\u0639\u0629 \u0644\u0645\u062F\u0629 10 \u062F\u0642\u0627\u0626\u0642.`,
+      quickWinTitle
+    };
+  }
+  const dueMistakes = (mistakeLog || []).filter(
+    (m) => m && m.status !== "eliminated" && m.nextRetestIso && m.nextRetestIso <= todayIso
+  );
+  if (dueMistakes.length > 0 && remaining >= 10 && tasks.length < 4) {
+    const primary = dueMistakes[0];
+    const mistakeCountLabel = dueMistakes.length === 1 ? "\u062E\u0637\u0623 \u0648\u0627\u062D\u062F" : dueMistakes.length === 2 ? "\u062E\u0637\u0623\u064A\u0646" : `${dueMistakes.length} \u0623\u062E\u0637\u0627\u0621`;
+    tasks.push({
+      id: `mst-${todayIso}-due`,
+      kind: "weakness_rescue",
+      title: `\u0625\u063A\u0644\u0627\u0642 \u0623\u062E\u0637\u0627\u0621 \u0645\u062A\u0643\u0631\u0631\u0629 \u0645\u0633\u062A\u062D\u0642\u0629 \u0627\u0644\u064A\u0648\u0645 (${mistakeCountLabel})`,
+      subtitle: `${primary.lessonTitle} \u2014 \u0627\u062E\u062A\u0628\u0631 \u0646\u0641\u0633\u0643 \u0648\u062A\u062E\u0644\u0651\u0635 \u0645\u0646 \u0627\u0644\u062E\u0637\u0623 \u0646\u0647\u0627\u0626\u064A\u0627\u064B`,
+      estimatedMinutes: 10,
+      chapterId: primary.chapterId,
+      unitId: primary.unitId,
+      targetRoute: "/student/mistakes",
+      priorityReason: "\u0633\u062C\u0644 \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u062D\u064A\u0651",
+      completed: false,
+      completedAtIso: null
+    });
+    remaining -= 10;
+  }
+  const dueReviews = orderedUnits.filter((u) => {
+    if (usedUnits.has(u.id)) return false;
+    const m = masteryMap[u.id];
+    return Boolean(m && m.attempts > 0 && m.nextReviewIso && m.nextReviewIso <= todayIso);
+  }).sort((a, b) => (masteryMap[a.id]?.masteryPct || 0) - (masteryMap[b.id]?.masteryPct || 0));
+  for (const unit of dueReviews) {
+    if (remaining < 10 || tasks.length >= 4) break;
+    addTask({
+      id: `rev-${todayIso}-${unit.id.slice(0, 8)}`,
+      kind: "flashcard_review",
+      title: `\u0645\u0631\u0627\u062C\u0639\u0629 \u0642\u0628\u0644 \u0627\u0644\u0646\u0633\u064A\u0627\u0646: ${unit.title}`,
+      subtitle: unit.chapterTitle,
+      estimatedMinutes: Math.min(15, Math.max(10, Math.round(budget * 0.25))),
+      chapterId: unit.chapterId,
+      unitId: unit.id,
+      priorityReason: "\u0645\u0631\u0627\u062C\u0639\u0629 \u0642\u0628\u0644 \u0627\u0644\u0646\u0633\u064A\u0627\u0646"
+    });
+  }
+  const weakUnits = orderedUnits.filter((u) => {
+    if (usedUnits.has(u.id)) return false;
+    const m = masteryMap[u.id];
+    return Boolean(m && m.attempts > 0 && m.masteryPct < 60);
+  }).sort((a, b) => {
+    const ma = masteryMap[a.id]?.masteryPct ?? 0;
+    const mb = masteryMap[b.id]?.masteryPct ?? 0;
+    return b.ministerialWeight - a.ministerialWeight || ma - mb;
+  });
+  for (const unit of weakUnits) {
+    if (remaining < 15 || tasks.length >= 4) break;
+    addTask({
+      id: `fix-${todayIso}-${unit.id.slice(0, 8)}`,
+      kind: "weakness_rescue",
+      title: `\u0625\u063A\u0644\u0627\u0642 \u0646\u0642\u0637\u0629 \u0636\u0639\u0641: ${unit.title}`,
+      subtitle: `${unit.chapterTitle} \u2014 \u0625\u062A\u0642\u0627\u0646\u0643 \u0627\u0644\u062D\u0627\u0644\u064A ${masteryMap[unit.id]?.masteryPct ?? 0}%`,
+      estimatedMinutes: Math.min(25, Math.max(15, Math.round(budget * 0.4))),
+      chapterId: unit.chapterId,
+      unitId: unit.id,
+      priorityReason: "\u0625\u063A\u0644\u0627\u0642 \u0646\u0642\u0637\u0629 \u0636\u0639\u0641"
+    });
+  }
+  const unmastered = orderedUnits.filter((u) => {
+    if (usedUnits.has(u.id)) return false;
+    const m = masteryMap[u.id];
+    return !m || m.masteryPct < 75;
+  });
+  const nextLesson = profile.studentTrack === "revision" ? [...unmastered].sort((a, b) => b.ministerialWeight - a.ministerialWeight)[0] : unmastered[0];
+  if (nextLesson && remaining >= 10 && tasks.length < 4) {
+    const conceptMins = Math.min(25, Math.max(10, Math.round(remaining * 0.55)));
+    addTask({
+      id: `les-${todayIso}-${nextLesson.id.slice(0, 8)}`,
+      kind: "lesson_concept",
+      title: `\u062F\u0631\u0633 \u0627\u0644\u064A\u0648\u0645: ${nextLesson.title}`,
+      subtitle: `${nextLesson.chapterTitle} \u2014 \u0634\u0631\u062D \u0645\u062A\u062F\u0631\u0651\u062C \u0648\u062D\u0644\u0648\u0644 \u0645\u0648\u062B\u0651\u0642\u0629`,
+      estimatedMinutes: conceptMins,
+      chapterId: nextLesson.chapterId,
+      unitId: nextLesson.id,
+      priorityReason: profile.studentTrack === "revision" ? "\u0645\u0631\u0627\u062C\u0639\u0629 \u0648\u0632\u0627\u0631\u064A\u0629" : "\u062F\u0631\u0633 \u062C\u062F\u064A\u062F"
+    });
+    if (remaining >= 10 && tasks.length < 4 && nextLesson.exerciseCount > 0) {
+      addTask({
+        id: `prac-${todayIso}-${nextLesson.id.slice(0, 8)}`,
+        kind: "guided_practice",
+        title: `\u062A\u0637\u0628\u064A\u0642 \u0648\u062D\u0644 \u062A\u0645\u0627\u0631\u064A\u0646: ${nextLesson.title}`,
+        subtitle: nextLesson.ministerialCount > 0 ? `${nextLesson.exerciseCount} \u062A\u0645\u0631\u064A\u0646\u0627\u064B (\u0645\u0646\u0647\u0627 ${nextLesson.ministerialCount} \u0648\u0632\u0627\u0631\u064A)` : `${nextLesson.exerciseCount} \u062A\u0645\u0631\u064A\u0646\u0627\u064B \u0645\u0648\u062B\u0651\u0642\u0627\u064B`,
+        estimatedMinutes: Math.min(25, Math.max(10, remaining)),
+        chapterId: nextLesson.chapterId,
+        unitId: nextLesson.id,
+        priorityReason: "\u062A\u062B\u0628\u064A\u062A \u0627\u0644\u0641\u0647\u0645 \u0628\u0627\u0644\u062D\u0644"
+      });
+    }
+  }
+  if (tasks.length === 0) {
+    const topUnit = [...orderedUnits].sort((a, b) => b.ministerialWeight - a.ministerialWeight)[0];
+    addTask({
+      id: `mast-${todayIso}-${topUnit.id.slice(0, 8)}`,
+      kind: "guided_practice",
+      title: `\u062A\u062F\u0631\u064A\u0628 \u0648\u0632\u0627\u0631\u064A \u0645\u062A\u0642\u062F\u0645: ${topUnit.title}`,
+      subtitle: topUnit.chapterTitle,
+      estimatedMinutes: Math.min(25, budget),
+      chapterId: topUnit.chapterId,
+      unitId: topUnit.id,
+      priorityReason: "\u062D\u0641\u0627\u0638 \u0639\u0644\u0649 \u0627\u0644\u0642\u0645\u0629"
+    });
+  }
+  const totalMinutes = tasks.reduce((sum, t) => sum + t.estimatedMinutes, 0);
+  return { tasks, totalMinutes, rescheduleNotice };
+}
+function seededShuffle(items, seedStr) {
+  const arr = [...items];
+  const hash = import_crypto11.default.createHash("sha256").update(seedStr).digest();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = hash[i % hash.length] % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+function generateDeterministicDistractors(rawAnswer, seed) {
+  const clean = String(rawAnswer || "").trim();
+  const candidates = /* @__PURE__ */ new Set();
+  const addCandidate = (v) => {
+    const s = v.trim();
+    if (!s || s === clean || s.length > 140) return;
+    candidates.add(s);
+  };
+  if (clean.includes("+")) addCandidate(clean.replace("+", "-"));
+  if (clean.includes("-")) {
+    addCandidate(clean.replace(/^-/, ""));
+    addCandidate(clean.replace("-", "+"));
+  }
+  const numMatches = [...clean.matchAll(/-?\d+(?:\.\d+)?/g)];
+  if (numMatches.length > 0) {
+    const target = numMatches[numMatches.length - 1];
+    const val = Number(target[0]);
+    const idx = target.index ?? 0;
+    const prefix = clean.slice(0, idx);
+    const suffix = clean.slice(idx + target[0].length);
+    if (Number.isFinite(val)) {
+      const deltas = Number.isInteger(val) ? [1, -1, 2, -2, val === 0 ? 3 : -val] : [0.5, -0.5, 1, -1];
+      for (const d of deltas) {
+        const nextVal = d === -val ? -val : Number((val + d).toFixed(2));
+        if (nextVal !== val) {
+          addCandidate(`${prefix}${nextVal}${suffix}`);
+        }
+      }
+      if (val !== 0 && val !== 1 && val !== -1) {
+        addCandidate(`${prefix}${val * 2}${suffix}`);
+      }
+    }
+  }
+  if (clean.includes("i")) {
+    addCandidate(clean.replace(/i\b/g, "2i"));
+    addCandidate(`-${clean.replace(/^-/, "")}`);
+  }
+  if (candidates.size < 3) {
+    const extras = seededShuffle(
+      [
+        `${clean} (\u0645\u0639 \u0625\u0634\u0627\u0631\u0629 \u0645\u0639\u0627\u0643\u0633\u0629)`,
+        clean.includes("=") ? clean.replace(/=.*$/, "= 0") : `\\frac{${clean.replace(/^\$|\$$/g, "")}}{2}`,
+        "0",
+        "1",
+        "-1",
+        "2",
+        "\u063A\u064A\u0631 \u0645\u0639\u0631\u0651\u0641"
+      ],
+      seed
+    );
+    for (const e of extras) {
+      if (candidates.size >= 3) break;
+      addCandidate(e);
+    }
+  }
+  return Array.from(candidates).slice(0, 3);
+}
+function buildDeterministicOptionsForExercise(exerciseId, finalAnswer) {
+  const distractors = generateDeterministicDistractors(finalAnswer, exerciseId);
+  const raw = [finalAnswer, ...distractors].slice(0, 4);
+  const shuffled = seededShuffle(raw, `diag-opt-${exerciseId}`);
+  const correctOptionIndex = shuffled.indexOf(finalAnswer);
+  return {
+    options: shuffled,
+    correctOptionIndex: correctOptionIndex >= 0 ? correctOptionIndex : 0
+  };
+}
+function selectDiagnosticExercises(candidates, count = 8) {
+  if (candidates.length === 0) return [];
+  const cap = Math.max(1, Math.min(count, candidates.length));
+  const byUnit = /* @__PURE__ */ new Map();
+  for (const c of candidates) {
+    const list = byUnit.get(c.unitId) || [];
+    list.push(c);
+    byUnit.set(c.unitId, list);
+  }
+  const diffRank = {
+    easy: 1,
+    medium: 2,
+    hard: 3,
+    very_hard: 4
+  };
+  for (const list of byUnit.values()) {
+    list.sort((a, b) => {
+      const aOk = a.finalAnswer.length > 0 && a.finalAnswer.length <= 80 ? 0 : 1;
+      const bOk = b.finalAnswer.length > 0 && b.finalAnswer.length <= 80 ? 0 : 1;
+      return aOk - bOk || (b.isMinisterial ? 1 : 0) - (a.isMinisterial ? 1 : 0) || a.orderIndex - b.orderIndex;
+    });
+  }
+  const picked = [];
+  const usedIds = /* @__PURE__ */ new Set();
+  const unitLists = Array.from(byUnit.values());
+  let round2 = 0;
+  while (picked.length < cap) {
+    let addedInRound = false;
+    for (const list of unitLists) {
+      if (picked.length >= cap) break;
+      if (round2 < list.length) {
+        const item = list[round2];
+        if (!usedIds.has(item.id)) {
+          picked.push(item);
+          usedIds.add(item.id);
+          addedInRound = true;
+        }
+      }
+    }
+    if (!addedInRound) break;
+    round2 += 1;
+  }
+  return picked.sort(
+    (a, b) => (diffRank[a.difficulty] || 2) - (diffRank[b.difficulty] || 2)
+  );
+}
+async function buildDiagnosticQuestionsWithFallback(selected, options) {
+  if (selected.length === 0) {
+    return { questions: [], sourceMode: "deterministic" };
+  }
+  const aiDistractorsMap = /* @__PURE__ */ new Map();
+  if (options?.allowGemini !== false) {
+    try {
+      const promptItems = selected.map((ex, i) => ({
+        index: i,
+        exerciseId: ex.id,
+        statement: ex.statement.slice(0, 320),
+        correctAnswer: ex.finalAnswer.slice(0, 120)
+      }));
+      const { response } = await generateContentWithAutoDiscovery(
+        () => ({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `\u0623\u0646\u062A \u0645\u0635\u0645\u0645 \u0627\u062E\u062A\u0628\u0627\u0631\u0627\u062A \u062A\u0634\u062E\u064A\u0635\u064A\u0629 \u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0627\u0644\u0639\u0631\u0627\u0642\u064A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A).
+\u0644\u0643\u0644 \u0633\u0624\u0627\u0644 \u0623\u062F\u0646\u0627\u0647\u060C \u0627\u0642\u062A\u0631\u062D 3 \u062E\u064A\u0627\u0631\u0627\u062A \u062E\u0627\u0637\u0626\u0629 (distractors) \u0645\u0642\u0646\u0639\u0629 \u0639\u0644\u0645\u064A\u0627\u064B \u0648\u0645\u062E\u062A\u0644\u0641\u0629 \u0639\u0646 \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0635\u062D\u064A\u062D\u0629 \u0648\u0639\u0646 \u0628\u0639\u0636\u0647\u0627 \u0627\u0644\u0628\u0639\u0636\u060C \u062A\u0645\u062B\u0651\u0644 \u0623\u062E\u0637\u0627\u0621 \u0634\u0627\u0626\u0639\u0629 \u062D\u0642\u064A\u0642\u064A\u0629 \u064A\u0642\u0639 \u0641\u064A\u0647\u0627 \u0627\u0644\u0637\u0627\u0644\u0628 (\u0645\u062B\u0644 \u062E\u0637\u0623 \u0625\u0634\u0627\u0631\u0629 \u0623\u0648 \u0646\u0633\u064A\u0627\u0646 \u0645\u0639\u0627\u0645\u0644 \u0623\u0648 \u062E\u0637\u0623 \u062C\u0630\u0631).
+\u0623\u0639\u062F JSON \u0641\u0642\u0637.
+
+\u0627\u0644\u0623\u0633\u0626\u0644\u0629:
+${JSON.stringify(promptItems)}`
+                }
+              ]
+            }
+          ],
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: import_genai22.Type.OBJECT,
+              properties: {
+                items: {
+                  type: import_genai22.Type.ARRAY,
+                  items: {
+                    type: import_genai22.Type.OBJECT,
+                    properties: {
+                      exerciseId: { type: import_genai22.Type.STRING },
+                      distractors: {
+                        type: import_genai22.Type.ARRAY,
+                        items: { type: import_genai22.Type.STRING }
+                      }
+                    },
+                    required: ["exerciseId", "distractors"]
+                  }
+                }
+              },
+              required: ["items"]
+            }
+          }
+        }),
+        { contextLabel: "StudyOsDiagnostic", timeoutMs: 12e3 }
+      );
+      const text = typeof response?.text === "string" ? response.text : "";
+      if (text) {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed?.items)) {
+          for (const it of parsed.items) {
+            if (it?.exerciseId && Array.isArray(it?.distractors)) {
+              const cleaned = Array.from(
+                new Set(
+                  it.distractors.map((d) => String(d || "").trim()).filter((d) => d.length > 0 && d.length <= 140)
+                )
+              ).slice(0, 3);
+              if (cleaned.length === 3) {
+                aiDistractorsMap.set(String(it.exerciseId), cleaned);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  let geminiHits = 0;
+  let detHits = 0;
+  const questions = selected.map((ex) => {
+    const aiD = aiDistractorsMap.get(ex.id)?.filter((d) => d !== ex.finalAnswer);
+    let distractors;
+    if (aiD && aiD.length === 3) {
+      distractors = aiD;
+      geminiHits += 1;
+    } else {
+      distractors = generateDeterministicDistractors(ex.finalAnswer, ex.id);
+      detHits += 1;
+    }
+    const rawOptions = [ex.finalAnswer, ...distractors].slice(0, 4);
+    const shuffled = seededShuffle(rawOptions, `diag-opt-${ex.id}`);
+    const correctOptionIndex = Math.max(0, shuffled.indexOf(ex.finalAnswer));
+    return {
+      exerciseId: ex.id,
+      chapterId: ex.chapterId,
+      chapterTitle: ex.chapterTitle,
+      unitId: ex.unitId,
+      lessonTitle: ex.lessonTitle,
+      difficulty: ex.difficulty,
+      isMinisterial: ex.isMinisterial,
+      statement: ex.statement,
+      options: shuffled,
+      correctOptionIndex,
+      finalAnswer: ex.finalAnswer,
+      commonMistake: ex.commonMistake || null
+    };
+  });
+  const sourceMode = geminiHits === questions.length ? "gemini" : detHits === questions.length ? "deterministic" : "mixed";
+  return { questions, sourceMode };
+}
+function compactStudyOsState(state) {
+  const next = {
+    version: 1,
+    profile: { ...state.profile },
+    masteryByUnit: { ...state.masteryByUnit },
+    dailyMissionDateIso: state.dailyMissionDateIso,
+    dailyMissionTasks: state.dailyMissionTasks.slice(0, 6).map((t) => ({
+      ...t,
+      title: t.title.slice(0, 90),
+      subtitle: t.subtitle.slice(0, 110),
+      priorityReason: t.priorityReason.slice(0, 45)
+    })),
+    lastRescheduleDateIso: state.lastRescheduleDateIso ?? null,
+    lastRescheduleMissedDays: state.lastRescheduleMissedDays ?? null,
+    totalPracticeSignals: state.totalPracticeSignals ?? 0,
+    mistakeLog: Array.isArray(state.mistakeLog) ? [...state.mistakeLog].sort((a, b) => {
+      const rank = (s) => s === "active" ? 0 : s === "improving" ? 1 : 2;
+      return rank(a.status) - rank(b.status) || String(b.lastSeenIso).localeCompare(String(a.lastSeenIso));
+    }).slice(0, 50).map((m) => ({
+      ...m,
+      lessonTitle: String(m.lessonTitle || "").slice(0, 50),
+      titleAr: String(m.titleAr || "").slice(0, 65),
+      whatWentWrongAr: String(m.whatWentWrongAr || "").slice(0, 120),
+      howToAvoidAr: String(m.howToAvoidAr || "").slice(0, 120)
+    })) : [],
+    repairedPrerequisites: Array.isArray(state.repairedPrerequisites) ? state.repairedPrerequisites.slice(0, 30).map((r) => ({
+      skillId: r.skillId,
+      titleAr: String(r.titleAr || "").slice(0, 60),
+      repairedAtIso: String(r.repairedAtIso || "")
+    })) : [],
+    examHistory: Array.isArray(state.examHistory) ? state.examHistory.slice(0, 12) : [],
+    ...state.focusStats ? {
+      focusStats: {
+        totalFocusMinutes: Math.max(0, Math.round(Number(state.focusStats.totalFocusMinutes) || 0)),
+        completedSessions: Math.max(0, Math.round(Number(state.focusStats.completedSessions) || 0)),
+        todayDateIso: String(state.focusStats.todayDateIso || "").slice(0, 10),
+        todayFocusMinutes: Math.max(0, Math.round(Number(state.focusStats.todayFocusMinutes) || 0)),
+        recentDays: Array.isArray(state.focusStats.recentDays) ? state.focusStats.recentDays.filter((d) => d && typeof d.dateIso === "string").slice(-14).map((d) => ({
+          dateIso: d.dateIso.slice(0, 10),
+          minutes: Math.max(0, Math.round(Number(d.minutes) || 0))
+        })) : []
+      }
+    } : {},
+    updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  for (const [k, v] of Object.entries(next.masteryByUnit)) {
+    next.masteryByUnit[k] = {
+      ...v,
+      title: String(v.title || "").slice(0, 60)
+    };
+  }
+  let json = JSON.stringify(next);
+  if (Buffer.byteLength(json, "utf8") > STUDY_OS_STATE_MAX_BYTES) {
+    const entries = Object.entries(next.masteryByUnit).sort(
+      (a, b) => String(b[1].lastPracticedIso || "").localeCompare(String(a[1].lastPracticedIso || ""))
+    );
+    next.masteryByUnit = {};
+    for (const [k, v] of entries) {
+      next.masteryByUnit[k] = v;
+      if (Buffer.byteLength(JSON.stringify(next), "utf8") > STUDY_OS_STATE_MAX_BYTES - 1024) {
+        delete next.masteryByUnit[k];
+        break;
+      }
+    }
+    json = JSON.stringify(next);
+  }
+  return JSON.parse(json);
+}
+
+// server/lib/studyOsStore.ts
+var USER_META_KEY = "miyar_study_os";
+var FIRESTORE_FIELD_KEY = "miyarStudyOs";
+var diagnosticKeyCache = /* @__PURE__ */ new Map();
+function cacheIssuedDiagnosticKeys(uid, textbookId, items) {
+  const map = /* @__PURE__ */ new Map();
+  for (const it of items) {
+    map.set(it.exerciseId, {
+      correctOptionIndex: it.correctOptionIndex,
+      finalAnswer: it.finalAnswer,
+      unitId: it.unitId,
+      chapterId: it.chapterId,
+      lessonTitle: it.lessonTitle
+    });
+  }
+  const cacheKey = `${uid}:${textbookId}`;
+  diagnosticKeyCache.set(cacheKey, { issuedAtMs: Date.now(), keys: map });
+  if (diagnosticKeyCache.size > 400) {
+    const oldestKey = diagnosticKeyCache.keys().next().value;
+    if (oldestKey) diagnosticKeyCache.delete(oldestKey);
+  }
+}
+function getCachedDiagnosticKeys(uid, textbookId) {
+  const entry = diagnosticKeyCache.get(`${uid}:${textbookId}`);
+  if (!entry) return null;
+  if (Date.now() - entry.issuedAtMs > 6 * 60 * 60 * 1e3) {
+    diagnosticKeyCache.delete(`${uid}:${textbookId}`);
+    return null;
+  }
+  return entry.keys;
+}
+async function resolveSupabaseUserId(user) {
+  if (user.supabaseUserId) return user.supabaseUserId;
+  const supabase = getSupabaseAdminClient();
+  if (!supabase || !user.uid) return null;
+  try {
+    const { data } = await supabase.from("profiles").select("id").eq("firebase_uid", user.uid).maybeSingle();
+    if (data?.id) return String(data.id);
+  } catch {
+  }
+  return null;
+}
+function isValidStoredState(raw) {
+  return Boolean(
+    raw && typeof raw === "object" && raw.profile && typeof raw.profile.textbookId === "string" && raw.masteryByUnit && typeof raw.masteryByUnit === "object"
+  );
+}
+async function loadStudyOsState(user) {
+  const supabase = getSupabaseAdminClient();
+  const sbUserId = await resolveSupabaseUserId(user);
+  if (supabase && sbUserId) {
+    try {
+      const { data, error } = await supabase.auth.admin.getUserById(sbUserId);
+      if (!error && data?.user) {
+        const meta = data.user.user_metadata || {};
+        const raw = meta[USER_META_KEY];
+        if (isValidStoredState(raw)) {
+          return { state: raw, storageBackend: "supabase_user_metadata" };
+        }
+        return { state: null, storageBackend: "supabase_user_metadata" };
+      }
+    } catch (err) {
+      console.warn("[StudyOsStore] Supabase getUserById failed:", err);
+    }
+  }
+  if (adminDb && user.uid) {
+    try {
+      const doc = await adminDb.collection("users").doc(user.uid).get();
+      const raw = doc.exists ? doc.data()?.[FIRESTORE_FIELD_KEY] : null;
+      if (isValidStoredState(raw)) {
+        return { state: raw, storageBackend: "firestore_users" };
+      }
+      return { state: null, storageBackend: "firestore_users" };
+    } catch (err) {
+      console.warn("[StudyOsStore] Firestore read failed:", err);
+    }
+  }
+  return { state: null, storageBackend: "none" };
+}
+async function saveStudyOsState(user, state) {
+  const compact = compactStudyOsState(state);
+  const supabase = getSupabaseAdminClient();
+  const sbUserId = await resolveSupabaseUserId(user);
+  if (supabase && sbUserId) {
+    const { data: existing, error: getErr } = await supabase.auth.admin.getUserById(sbUserId);
+    if (!getErr && existing?.user) {
+      const prevMeta = existing.user.user_metadata || {};
+      const { error: updErr } = await supabase.auth.admin.updateUserById(sbUserId, {
+        user_metadata: {
+          ...prevMeta,
+          [USER_META_KEY]: compact
+        }
+      });
+      if (updErr) {
+        throw new Error(`\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u062E\u0637\u062A\u0643 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0641\u064A Supabase: ${updErr.message}`);
+      }
+      return { state: compact, storageBackend: "supabase_user_metadata" };
+    }
+  }
+  if (adminDb && user.uid) {
+    await adminDb.collection("users").doc(user.uid).set(
+      { [FIRESTORE_FIELD_KEY]: compact },
+      { merge: true }
+    );
+    return { state: compact, storageBackend: "firestore_users" };
+  }
+  throw new Error("\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062F \u0645\u062E\u0632\u0646 \u062F\u0627\u0626\u0645 \u0644\u062D\u0641\u0638 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062E\u0637\u0629 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0644\u0647\u0630\u0627 \u0627\u0644\u062D\u0633\u0627\u0628.");
+}
+
+// server/routes/studyOs.ts
+var studyOsRouter = import_express25.default.Router();
+studyOsRouter.use(authenticatePlatformUser);
+var VALID_TRACKS = /* @__PURE__ */ new Set(["external", "regular", "revision"]);
+var VALID_DAILY_MINUTES = /* @__PURE__ */ new Set([30, 45, 60, 90, 120]);
+var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function sendError(res, status, code, error, detail) {
+  return res.status(status).json({
+    code,
+    error,
+    ...detail ? { detail } : {}
+  });
+}
+async function fetchPublishedTextbooks() {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase.from("textbooks").select("id, title, status, order_index").order("order_index", { ascending: true });
+  if (error || !data) return [];
+  return data.filter((t) => !t.status || t.status === "published" || t.status === "active").map((t) => ({ id: String(t.id), title: String(t.title || "\u0643\u062A\u0627\u0628 \u0645\u0646\u0647\u062C\u064A") }));
+}
+async function fetchPublishedCurriculumSnapshot(textbookId, includeExercises = false) {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase || !textbookId) return null;
+  const { data: book, error: bookErr } = await supabase.from("textbooks").select("id, title, status").eq("id", textbookId).maybeSingle();
+  if (bookErr || !book) return null;
+  if (book.status && book.status !== "published" && book.status !== "active") return null;
+  const [unitsRes, exRes, fcRes, chunksRes] = await Promise.all([
+    supabase.from("textbook_units").select("id, parent_unit_id, title, unit_type, order_index, status").eq("textbook_id", textbookId).eq("status", "published").order("order_index", { ascending: true }),
+    supabase.from("exercises").select("id, unit_id, statement, difficulty, is_ministerial, order_index, status").eq("textbook_id", textbookId).eq("status", "published").order("order_index", { ascending: true }),
+    supabase.from("study_flashcards").select("id, unit_id, status").eq("textbook_id", textbookId).eq("status", "published"),
+    supabase.from("source_chunks").select("id, unit_id, title, metadata, status").eq("textbook_id", textbookId).eq("status", "published").neq("title", INTERNAL_MEMORY_TITLE)
+  ]);
+  const rawUnits = unitsRes.data || [];
+  const rawExercises = exRes.data || [];
+  const rawFlashcards = fcRes.data || [];
+  const rawChunks = (chunksRes.data || []).filter((c) => !isSystemMemoryRow(c));
+  const unitById = /* @__PURE__ */ new Map();
+  for (const u of rawUnits) unitById.set(String(u.id), u);
+  const resolveChapter = (unitId) => {
+    let cur = unitById.get(unitId);
+    const seen = /* @__PURE__ */ new Set();
+    while (cur && cur.parent_unit_id && unitById.has(String(cur.parent_unit_id)) && !seen.has(String(cur.id))) {
+      seen.add(String(cur.id));
+      cur = unitById.get(String(cur.parent_unit_id));
+    }
+    if (cur) {
+      return {
+        chapterId: String(cur.id),
+        chapterTitle: String(cur.title || "\u0641\u0635\u0644 \u062F\u0631\u0627\u0633\u064A"),
+        chapterOrderIndex: Number(cur.order_index || 1)
+      };
+    }
+    return {
+      chapterId: unitId,
+      chapterTitle: "\u0641\u0635\u0644 \u062F\u0631\u0627\u0633\u064A",
+      chapterOrderIndex: 1
+    };
+  };
+  const exCountByUnit = /* @__PURE__ */ new Map();
+  const minCountByUnit = /* @__PURE__ */ new Map();
+  const fcCountByUnit = /* @__PURE__ */ new Map();
+  const chCountByUnit = /* @__PURE__ */ new Map();
+  for (const e of rawExercises) {
+    const uid = String(e.unit_id || "");
+    if (!uid) continue;
+    exCountByUnit.set(uid, (exCountByUnit.get(uid) || 0) + 1);
+    if (e.is_ministerial) minCountByUnit.set(uid, (minCountByUnit.get(uid) || 0) + 1);
+  }
+  for (const f of rawFlashcards) {
+    const uid = String(f.unit_id || "");
+    if (!uid) continue;
+    fcCountByUnit.set(uid, (fcCountByUnit.get(uid) || 0) + 1);
+  }
+  for (const c of rawChunks) {
+    const uid = String(c.unit_id || "");
+    if (!uid) continue;
+    chCountByUnit.set(uid, (chCountByUnit.get(uid) || 0) + 1);
+  }
+  const parentIds = new Set(
+    rawUnits.filter((u) => u.parent_unit_id).map((u) => String(u.parent_unit_id))
+  );
+  const studyUnits = rawUnits.filter((u) => {
+    const id = String(u.id);
+    if (parentIds.has(id)) return false;
+    return true;
+  }).map((u) => {
+    const id = String(u.id);
+    const ch = resolveChapter(id);
+    const exerciseCount = exCountByUnit.get(id) || 0;
+    const ministerialCount = minCountByUnit.get(id) || 0;
+    const flashcardCount = fcCountByUnit.get(id) || 0;
+    const chunkCount = chCountByUnit.get(id) || 0;
+    const ministerialWeight = 1 + ministerialCount * 3 + Math.min(8, exerciseCount) * 0.5 + Math.min(4, chunkCount) * 0.25;
+    return {
+      id,
+      chapterId: ch.chapterId,
+      chapterTitle: ch.chapterTitle,
+      title: String(u.title || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A"),
+      orderIndex: Number(u.order_index || 1),
+      chapterOrderIndex: ch.chapterOrderIndex,
+      exerciseCount,
+      ministerialCount,
+      flashcardCount,
+      chunkCount,
+      ministerialWeight: Number(ministerialWeight.toFixed(2))
+    };
+  });
+  const representedIds = new Set(studyUnits.map((u) => u.id));
+  for (const [unitId, count] of exCountByUnit.entries()) {
+    if (!representedIds.has(unitId) && unitById.has(unitId) && count > 0) {
+      const u = unitById.get(unitId);
+      const ch = resolveChapter(unitId);
+      const minC = minCountByUnit.get(unitId) || 0;
+      studyUnits.push({
+        id: unitId,
+        chapterId: ch.chapterId,
+        chapterTitle: ch.chapterTitle,
+        title: String(u.title || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A"),
+        orderIndex: Number(u.order_index || 1),
+        chapterOrderIndex: ch.chapterOrderIndex,
+        exerciseCount: count,
+        ministerialCount: minC,
+        flashcardCount: fcCountByUnit.get(unitId) || 0,
+        chunkCount: chCountByUnit.get(unitId) || 0,
+        ministerialWeight: Number((1 + minC * 3 + Math.min(8, count) * 0.5).toFixed(2))
+      });
+    }
+  }
+  studyUnits.sort(
+    (a, b) => a.chapterOrderIndex - b.chapterOrderIndex || a.orderIndex - b.orderIndex
+  );
+  let exercises = [];
+  if (includeExercises && rawExercises.length > 0) {
+    const exIds = rawExercises.map((e) => String(e.id));
+    const { data: solRows } = await supabase.from("exercise_solutions").select("exercise_id, final_answer, common_mistake, is_primary, is_verified, upvotes, status").in("exercise_id", exIds).eq("status", "published");
+    const bestSolByEx = /* @__PURE__ */ new Map();
+    for (const s of solRows || []) {
+      const exId = String(s.exercise_id);
+      if (!s.final_answer || !String(s.final_answer).trim()) continue;
+      const cur = bestSolByEx.get(exId);
+      if (!cur || s.is_primary && !cur.is_primary || s.is_primary === cur.is_primary && (s.upvotes || 0) > (cur.upvotes || 0)) {
+        bestSolByEx.set(exId, s);
+      }
+    }
+    exercises = rawExercises.filter((e) => bestSolByEx.has(String(e.id))).map((e) => {
+      const unitId = String(e.unit_id);
+      const unit = unitById.get(unitId);
+      const ch = resolveChapter(unitId);
+      const sol = bestSolByEx.get(String(e.id));
+      const diff = e.difficulty === "easy" || e.difficulty === "medium" || e.difficulty === "hard" || e.difficulty === "very_hard" ? e.difficulty : "medium";
+      return {
+        id: String(e.id),
+        unitId,
+        chapterId: ch.chapterId,
+        chapterTitle: ch.chapterTitle,
+        lessonTitle: String(unit?.title || ch.chapterTitle),
+        difficulty: diff,
+        isMinisterial: Boolean(e.is_ministerial),
+        statement: String(e.statement || ""),
+        finalAnswer: String(sol.final_answer || "").trim(),
+        commonMistake: sol.common_mistake ? String(sol.common_mistake) : null,
+        orderIndex: Number(e.order_index || 1)
+      };
+    });
+  }
+  return {
+    textbookId: String(book.id),
+    textbookTitle: String(book.title || "\u0643\u062A\u0627\u0628 \u0645\u0646\u0647\u062C\u064A"),
+    units: studyUnits,
+    exercises
+  };
+}
+function buildStateResponse(stored, availableTextbooks, snapshot, todayIso, rescheduleNotice, missionTasksOverride) {
+  const units = snapshot?.units || [];
+  const masteryMap = stored?.masteryByUnit || {};
+  const textbookId = stored?.profile?.textbookId || snapshot?.textbookId || "";
+  const { scoreBreakdown, chapterProgress } = computeExpectedMinisterialScore(
+    textbookId,
+    units,
+    masteryMap
+  );
+  const tasks = missionTasksOverride ?? (stored?.dailyMissionTasks || []).map((t) => ({
+    ...t,
+    targetRoute: t.id.startsWith("mst-") ? "/student/mistakes" : buildStudySuiteRoute(textbookId, t.chapterId)
+  }));
+  const completedCount = tasks.filter((t) => t.completed).length;
+  const totalMinutes = tasks.reduce((s, t) => s + (t.estimatedMinutes || 0), 0);
+  const daysUntilExam = stored?.profile?.examDateIso && ISO_DATE_RE.test(stored.profile.examDateIso) ? Math.max(0, diffDaysIso(todayIso, stored.profile.examDateIso)) : null;
+  return {
+    profile: stored?.profile || null,
+    hasPublishedContent: units.length > 0,
+    availableTextbooks,
+    todayDateIso: todayIso,
+    daysUntilExam,
+    rescheduleNotice,
+    scoreBreakdown,
+    dailyMission: {
+      dateIso: stored?.dailyMissionDateIso || todayIso,
+      totalMinutes,
+      completedCount,
+      totalCount: tasks.length,
+      tasks
+    },
+    chapterProgress
+  };
+}
+async function ensureTodayMissionAndPersist(user, stored, snapshot, todayIso, forceRegenerate = false) {
+  const units = snapshot?.units || [];
+  let rescheduleNotice = null;
+  if (stored.lastRescheduleDateIso === todayIso && (stored.lastRescheduleMissedDays || 0) >= 2) {
+    const daysLeft = Math.max(1, diffDaysIso(todayIso, stored.profile.examDateIso));
+    const qw = stored.dailyMissionTasks[0];
+    rescheduleNotice = {
+      triggered: true,
+      missedDays: stored.lastRescheduleMissedDays || 2,
+      messageAr: `\u0639\u062F\u0646\u0627 \u0628\u0647\u062F\u0648\u0621 \u0628\u0639\u062F \u063A\u064A\u0627\u0628 ${stored.lastRescheduleMissedDays} \u0623\u064A\u0627\u0645 \u2014 \u0623\u0639\u062F\u0646\u0627 \u062A\u0648\u0632\u064A\u0639 \u062E\u0637\u062A\u0643 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B \u0628\u062F\u0648\u0646 \u062A\u0631\u0627\u0643\u0645 \u0639\u0644\u0649 \u0627\u0644\u0640 ${daysLeft} \u064A\u0648\u0645\u0627\u064B \u0627\u0644\u0645\u062A\u0628\u0642\u064A\u0629\u060C \u0648\u0628\u062F\u0623\u0646\u0627 \u0644\u0643 \u0628\u0645\u0647\u0645\u0629 \u0633\u0631\u064A\u0639\u0629 \u0644\u0645\u062F\u0629 10 \u062F\u0642\u0627\u0626\u0642.`,
+      quickWinTitle: qw?.title || "\u0625\u062D\u0645\u0627\u0621 \u0633\u0631\u064A\u0639"
+    };
+  }
+  const needsGeneration = forceRegenerate || stored.dailyMissionDateIso !== todayIso || stored.dailyMissionTasks.length === 0;
+  if (!needsGeneration || units.length === 0) {
+    return { stored, rescheduleNotice };
+  }
+  const gen = generateDailyMission(
+    stored.profile,
+    units,
+    stored.masteryByUnit,
+    todayIso,
+    rescheduleNotice,
+    stored.mistakeLog
+  );
+  const nextStored = {
+    ...stored,
+    dailyMissionDateIso: todayIso,
+    dailyMissionTasks: gen.tasks.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      chapterId: t.chapterId,
+      unitId: t.unitId,
+      title: t.title,
+      subtitle: t.subtitle,
+      estimatedMinutes: t.estimatedMinutes,
+      priorityReason: t.priorityReason,
+      completed: t.completed,
+      completedAtIso: t.completedAtIso ?? null
+    })),
+    ...gen.rescheduleNotice?.triggered ? {
+      lastRescheduleDateIso: todayIso,
+      lastRescheduleMissedDays: gen.rescheduleNotice.missedDays
+    } : {},
+    updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (user) {
+    try {
+      const saved = await saveStudyOsState(user, nextStored);
+      return { stored: saved.state, rescheduleNotice: gen.rescheduleNotice };
+    } catch {
+      return { stored: nextStored, rescheduleNotice: gen.rescheduleNotice };
+    }
+  }
+  return { stored: nextStored, rescheduleNotice: gen.rescheduleNotice };
+}
+studyOsRouter.get("/state", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const todayIso = getIraqDateIso();
+    const [availableTextbooks, loaded] = await Promise.all([
+      fetchPublishedTextbooks(),
+      loadStudyOsState(user)
+    ]);
+    const stored = loaded.state;
+    const targetBookId = stored?.profile?.textbookId || availableTextbooks[0]?.id || "";
+    const snapshot = targetBookId ? await fetchPublishedCurriculumSnapshot(targetBookId, false) : null;
+    if (!stored) {
+      return res.json(
+        buildStateResponse(null, availableTextbooks, snapshot, todayIso, null)
+      );
+    }
+    const ensured = await ensureTodayMissionAndPersist(user, stored, snapshot, todayIso, false);
+    return res.json(
+      buildStateResponse(
+        ensured.stored,
+        availableTextbooks,
+        snapshot,
+        todayIso,
+        ensured.rescheduleNotice
+      )
+    );
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "STUDY_OS_STATE_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u062D\u0627\u0644\u0629 \u0646\u0638\u0627\u0645 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u062F\u0631\u0627\u0633\u064A \u062D\u0627\u0644\u064A\u0627\u064B.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.post("/onboarding", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const textbookId = String(req.body?.textbookId || "").trim();
+    const studentTrack = String(req.body?.studentTrack || "regular");
+    const dailyMinutes = Number(req.body?.dailyMinutes || 45);
+    const examDateIso = String(req.body?.examDateIso || "").trim();
+    if (!textbookId) {
+      return sendError(res, 400, "INVALID_TEXTBOOK", "\u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0623\u0648\u0644\u0627\u064B.");
+    }
+    if (!VALID_TRACKS.has(studentTrack)) {
+      return sendError(res, 400, "INVALID_TRACK", "\u0646\u0648\u0639 \u0645\u0633\u0627\u0631 \u0627\u0644\u062F\u0631\u0627\u0633\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.");
+    }
+    if (!VALID_DAILY_MINUTES.has(dailyMinutes)) {
+      return sendError(res, 400, "INVALID_DAILY_MINUTES", "\u0627\u0644\u0648\u0642\u062A \u0627\u0644\u064A\u0648\u0645\u064A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0628\u064A\u0646 30 \u0648 120 \u062F\u0642\u064A\u0642\u0629.");
+    }
+    if (!ISO_DATE_RE.test(examDateIso)) {
+      return sendError(res, 400, "INVALID_EXAM_DATE", "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u062A\u0627\u0631\u064A\u062E \u0627\u062E\u062A\u0628\u0627\u0631 \u0648\u0632\u0627\u0631\u064A \u0635\u0627\u0644\u062D (YYYY-MM-DD).");
+    }
+    const todayIso = getIraqDateIso();
+    const daysAhead = diffDaysIso(todayIso, examDateIso);
+    if (daysAhead < 1 || daysAhead > 730) {
+      return sendError(
+        res,
+        400,
+        "EXAM_DATE_OUT_OF_RANGE",
+        "\u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0642\u0628\u0644 (\u062E\u0644\u0627\u0644 \u0633\u0646\u062A\u064A\u0646 \u0645\u0646 \u0627\u0644\u064A\u0648\u0645)."
+      );
+    }
+    const snapshot = await fetchPublishedCurriculumSnapshot(textbookId, false);
+    if (!snapshot) {
+      return sendError(res, 404, "TEXTBOOK_NOT_FOUND", "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0627\u0644\u0645\u062D\u062F\u062F \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0646\u0634\u0648\u0631.");
+    }
+    const loaded = await loadStudyOsState(user);
+    const prev = loaded.state;
+    const profile = {
+      textbookId,
+      studentTrack,
+      dailyMinutes,
+      examDateIso,
+      onboardingCompleted: true,
+      diagnosticCompletedAt: prev?.profile?.textbookId === textbookId ? prev.profile.diagnosticCompletedAt : null,
+      lastActiveDateIso: todayIso,
+      streakDays: prev?.profile?.streakDays || 1
+    };
+    const nextStored = {
+      version: 1,
+      profile,
+      masteryByUnit: prev?.profile?.textbookId === textbookId ? prev.masteryByUnit : {},
+      dailyMissionDateIso: null,
+      dailyMissionTasks: [],
+      lastRescheduleDateIso: null,
+      lastRescheduleMissedDays: null,
+      totalPracticeSignals: prev?.totalPracticeSignals || 0,
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const gen = generateDailyMission(profile, snapshot.units, nextStored.masteryByUnit, todayIso);
+    nextStored.dailyMissionDateIso = todayIso;
+    nextStored.dailyMissionTasks = gen.tasks.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      chapterId: t.chapterId,
+      unitId: t.unitId,
+      title: t.title,
+      subtitle: t.subtitle,
+      estimatedMinutes: t.estimatedMinutes,
+      priorityReason: t.priorityReason,
+      completed: false,
+      completedAtIso: null
+    }));
+    const saved = await saveStudyOsState(user, nextStored);
+    const availableTextbooks = await fetchPublishedTextbooks();
+    return res.json(
+      buildStateResponse(saved.state, availableTextbooks, snapshot, todayIso, gen.rescheduleNotice)
+    );
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "ONBOARDING_SAVE_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u062E\u0637\u062A\u0643 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.get("/diagnostic", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    let textbookId = String(req.query?.textbookId || "").trim();
+    if (!textbookId) {
+      const loaded = await loadStudyOsState(user);
+      textbookId = loaded.state?.profile?.textbookId || "";
+    }
+    if (!textbookId) {
+      const books = await fetchPublishedTextbooks();
+      textbookId = books[0]?.id || "";
+    }
+    if (!textbookId) {
+      return res.json({
+        textbookId: "",
+        textbookTitle: "",
+        estimatedMinutes: 0,
+        questions: [],
+        sourceMode: "deterministic",
+        emptyReasonAr: "\u0644\u0627 \u062A\u0648\u062C\u062F \u0643\u062A\u0628 \u0645\u0646\u0647\u062C\u064A\u0629 \u0645\u0646\u0634\u0648\u0631\u0629 \u0628\u0639\u062F. \u064A\u0645\u0643\u0646\u0643 \u0628\u062F\u0621 \u0627\u0644\u062F\u0631\u0627\u0633\u0629 \u0641\u0648\u0631 \u0646\u0634\u0631 \u0623\u0648\u0644 \u0641\u0635\u0644."
+      });
+    }
+    const snapshot = await fetchPublishedCurriculumSnapshot(textbookId, true);
+    if (!snapshot) {
+      return sendError(res, 404, "TEXTBOOK_NOT_FOUND", "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0623\u0648 \u063A\u064A\u0631 \u0645\u0646\u0634\u0648\u0631.");
+    }
+    if (snapshot.exercises.length === 0) {
+      return res.json({
+        textbookId: snapshot.textbookId,
+        textbookTitle: snapshot.textbookTitle,
+        estimatedMinutes: 0,
+        questions: [],
+        sourceMode: "deterministic",
+        emptyReasonAr: "\u0644\u0627 \u062A\u0648\u062C\u062F \u062A\u0645\u0627\u0631\u064A\u0646 \u0645\u0646\u0634\u0648\u0631\u0629 \u0645\u0639 \u062D\u0644\u0648\u0644 \u0646\u0645\u0648\u0630\u062C\u064A\u0629 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0643\u062A\u0627\u0628 \u0628\u0639\u062F. \u064A\u0645\u0643\u0646\u0643 \u062A\u062E\u0637\u0651\u064A \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631 \u0627\u0644\u062A\u0634\u062E\u064A\u0635\u064A \u0648\u0627\u0644\u0628\u062F\u0621 \u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0646 \u062E\u0637\u0629 \u0627\u0644\u064A\u0648\u0645."
+      });
+    }
+    const selected = selectDiagnosticExercises(snapshot.exercises, 8);
+    const { questions, sourceMode } = await buildDiagnosticQuestionsWithFallback(selected, {
+      allowGemini: true
+    });
+    cacheIssuedDiagnosticKeys(
+      user.uid,
+      snapshot.textbookId,
+      questions.map((q) => ({
+        exerciseId: q.exerciseId,
+        correctOptionIndex: q.correctOptionIndex,
+        finalAnswer: q.finalAnswer,
+        unitId: q.unitId,
+        chapterId: q.chapterId,
+        lessonTitle: q.lessonTitle
+      }))
+    );
+    const payload = {
+      textbookId: snapshot.textbookId,
+      textbookTitle: snapshot.textbookTitle,
+      estimatedMinutes: Math.max(4, Math.min(10, Math.round(questions.length * 1.25))),
+      questions,
+      sourceMode,
+      emptyReasonAr: null
+    };
+    return res.json(payload);
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "DIAGNOSTIC_LOAD_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062A\u062C\u0647\u064A\u0632 \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631 \u0627\u0644\u062A\u0634\u062E\u064A\u0635\u064A \u062D\u0627\u0644\u064A\u0627\u064B.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.post("/diagnostic/submit", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const textbookId = String(req.body?.textbookId || "").trim();
+    const answers = Array.isArray(req.body?.answers) ? req.body.answers : [];
+    if (!textbookId) {
+      return sendError(res, 400, "INVALID_TEXTBOOK", "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0645\u0637\u0644\u0648\u0628 \u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631.");
+    }
+    if (answers.length === 0) {
+      return sendError(res, 400, "EMPTY_ANSWERS", "\u0644\u0645 \u064A\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0623\u064A \u0625\u062C\u0627\u0628\u0627\u062A \u0644\u0644\u062A\u0635\u062D\u064A\u062D.");
+    }
+    const snapshot = await fetchPublishedCurriculumSnapshot(textbookId, true);
+    if (!snapshot) {
+      return sendError(res, 404, "TEXTBOOK_NOT_FOUND", "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631.");
+    }
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const availableTextbooks = await fetchPublishedTextbooks();
+    const baseProfile = loaded.state?.profile?.textbookId === textbookId ? { ...loaded.state.profile } : {
+      textbookId,
+      studentTrack: "regular",
+      dailyMinutes: 45,
+      examDateIso: addDaysIso(todayIso, 120),
+      onboardingCompleted: true,
+      diagnosticCompletedAt: null,
+      lastActiveDateIso: todayIso,
+      streakDays: 1
+    };
+    const cachedKeys = getCachedDiagnosticKeys(user.uid, textbookId);
+    const exerciseLookup = /* @__PURE__ */ new Map();
+    for (const ex of snapshot.exercises) exerciseLookup.set(ex.id, ex);
+    const unitNodeMap = /* @__PURE__ */ new Map();
+    for (const u of snapshot.units) unitNodeMap.set(u.id, u);
+    const perUnitAgg = /* @__PURE__ */ new Map();
+    let correctCount = 0;
+    let gradedCount = 0;
+    for (const ans of answers.slice(0, 20)) {
+      const exId = String(ans?.exerciseId || "").trim();
+      if (!exId) continue;
+      const cached = cachedKeys?.get(exId);
+      const ex = exerciseLookup.get(exId);
+      if (!cached && !ex) continue;
+      const expectedIndex = cached ? cached.correctOptionIndex : buildDeterministicOptionsForExercise(exId, ex.finalAnswer).correctOptionIndex;
+      const unitId = cached?.unitId || ex.unitId;
+      const chapterId = cached?.chapterId || ex.chapterId;
+      const title = cached?.lessonTitle || ex.lessonTitle;
+      const isUnknown = ans.selfAssessed === "unknown" || ans.selectedOptionIndex === null || ans.selectedOptionIndex === void 0;
+      const isCorrect = !isUnknown && Number(ans.selectedOptionIndex) === expectedIndex;
+      gradedCount += 1;
+      if (isCorrect) correctCount += 1;
+      const agg = perUnitAgg.get(unitId) || { chapterId, title, answered: 0, correct: 0 };
+      agg.answered += 1;
+      if (isCorrect) agg.correct += 1;
+      perUnitAgg.set(unitId, agg);
+    }
+    if (gradedCount === 0) {
+      return sendError(res, 400, "NO_VALID_QUESTIONS", "\u0644\u0645 \u062A\u062A\u0637\u0627\u0628\u0642 \u0627\u0644\u0625\u062C\u0627\u0628\u0627\u062A \u0645\u0639 \u062A\u0645\u0627\u0631\u064A\u0646 \u0645\u0646\u0634\u0648\u0631\u0629 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0643\u062A\u0627\u0628.");
+    }
+    const nextMasteryMap = {
+      ...loaded.state?.masteryByUnit || {}
+    };
+    const perUnitResults = [];
+    for (const [unitId, agg] of perUnitAgg.entries()) {
+      const prev = nextMasteryMap[unitId];
+      const totalAttempts = (prev?.attempts || 0) + agg.answered;
+      const totalCorrect = (prev?.correct || 0) + agg.correct;
+      const diagPct = clampPct(agg.correct / agg.answered * 100);
+      const blendedPct = prev ? clampPct(prev.masteryPct * 0.4 + diagPct * 0.6) : diagPct;
+      const nextReviewIso = nextReviewDateForMastery(blendedPct, todayIso);
+      const unitNode = unitNodeMap.get(unitId);
+      nextMasteryMap[unitId] = {
+        unitId,
+        chapterId: agg.chapterId,
+        title: agg.title.slice(0, 60),
+        masteryPct: blendedPct,
+        attempts: totalAttempts,
+        correct: totalCorrect,
+        lastPracticedIso: todayIso,
+        nextReviewIso,
+        ministerialWeight: unitNode?.ministerialWeight || 1
+      };
+      perUnitResults.push({
+        unitId,
+        chapterId: agg.chapterId,
+        title: agg.title,
+        answered: agg.answered,
+        correct: agg.correct,
+        masteryPct: blendedPct,
+        nextReviewIso
+      });
+    }
+    baseProfile.onboardingCompleted = true;
+    baseProfile.diagnosticCompletedAt = (/* @__PURE__ */ new Date()).toISOString();
+    baseProfile.lastActiveDateIso = todayIso;
+    baseProfile.streakDays = Math.max(1, baseProfile.streakDays || 1);
+    const gen = generateDailyMission(baseProfile, snapshot.units, nextMasteryMap, todayIso);
+    const nextStored = {
+      version: 1,
+      profile: baseProfile,
+      masteryByUnit: nextMasteryMap,
+      dailyMissionDateIso: todayIso,
+      dailyMissionTasks: gen.tasks.map((t) => ({
+        id: t.id,
+        kind: t.kind,
+        chapterId: t.chapterId,
+        unitId: t.unitId,
+        title: t.title,
+        subtitle: t.subtitle,
+        estimatedMinutes: t.estimatedMinutes,
+        priorityReason: t.priorityReason,
+        completed: false,
+        completedAtIso: null
+      })),
+      totalPracticeSignals: (loaded.state?.totalPracticeSignals || 0) + gradedCount,
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const saved = await saveStudyOsState(user, nextStored);
+    const stateResp = buildStateResponse(
+      saved.state,
+      availableTextbooks,
+      snapshot,
+      todayIso,
+      gen.rescheduleNotice
+    );
+    const payload = {
+      scorePct: clampPct(correctCount / gradedCount * 100),
+      correctCount,
+      totalCount: gradedCount,
+      expectedScoreBreakdown: stateResp.scoreBreakdown,
+      perUnitResults,
+      dailyMission: stateResp.dailyMission,
+      state: stateResp
+    };
+    return res.json(payload);
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "DIAGNOSTIC_SUBMIT_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0648\u062D\u0641\u0638 \u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0627\u062E\u062A\u0628\u0627\u0631 \u0627\u0644\u062A\u0634\u062E\u064A\u0635\u064A.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.post("/mission/complete-task", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const taskId = String(req.body?.taskId || "").trim();
+    const performancePct = req.body?.performancePct !== void 0 ? clampPct(Number(req.body.performancePct)) : void 0;
+    if (!taskId) {
+      return sendError(res, 400, "INVALID_TASK_ID", "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0645\u0647\u0645\u0629 \u0645\u0637\u0644\u0648\u0628.");
+    }
+    const loaded = await loadStudyOsState(user);
+    if (!loaded.state) {
+      return sendError(res, 404, "STATE_NOT_FOUND", "\u064A\u0631\u062C\u0649 \u0625\u0639\u062F\u0627\u062F \u062E\u0637\u062A\u0643 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0623\u0648\u0644\u0627\u064B.");
+    }
+    const todayIso = getIraqDateIso();
+    const stored = loaded.state;
+    const task = stored.dailyMissionTasks.find((t) => t.id === taskId);
+    if (!task) {
+      return sendError(res, 404, "TASK_NOT_FOUND", "\u0627\u0644\u0645\u0647\u0645\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0641\u064A \u062E\u0637\u0629 \u0627\u0644\u064A\u0648\u0645.");
+    }
+    const snapshot = await fetchPublishedCurriculumSnapshot(stored.profile.textbookId, false);
+    const unitNode = snapshot?.units.find((u) => u.id === task.unitId);
+    const wasCompleted = task.completed;
+    task.completed = !wasCompleted;
+    task.completedAtIso = task.completed ? (/* @__PURE__ */ new Date()).toISOString() : null;
+    if (task.completed) {
+      const prevActive = stored.profile.lastActiveDateIso;
+      if (prevActive !== todayIso) {
+        const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
+        stored.profile.streakDays = gap === 1 ? (stored.profile.streakDays || 0) + 1 : 1;
+        stored.profile.lastActiveDateIso = todayIso;
+      }
+      const prevRec = stored.masteryByUnit[task.unitId];
+      const delta = performancePct !== void 0 ? performancePct : 78;
+      const attempts = (prevRec?.attempts || 0) + 1;
+      const correct = (prevRec?.correct || 0) + (delta >= 65 ? 1 : 0);
+      const nextMastery = prevRec ? clampPct(prevRec.masteryPct * 0.7 + delta * 0.3) : clampPct(delta * 0.75);
+      stored.masteryByUnit[task.unitId] = {
+        unitId: task.unitId,
+        chapterId: task.chapterId,
+        title: (prevRec?.title || unitNode?.title || task.title).slice(0, 60),
+        masteryPct: nextMastery,
+        attempts,
+        correct,
+        lastPracticedIso: todayIso,
+        nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+        ministerialWeight: unitNode?.ministerialWeight || prevRec?.ministerialWeight || 1
+      };
+    }
+    const saved = await saveStudyOsState(user, stored);
+    const availableTextbooks = await fetchPublishedTextbooks();
+    return res.json(buildStateResponse(saved.state, availableTextbooks, snapshot, todayIso, null));
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "COMPLETE_TASK_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u0647\u0645\u0629 \u0627\u0644\u064A\u0648\u0645\u064A\u0629.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.post("/mission/replan", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const loaded = await loadStudyOsState(user);
+    if (!loaded.state) {
+      return sendError(res, 404, "STATE_NOT_FOUND", "\u064A\u0631\u062C\u0649 \u0625\u0639\u062F\u0627\u062F \u062E\u0637\u062A\u0643 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0623\u0648\u0644\u0627\u064B.");
+    }
+    const stored = { ...loaded.state, profile: { ...loaded.state.profile } };
+    if (req.body?.dailyMinutes !== void 0) {
+      const dm = Number(req.body.dailyMinutes);
+      if (!VALID_DAILY_MINUTES.has(dm)) {
+        return sendError(res, 400, "INVALID_DAILY_MINUTES", "\u0627\u0644\u0648\u0642\u062A \u0627\u0644\u064A\u0648\u0645\u064A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 30 \u0623\u0648 45 \u0623\u0648 60 \u0623\u0648 90 \u0623\u0648 120 \u062F\u0642\u064A\u0642\u0629.");
+      }
+      stored.profile.dailyMinutes = dm;
+    }
+    if (req.body?.examDateIso !== void 0) {
+      const ed = String(req.body.examDateIso).trim();
+      if (!ISO_DATE_RE.test(ed)) {
+        return sendError(res, 400, "INVALID_EXAM_DATE", "\u0635\u064A\u063A\u0629 \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629.");
+      }
+      stored.profile.examDateIso = ed;
+    }
+    if (req.body?.studentTrack !== void 0) {
+      const tr = String(req.body.studentTrack);
+      if (!VALID_TRACKS.has(tr)) {
+        return sendError(res, 400, "INVALID_TRACK", "\u0627\u0644\u0645\u0633\u0627\u0631 \u0627\u0644\u062F\u0631\u0627\u0633\u064A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.");
+      }
+      stored.profile.studentTrack = tr;
+    }
+    const todayIso = getIraqDateIso();
+    const snapshot = await fetchPublishedCurriculumSnapshot(stored.profile.textbookId, false);
+    const ensured = await ensureTodayMissionAndPersist(user, stored, snapshot, todayIso, true);
+    const availableTextbooks = await fetchPublishedTextbooks();
+    return res.json(
+      buildStateResponse(
+        ensured.stored,
+        availableTextbooks,
+        snapshot,
+        todayIso,
+        ensured.rescheduleNotice
+      )
+    );
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "REPLAN_FAILED",
+      "\u062A\u0639\u0630\u0631 \u0625\u0639\u0627\u062F\u0629 \u062A\u0648\u0632\u064A\u0639 \u062E\u0637\u062A\u0643 \u0627\u0644\u064A\u0648\u0645\u064A\u0629.",
+      err?.message
+    );
+  }
+});
+studyOsRouter.post("/practice-signal", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const body = req.body || {};
+    const unitId = String(body.unitId || "").trim();
+    const chapterId = String(body.chapterId || unitId).trim();
+    const isCorrect = Boolean(body.isCorrect);
+    const kind = String(body.kind || "learn");
+    if (!unitId) {
+      return sendError(res, 400, "INVALID_UNIT", "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0627\u0644\u0641\u0635\u0644 \u0645\u0637\u0644\u0648\u0628.");
+    }
+    const loaded = await loadStudyOsState(user);
+    if (!loaded.state) {
+      return res.json({ ok: true, skipped: true });
+    }
+    const stored = loaded.state;
+    const todayIso = getIraqDateIso();
+    const targetBookId = String(body.textbookId || stored.profile.textbookId || "");
+    const snapshot = targetBookId ? await fetchPublishedCurriculumSnapshot(targetBookId, false) : null;
+    const unitNode = snapshot?.units.find((u) => u.id === unitId) || snapshot?.units.find((u) => u.chapterId === chapterId);
+    const canonicalUnitId = unitNode?.id || unitId;
+    const prev = stored.masteryByUnit[canonicalUnitId];
+    const weight = kind === "test" ? 0.35 : kind === "learn" ? 0.25 : 0.18;
+    const signalScore = isCorrect ? 92 : 28;
+    const nextMastery = prev ? clampPct(prev.masteryPct * (1 - weight) + signalScore * weight) : clampPct(isCorrect ? 72 : 30);
+    stored.masteryByUnit[canonicalUnitId] = {
+      unitId: canonicalUnitId,
+      chapterId: unitNode?.chapterId || chapterId,
+      title: (prev?.title || unitNode?.title || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A").slice(0, 60),
+      masteryPct: nextMastery,
+      attempts: (prev?.attempts || 0) + 1,
+      correct: (prev?.correct || 0) + (isCorrect ? 1 : 0),
+      lastPracticedIso: todayIso,
+      nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+      ministerialWeight: unitNode?.ministerialWeight || prev?.ministerialWeight || 1
+    };
+    const prevActive = stored.profile.lastActiveDateIso;
+    if (prevActive !== todayIso) {
+      const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
+      stored.profile.streakDays = gap === 1 ? (stored.profile.streakDays || 0) + 1 : 1;
+      stored.profile.lastActiveDateIso = todayIso;
+    }
+    stored.totalPracticeSignals = (stored.totalPracticeSignals || 0) + 1;
+    const saved = await saveStudyOsState(user, stored);
+    const { scoreBreakdown } = computeExpectedMinisterialScore(
+      stored.profile.textbookId,
+      snapshot?.units || [],
+      saved.state.masteryByUnit
+    );
+    return res.json({ ok: true, scoreBreakdown, masteryPct: nextMastery });
+  } catch (err) {
+    return sendError(
+      res,
+      500,
+      "PRACTICE_SIGNAL_FAILED",
+      "\u062A\u0639\u0630\u0631 \u062A\u0633\u062C\u064A\u0644 \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u062A\u062F\u0631\u064A\u0628.",
+      err?.message
+    );
+  }
+});
+
+// server/routes/activeThinking.ts
+var import_express26 = __toESM(require("express"), 1);
+var import_crypto12 = __toESM(require("crypto"), 1);
+var import_genai23 = require("@google/genai");
+
+// shared/activeThinkingTypes.ts
+var MISTAKE_CATEGORY_LABELS_AR = {
+  sign_error: "\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0625\u0634\u0627\u0631\u0629",
+  algebra_error: "\u062E\u0637\u0623 \u062C\u0628\u0631\u064A / \u062D\u0633\u0627\u0628\u064A",
+  formula_error: "\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0642\u0627\u0646\u0648\u0646",
+  missing_justification: "\u0646\u0633\u064A\u0627\u0646 \u0627\u0644\u062A\u0628\u0631\u064A\u0631 \u0627\u0644\u0648\u0632\u0627\u0631\u064A",
+  quadrant_angle_error: "\u062E\u0637\u0623 \u0627\u0644\u0631\u0628\u0639 \u0623\u0648 \u0627\u0644\u0632\u0627\u0648\u064A\u0629",
+  incomplete_answer: "\u0625\u062C\u0627\u0628\u0629 \u0646\u0627\u0642\u0635\u0629",
+  concept_gap: "\u0641\u062C\u0648\u0629 \u0641\u064A \u0627\u0644\u0645\u0641\u0647\u0648\u0645"
+};
+
+// server/routes/activeThinking.ts
+var activeThinkingRouter = import_express26.default.Router();
+activeThinkingRouter.use(authenticatePlatformUser);
+var VALID_MISTAKE_CATEGORIES = /* @__PURE__ */ new Set([
+  "sign_error",
+  "algebra_error",
+  "formula_error",
+  "missing_justification",
+  "quadrant_angle_error",
+  "incomplete_answer",
+  "concept_gap"
+]);
+var ALLOWED_IMAGE_MIMES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var MAX_BASE64_BYTES = 2.6 * 1024 * 1024;
+var MAX_MISTAKES = 50;
+var startCueCache = /* @__PURE__ */ new Map();
+function setStartCueCache(key, value) {
+  startCueCache.set(key, value);
+  if (startCueCache.size > 300) {
+    const oldest = startCueCache.keys().next().value;
+    if (oldest) startCueCache.delete(oldest);
+  }
+}
+function normalizeCategory(raw) {
+  const s = String(raw || "").trim();
+  return VALID_MISTAKE_CATEGORIES.has(s) ? s : "concept_gap";
+}
+function sendAiError(res, err, fallbackMessage, fallbackCode) {
+  const status = Number(err?.status) >= 400 && Number(err?.status) < 600 ? Number(err.status) : extractGeminiErrorStatus(err) || 502;
+  const code = String(err?.code || extractGeminiErrorCode(err) || fallbackCode);
+  const detail = sanitizeGeminiErrorMessage(err?.detail || err?.message || err);
+  return res.status(status).json({
+    code,
+    error: err?.name === "GeminiAutoDiscoveryError" ? err.message : fallbackMessage,
+    detail,
+    ...Array.isArray(err?.attemptedModels) ? { attemptedModels: err.attemptedModels } : {}
+  });
+}
+function estimateBase64Bytes2(base64) {
+  const clean = base64.replace(/\s+/g, "");
+  const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor(clean.length * 3 / 4) - pad);
+}
+function summarizeMistakes(mistakes, todayIso) {
+  let activeCount = 0;
+  let dueTodayCount = 0;
+  let improvingCount = 0;
+  let eliminatedCount = 0;
+  const catCounts = /* @__PURE__ */ new Map();
+  for (const m of mistakes) {
+    if (m.status === "eliminated") {
+      eliminatedCount += 1;
+    } else {
+      if (m.status === "improving") improvingCount += 1;
+      else activeCount += 1;
+      if (m.nextRetestIso && m.nextRetestIso <= todayIso) dueTodayCount += 1;
+      catCounts.set(m.category, (catCounts.get(m.category) || 0) + Math.max(1, m.occurrences));
+    }
+  }
+  const topCategories = Array.from(catCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([category, count]) => ({
+    category,
+    labelAr: MISTAKE_CATEGORY_LABELS_AR[category],
+    count
+  }));
+  return {
+    activeCount,
+    dueTodayCount,
+    improvingCount,
+    eliminatedCount,
+    topCategories
+  };
+}
+function upsertMistakesIntoState(existingList, incoming, todayIso) {
+  const list = existingList.map((m) => ({ ...m }));
+  const touchedIds = [];
+  for (const inc of incoming) {
+    const category = normalizeCategory(inc.category);
+    const idx = list.findIndex((m) => m.unitId === inc.unitId && m.category === category);
+    if (idx >= 0) {
+      const cur = list[idx];
+      cur.occurrences = (cur.occurrences || 1) + 1;
+      cur.status = "active";
+      cur.consecutiveCorrect = 0;
+      cur.lastSeenIso = todayIso;
+      cur.nextRetestIso = addDaysIso(todayIso, 1);
+      if (inc.titleAr) cur.titleAr = inc.titleAr.slice(0, 65);
+      if (inc.whatWentWrongAr) cur.whatWentWrongAr = inc.whatWentWrongAr.slice(0, 120);
+      if (inc.howToAvoidAr) cur.howToAvoidAr = inc.howToAvoidAr.slice(0, 120);
+      if (inc.exerciseId) cur.exerciseId = inc.exerciseId;
+      touchedIds.push(cur.id);
+    } else {
+      const id = `mst-${import_crypto12.default.randomBytes(4).toString("hex")}`;
+      list.unshift({
+        id,
+        unitId: inc.unitId,
+        chapterId: inc.chapterId,
+        lessonTitle: String(inc.lessonTitle || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A").slice(0, 50),
+        exerciseId: inc.exerciseId || null,
+        category,
+        titleAr: String(inc.titleAr || MISTAKE_CATEGORY_LABELS_AR[category]).slice(0, 65),
+        whatWentWrongAr: String(inc.whatWentWrongAr || "\u062E\u0637\u0623 \u0645\u062A\u0643\u0631\u0631 \u064A\u062D\u062A\u0627\u062C \u0645\u0631\u0627\u062C\u0639\u0629 \u0647\u0627\u062F\u0626\u0629.").slice(0, 120),
+        howToAvoidAr: String(inc.howToAvoidAr || "\u0631\u0627\u062C\u0639 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A \u0648\u062A\u0623\u0643\u062F \u0645\u0646 \u0627\u0644\u0625\u0634\u0627\u0631\u0629 \u0648\u0627\u0644\u062A\u0628\u0631\u064A\u0631.").slice(0, 120),
+        occurrences: 1,
+        status: "active",
+        consecutiveCorrect: 0,
+        lastSeenIso: todayIso,
+        nextRetestIso: addDaysIso(todayIso, 1)
+      });
+      touchedIds.push(id);
+    }
+  }
+  list.sort((a, b) => {
+    const rank = (s) => s === "active" ? 0 : s === "improving" ? 1 : 2;
+    return rank(a.status) - rank(b.status) || String(b.lastSeenIso).localeCompare(String(a.lastSeenIso));
+  });
+  return {
+    nextList: list.slice(0, MAX_MISTAKES),
+    touchedIds
+  };
+}
+async function fetchPublishedExerciseRef(exerciseId) {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase || !exerciseId) return null;
+  const { data: ex } = await supabase.from("exercises").select("id, textbook_id, unit_id, statement, difficulty, marks, is_ministerial, status").eq("id", exerciseId).eq("status", "published").maybeSingle();
+  if (!ex) return null;
+  const [solRes, unitRes] = await Promise.all([
+    supabase.from("exercise_solutions").select("id, steps, final_answer, common_mistake, method_title, is_primary, upvotes, status").eq("exercise_id", exerciseId).eq("status", "published").order("is_primary", { ascending: false }).order("upvotes", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("textbook_units").select("id, parent_unit_id, title").eq("id", ex.unit_id).maybeSingle()
+  ]);
+  const unit = unitRes.data;
+  const chapterId = String(unit?.parent_unit_id || ex.unit_id);
+  return {
+    id: String(ex.id),
+    textbookId: String(ex.textbook_id),
+    unitId: String(ex.unit_id),
+    chapterId,
+    lessonTitle: String(unit?.title || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A"),
+    statement: String(ex.statement || ""),
+    difficulty: String(ex.difficulty || "medium"),
+    marks: Number(ex.marks) > 0 ? Number(ex.marks) : 10,
+    isMinisterial: Boolean(ex.is_ministerial),
+    solution: solRes.data ? {
+      steps: Array.isArray(solRes.data.steps) ? solRes.data.steps : [],
+      finalAnswer: String(solRes.data.final_answer || ""),
+      commonMistake: String(solRes.data.common_mistake || "")
+    } : { steps: [], finalAnswer: "", commonMistake: "" }
+  };
+}
+function buildEnsureStoredState(existing, textbookId, todayIso) {
+  if (existing) return existing;
+  return {
+    version: 1,
+    profile: {
+      textbookId,
+      studentTrack: "regular",
+      dailyMinutes: 45,
+      examDateIso: addDaysIso(todayIso, 120),
+      onboardingCompleted: false,
+      diagnosticCompletedAt: null,
+      lastActiveDateIso: todayIso,
+      streakDays: 1
+    },
+    masteryByUnit: {},
+    dailyMissionDateIso: null,
+    dailyMissionTasks: [],
+    mistakeLog: [],
+    totalPracticeSignals: 0,
+    updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function parseJsonSafe4(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("Empty JSON response from Gemini");
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    }
+    throw new Error("Invalid JSON response format");
+  }
+}
+activeThinkingRouter.post("/start-cue", async (req, res) => {
+  try {
+    const exerciseId = String(req.body?.exerciseId || "").trim();
+    if (!exerciseId) {
+      return res.status(400).json({ code: "MISSING_EXERCISE_ID", error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u0645\u0637\u0644\u0648\u0628." });
+    }
+    const cached = startCueCache.get(exerciseId);
+    if (cached) {
+      return res.json({ ...cached, cached: true });
+    }
+    const ref = await fetchPublishedExerciseRef(exerciseId);
+    const statement = ref?.statement || String(req.body?.statement || "").trim();
+    const steps = ref?.solution.steps?.length ? ref.solution.steps : Array.isArray(req.body?.steps) ? req.body.steps : [];
+    const commonMistake = ref?.solution.commonMistake || String(req.body?.commonMistake || "").trim();
+    if (!statement) {
+      return res.status(404).json({ code: "EXERCISE_NOT_FOUND", error: "\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0637\u0644\u0648\u0628." });
+    }
+    const { response } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `\u0623\u0646\u062A \u0623\u0633\u062A\u0627\u0630 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0639\u0631\u0627\u0642\u064A \u062E\u0628\u064A\u0631 \u0641\u064A \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A.
+\u0623\u0639\u0637\u0650 \u0627\u0644\u0637\u0627\u0644\u0628 \xAB\u0634\u0644\u0648\u0646 \u0623\u0628\u062F\u0623\u061F\xBB \u0628\u062F\u0648\u0646 \u062D\u0631\u0642 \u0627\u0644\u062D\u0644 \u0623\u0648 \u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0623\u0648 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062C\u0628\u0631 \u0627\u0644\u0643\u0627\u0645\u0644\u0629!
+- startCueAr: \u0641\u0643\u0631\u0629 \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0641\u0642\u0637 (\u0643\u064A\u0641 \u062A\u0645\u064A\u0651\u0632 \u0646\u0645\u0637 \u0627\u0644\u0633\u0624\u0627\u0644 \u0648\u0645\u0627 \u0623\u0648\u0644 \u062D\u0631\u0643\u0629 \u062A\u0643\u062A\u0628\u0647\u0627 \u0641\u064A \u0627\u0644\u062F\u0641\u062A\u0631).
+- methodChoiceReasonAr: \u0644\u0645\u0627\u0630\u0627 \u0646\u062E\u062A\u0627\u0631 \u0647\u0630\u0647 \u0627\u0644\u0637\u0631\u064A\u0642\u0629 \u0628\u0627\u0644\u0630\u0627\u062A \u062F\u0648\u0646 \u063A\u064A\u0631\u0647\u0627.
+- keyLawLatex: \u0627\u0644\u0642\u0627\u0646\u0648\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D\u064A \u0628\u0635\u064A\u063A\u0629 LaTeX \u0642\u0635\u064A\u0631\u0629 (\u0627\u062E\u062A\u064A\u0627\u0631\u064A\u060C \u0628\u062F\u0648\u0646 \u062A\u0639\u0648\u064A\u0636 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0633\u0624\u0627\u0644).
+- stepHints: \u062A\u0644\u0645\u064A\u062D \u0642\u0635\u064A\u0631 \u063A\u064A\u0631 \u062D\u0627\u0631\u0642 \u0644\u0643\u0644 \u062E\u0637\u0648\u0629 \u0641\u064A \u0627\u0644\u062D\u0644.
+\u062A\u0630\u0643\u0651\u0631: \u0645\u0645\u0646\u0648\u0639 \u062A\u0645\u0627\u0645\u0627\u064B \u0630\u0643\u0631 \u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A!
+
+\u0627\u0644\u0633\u0624\u0627\u0644:
+${statement}
+
+\u0639\u062F\u062F \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644: ${steps.length || 3}
+\u0645\u0644\u062E\u0635 \u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u062E\u0637\u0648\u0627\u062A (\u0644\u0644\u0645\u0633\u0627\u0639\u062F\u0629 \u0641\u064A \u0627\u0644\u062A\u0644\u0645\u064A\u062D \u0641\u0642\u0637 \u062F\u0648\u0646 \u0646\u0633\u062E\u0647\u0627):
+${JSON.stringify(
+                  steps.map((s, i) => ({
+                    stepNumber: s.step_number || i + 1,
+                    title: String(s.title || "").slice(0, 60)
+                  }))
+                )}
+\u0627\u0644\u062E\u0637\u0623 \u0627\u0644\u0634\u0627\u0626\u0639: ${commonMistake || "\u0644\u0627 \u064A\u0648\u062C\u062F"}`
+              }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai23.Type.OBJECT,
+            properties: {
+              startCueAr: { type: import_genai23.Type.STRING },
+              methodChoiceReasonAr: { type: import_genai23.Type.STRING },
+              keyLawLatex: { type: import_genai23.Type.STRING },
+              stepHints: {
+                type: import_genai23.Type.ARRAY,
+                items: {
+                  type: import_genai23.Type.OBJECT,
+                  properties: {
+                    stepNumber: { type: import_genai23.Type.INTEGER },
+                    hintAr: { type: import_genai23.Type.STRING },
+                    nudgeLatex: { type: import_genai23.Type.STRING }
+                  },
+                  required: ["stepNumber", "hintAr"]
+                }
+              }
+            },
+            required: ["startCueAr", "methodChoiceReasonAr", "stepHints"]
+          }
+        }
+      }),
+      { contextLabel: "ActiveThinkingStartCue", timeoutMs: 25e3 }
+    );
+    const parsed = parseJsonSafe4(String(response?.text || ""));
+    const payload = {
+      exerciseId,
+      startCueAr: String(parsed?.startCueAr || "").trim() || "\u062D\u062F\u0651\u062F \u0627\u0644\u0645\u0639\u0637\u064A\u0627\u062A \u0648\u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0623\u0648\u0644\u0627\u064B \u0648\u0627\u0643\u062A\u0628 \u0627\u0644\u0642\u0627\u0646\u0648\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064A \u0627\u0644\u0645\u0631\u062A\u0628\u0637 \u0628\u0646\u0645\u0637 \u0627\u0644\u0633\u0624\u0627\u0644.",
+      methodChoiceReasonAr: String(parsed?.methodChoiceReasonAr || "").trim() || "\u0647\u0630\u0627 \u0627\u0644\u0645\u062F\u062E\u0644 \u0647\u0648 \u0627\u0644\u0623\u0642\u0635\u0631 \u0648\u0627\u0644\u0623\u0648\u0636\u062D \u062D\u0633\u0628 \u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A.",
+      keyLawLatex: parsed?.keyLawLatex ? String(parsed.keyLawLatex).trim() : null,
+      stepHints: Array.isArray(parsed?.stepHints) ? parsed.stepHints.slice(0, 8).map((h, idx) => ({
+        stepNumber: Number(h?.stepNumber) || idx + 1,
+        hintAr: String(h?.hintAr || "").trim(),
+        nudgeLatex: h?.nudgeLatex ? String(h.nudgeLatex).trim() : null
+      })) : [],
+      cached: false
+    };
+    setStartCueCache(exerciseId, payload);
+    return res.json(payload);
+  } catch (err) {
+    return sendAiError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u062A\u0644\u0645\u064A\u062D \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u062D\u0627\u0644\u064A\u0627\u064B.", "START_CUE_FAILED");
+  }
+});
+activeThinkingRouter.post("/twin-question", async (req, res) => {
+  try {
+    const exerciseId = String(req.body?.exerciseId || "").trim();
+    if (!exerciseId) {
+      return res.status(400).json({ code: "MISSING_EXERCISE_ID", error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0623\u0635\u0644\u064A \u0645\u0637\u0644\u0648\u0628." });
+    }
+    const ref = await fetchPublishedExerciseRef(exerciseId);
+    if (!ref) {
+      return res.status(404).json({ code: "EXERCISE_NOT_FOUND", error: "\u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0623\u0648 \u063A\u064A\u0631 \u0645\u0646\u0634\u0648\u0631." });
+    }
+    const { response } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `\u0623\u0646\u062A \u0645\u0624\u0644\u0641 \u0623\u0633\u0626\u0644\u0629 \u0648\u0632\u0627\u0631\u064A\u0629 \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
+\u0627\u0635\u0646\u0639 \xAB\u0633\u0624\u0627\u0644\u0627\u064B \u062A\u0648\u0623\u0645\u0627\u064B\xBB \u0645\u062A\u0645\u0627\u062B\u0644\u0627\u064B \u0641\u064A \u0627\u0644\u0641\u0643\u0631\u0629 \u0648\u0627\u0644\u0637\u0631\u064A\u0642\u0629 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0623\u0635\u0644\u064A \u0623\u062F\u0646\u0627\u0647\u060C \u0644\u0643\u0646 \u0628\u0623\u0631\u0642\u0627\u0645 \u0648\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0648\u0625\u0634\u0627\u0631\u0627\u062A \u062C\u062F\u064A\u062F\u0629 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0644\u0627\u062E\u062A\u0628\u0627\u0631 \u0627\u0644\u0641\u0647\u0645 \u0627\u0644\u062D\u0642\u064A\u0642\u064A \u0648\u0645\u0646\u0639 \u0627\u0644\u062D\u0641\u0638 \u0627\u0644\u0623\u0639\u0645\u0649.
+
+\u0634\u0631\u0648\u0637 \u0635\u0627\u0631\u0645\u0629:
+1. \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0646\u0641\u0633 \u0627\u0644\u0645\u0641\u0647\u0648\u0645 \u0648\u0645\u0633\u062A\u0648\u0649 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 (${ref.difficulty}).
+2. \u0627\u062E\u062A\u0631 \u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0648\u0623\u0631\u0642\u0627\u0645\u0627\u064B \u0646\u0638\u064A\u0641\u0629 \u0648\u0648\u0627\u0642\u0639\u064A\u0629 \u0648\u0632\u0627\u0631\u064A\u0627\u064B (\u062A\u062C\u0646\u0628 \u0627\u0644\u0643\u0633\u0648\u0631 \u0648\u0627\u0644\u062C\u0630\u0648\u0631 \u0627\u0644\u0645\u0632\u0639\u062C\u0629 \u0625\u0644\u0627 \u0625\u0646 \u0643\u0627\u0646\u062A \u062C\u0632\u0621\u0627\u064B \u0645\u0646 \u0627\u0644\u0641\u0643\u0631\u0629).
+3. \u062A\u062D\u0642\u0651\u0642 \u0631\u064A\u0627\u0636\u064A\u0627\u064B \u0645\u0646 \u0643\u0644 \u062E\u0637\u0648\u0629 \u0648\u0645\u0646 \u0635\u062D\u0629 \u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0628\u0627\u0644\u062A\u0639\u0648\u064A\u0636 \u0627\u0644\u0639\u0643\u0633\u064A \u0642\u0628\u0644 \u0627\u0644\u0625\u062E\u0631\u0627\u062C.
+4. \u0627\u0633\u062A\u062E\u062F\u0645 \u0635\u064A\u063A\u0629 LaTeX \u0633\u0644\u064A\u0645\u0629 \u062F\u0627\u062E\u0644 $...$ \u0641\u064A \u0627\u0644\u0646\u0635\u0648\u0635\u060C \u0648\u062D\u0642\u0644 math_latex \u0645\u0646\u0641\u0635\u0644 \u0644\u0644\u062E\u0637\u0648\u0629.
+
+\u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0623\u0635\u0644\u064A:
+${ref.statement}
+
+\u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0623\u0635\u0644\u064A (\u0645\u0631\u062C\u0639 \u0644\u0644\u0623\u0633\u0644\u0648\u0628 \u0641\u0642\u0637): ${ref.solution.finalAnswer}
+\u0627\u0644\u062E\u0637\u0623 \u0627\u0644\u0634\u0627\u0626\u0639 \u0627\u0644\u0623\u0635\u0644\u064A: ${ref.solution.commonMistake || "\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062A\u0628\u0633\u064A\u0637"}`
+              }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai23.Type.OBJECT,
+            properties: {
+              title: { type: import_genai23.Type.STRING },
+              statement: { type: import_genai23.Type.STRING },
+              startCueAr: { type: import_genai23.Type.STRING },
+              difficulty: { type: import_genai23.Type.STRING },
+              steps: {
+                type: import_genai23.Type.ARRAY,
+                items: {
+                  type: import_genai23.Type.OBJECT,
+                  properties: {
+                    step_number: { type: import_genai23.Type.INTEGER },
+                    title: { type: import_genai23.Type.STRING },
+                    body: { type: import_genai23.Type.STRING },
+                    math_latex: { type: import_genai23.Type.STRING },
+                    why_explanation: { type: import_genai23.Type.STRING }
+                  },
+                  required: ["step_number", "title", "body", "math_latex", "why_explanation"]
+                }
+              },
+              final_answer: { type: import_genai23.Type.STRING },
+              common_mistake: { type: import_genai23.Type.STRING }
+            },
+            required: ["title", "statement", "startCueAr", "steps", "final_answer", "common_mistake"]
+          }
+        }
+      }),
+      { contextLabel: "ActiveThinkingTwinProblem", timeoutMs: 4e4 }
+    );
+    const parsed = parseJsonSafe4(String(response?.text || ""));
+    const rawDiff = String(parsed?.difficulty || ref.difficulty);
+    const difficulty = rawDiff === "easy" || rawDiff === "medium" || rawDiff === "hard" || rawDiff === "very_hard" ? rawDiff : ref.difficulty;
+    const payload = {
+      twinId: `twin-${import_crypto12.default.randomBytes(4).toString("hex")}`,
+      sourceExerciseId: ref.id,
+      unitId: ref.unitId,
+      chapterId: ref.chapterId,
+      difficulty,
+      title: String(parsed?.title || "\u0633\u0624\u0627\u0644 \u062A\u0648\u0623\u0645 \u0644\u0644\u062A\u0623\u0643\u0651\u062F \u0645\u0646 \u0627\u0644\u0641\u0647\u0645").trim(),
+      statement: String(parsed?.statement || "").trim(),
+      startCueAr: String(parsed?.startCueAr || "").trim(),
+      steps: Array.isArray(parsed?.steps) ? parsed.steps.map((st, idx) => ({
+        step_number: Number(st?.step_number) || idx + 1,
+        title: String(st?.title || `\u0627\u0644\u062E\u0637\u0648\u0629 ${idx + 1}`).trim(),
+        body: String(st?.body || "").trim(),
+        math_latex: String(st?.math_latex || "").trim(),
+        why_explanation: String(st?.why_explanation || "").trim()
+      })) : [],
+      final_answer: String(parsed?.final_answer || "").trim(),
+      common_mistake: String(parsed?.common_mistake || "").trim()
+    };
+    if (!payload.statement) {
+      throw new Error("\u0644\u0645 \u064A\u062A\u0645 \u062A\u0648\u0644\u064A\u062F \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u062A\u0648\u0623\u0645 \u0628\u0634\u0643\u0644 \u0645\u0643\u062A\u0645\u0644.");
+    }
+    return res.json(payload);
+  } catch (err) {
+    return sendAiError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u062A\u0648\u0623\u0645 \u062D\u0627\u0644\u064A\u0627\u064B.", "TWIN_QUESTION_FAILED");
+  }
+});
+activeThinkingRouter.post("/grade-paper", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const mimeType = String(req.body?.mimeType || "").trim().toLowerCase();
+    const rawBase64 = String(req.body?.imageBase64 || "").trim();
+    const exerciseId = req.body?.exerciseId ? String(req.body.exerciseId).trim() : null;
+    const customProblem = req.body?.customProblem;
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+      return res.status(400).json({
+        code: "INVALID_IMAGE_MIME",
+        error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629. \u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 JPEG \u0623\u0648 PNG \u0623\u0648 WEBP."
+      });
+    }
+    if (!rawBase64) {
+      return res.status(400).json({
+        code: "MISSING_IMAGE",
+        error: "\u0644\u0645 \u062A\u0635\u0644 \u0635\u0648\u0631\u0629 \u0627\u0644\u062D\u0644. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0642\u0627\u0637 \u0635\u0648\u0631\u0629 \u0623\u0648 \u0627\u062E\u062A\u064A\u0627\u0631\u0647\u0627 \u0645\u0646 \u0627\u0644\u0645\u0639\u0631\u0636."
+      });
+    }
+    const base64Clean = rawBase64.includes(",") ? rawBase64.split(",")[1] : rawBase64;
+    const byteSize = estimateBase64Bytes2(base64Clean);
+    if (byteSize > MAX_BASE64_BYTES) {
+      return res.status(413).json({
+        code: "IMAGE_TOO_LARGE",
+        error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (2.6 MB). \u064A\u0631\u062C\u0649 \u062A\u0642\u0644\u064A\u0644 \u0627\u0644\u062F\u0642\u0629 \u0623\u0648 \u0642\u0635 \u0627\u0644\u062D\u0648\u0627\u0641."
+      });
+    }
+    const ref = exerciseId ? await fetchPublishedExerciseRef(exerciseId) : null;
+    const refStatement = ref?.statement || String(customProblem?.statement || "").trim();
+    const refFinalAnswer = ref?.solution.finalAnswer || String(customProblem?.finalAnswer || "").trim();
+    const refSteps = ref?.solution.steps?.length ? ref.solution.steps : Array.isArray(customProblem?.steps) ? customProblem.steps : [];
+    const maxMarks = Math.max(1, Math.min(20, Math.round(Number(ref?.marks || customProblem?.marks || 10))));
+    const unitId = ref?.unitId || String(customProblem?.unitId || "").trim();
+    const chapterId = ref?.chapterId || String(customProblem?.chapterId || unitId).trim();
+    const lessonTitle = ref?.lessonTitle || "\u062A\u0645\u0631\u064A\u0646 \u0645\u062D\u0644\u0648\u0644 \u0641\u064A \u0627\u0644\u062F\u0641\u062A\u0631";
+    if (!refStatement) {
+      return res.status(400).json({
+        code: "MISSING_REFERENCE_PROBLEM",
+        error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0631\u0642\u0629."
+      });
+    }
+    const rubricPrompt = `\u0623\u0646\u062A \u0639\u0636\u0648 \u0641\u064A \u0644\u062C\u0646\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
+\u0635\u062D\u0651\u062D \u0635\u0648\u0631\u0629 \u0648\u0631\u0642\u0629 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0645\u0643\u062A\u0648\u0628\u0629 \u0628\u062E\u0637 \u0627\u0644\u064A\u062F \u0628\u062F\u0642\u0629 \u0648\u0623\u0645\u0627\u0646\u0629 \u0643\u0627\u0645\u0644\u0629:
+
+\u0627\u0644\u062E\u0637\u0648\u0629 1 \u2014 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0623\u0645\u064A\u0646 \u0641\u0642\u0637 (OCR):
+- \u0627\u0646\u0642\u0644 \u0643\u0644 \u0645\u0627 \u0647\u0648 \u0645\u0643\u062A\u0648\u0628 \u0641\u0639\u0644\u064A\u0627\u064B \u0641\u064A \u0627\u0644\u0635\u0648\u0631\u0629 \u0625\u0644\u0649 transcribedStudentWorkLatex \u0628\u0635\u064A\u063A\u0629 LaTeX \u0648\u0627\u0636\u062D\u0629.
+- \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0627\u0644\u0635\u0648\u0631\u0629 \u0636\u0628\u0627\u0628\u064A\u0629 \u0623\u0648 \u0641\u0627\u0631\u063A\u0629 \u0623\u0648 \u0645\u0642\u0637\u0648\u0639\u0629 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0642\u0631\u0648\u0621\u0629 \u0625\u0637\u0644\u0627\u0642\u0627\u064B: \u0627\u0636\u0628\u0637 imageReadability = "unreadable"\u060C \u0648\u0627\u0643\u062A\u0628 \u062A\u062D\u0630\u064A\u0631\u0627\u064B \u0639\u0631\u0628\u064A\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B \u0641\u064A readabilityWarningAr \u064A\u0637\u0644\u0628 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0635\u0648\u064A\u0631 \u0628\u0625\u0636\u0627\u0621\u0629 \u062C\u064A\u062F\u0629\u060C \u0648\u0627\u062C\u0639\u0644 totalScore = 0 \u0648 extractedMistakes = [] \u0648\u0645\u0645\u0646\u0648\u0639 \u062A\u0645\u0627\u0645\u0627\u064B \u062A\u062E\u0645\u064A\u0646 \u0623\u0648 \u0627\u062E\u062A\u0644\u0627\u0642 \u062D\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F!
+
+\u0627\u0644\u062E\u0637\u0648\u0629 2 \u2014 \u0627\u0644\u0645\u0642\u0627\u0631\u0646\u0629 \u0628\u0633\u064F\u0644\u0651\u0645 \u0627\u0644\u062F\u0631\u062C\u0627\u062A \u0627\u0644\u0648\u0632\u0627\u0631\u064A (\u0645\u0646 ${maxMarks} \u062F\u0631\u062C\u0627\u062A):
+- \u0627\u0642\u0628\u0644 \u0623\u064A \u0637\u0631\u064A\u0642\u0629 \u062D\u0644 \u0631\u064A\u0627\u0636\u064A\u0629 \u0635\u062D\u064A\u062D\u0629 \u0645\u0639\u062A\u0645\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u062D\u062A\u0649 \u0644\u0648 \u0627\u062E\u062A\u0644\u0641\u062A \u0639\u0646 \u0627\u0644\u062D\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A.
+- \u0642\u0633\u0651\u0645 \u0627\u0644\u062F\u0631\u062C\u0629 \u0625\u0644\u0649 \u0645\u0639\u0627\u064A\u064A\u0631 \u0648\u0627\u0636\u062D\u0629 \u0641\u064A rubricBreakdown \u0628\u062D\u064A\u062B \u064A\u0643\u0648\u0646 \u0645\u062C\u0645\u0648\u0639 maxMarks \u0644\u0644\u0645\u0639\u0627\u064A\u064A\u0631 = ${maxMarks}\u060C \u0648\u0645\u062C\u0645\u0648\u0639 awardedMarks = totalScore.
+- \u0646\u0628\u0651\u0647 \u0627\u0644\u0637\u0627\u0644\u0628 \u0644\u0623\u064A \u062E\u0635\u0645 \u0648\u0632\u0627\u0631\u064A \u0645\u062D\u062A\u0645\u0644 \u0641\u064A ministerialDeductionWarnings (\u0645\u062B\u0644: \u0646\u0633\u064A\u0627\u0646 \u0639\u0628\u0627\u0631\u0629 \xAB\u064A\u064F\u0647\u0645\u0644 \u0644\u0623\u0646 x \u2208 R\xBB\u060C \u0646\u0633\u064A\u0627\u0646 \u0625\u0634\u0627\u0631\u0629 \xB1 \u0639\u0646\u062F \u0623\u062E\u0630 \u0627\u0644\u062C\u0630\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u060C \u062E\u0637\u0623 \u0625\u0634\u0627\u0631\u0629 \u0641\u064A \u0627\u0644\u0631\u0628\u0639\u060C \u0639\u062F\u0645 \u0643\u062A\u0627\u0628\u0629 \u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u062C\u0628\u0631\u064A\u0629 a+bi\u060C \u062A\u062E\u0637\u0651\u064A \u062E\u0637\u0648\u0629 \u062A\u0639\u0648\u064A\u0636).
+- \u0627\u0633\u062A\u062E\u0631\u062C \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0641\u0642\u0637 \u0641\u064A extractedMistakes \u0645\u0633\u062A\u062E\u062F\u0645\u0627\u064B \u0623\u062D\u062F \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062D\u0635\u0631\u0627\u064B: sign_error, algebra_error, formula_error, missing_justification, quadrant_angle_error, incomplete_answer, concept_gap.
+
+\u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A:
+${refStatement}
+
+\u0627\u0644\u062D\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A (\u0644\u0644\u0642\u064A\u0627\u0633):
+${JSON.stringify(refSteps.slice(0, 8))}
+\u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0627\u0644\u0645\u0639\u062A\u0645\u062F: ${refFinalAnswer || "\u0627\u0646\u0638\u0631 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644"}
+\u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u0643\u0627\u0645\u0644\u0629 \u0644\u0644\u0633\u0624\u0627\u0644: ${maxMarks}`;
+    const { response, modelUsed } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: rubricPrompt },
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Clean
+                }
+              }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai23.Type.OBJECT,
+            properties: {
+              imageReadability: { type: import_genai23.Type.STRING },
+              readabilityWarningAr: { type: import_genai23.Type.STRING },
+              transcribedStudentWorkLatex: { type: import_genai23.Type.STRING },
+              rubricBreakdown: {
+                type: import_genai23.Type.ARRAY,
+                items: {
+                  type: import_genai23.Type.OBJECT,
+                  properties: {
+                    criterionAr: { type: import_genai23.Type.STRING },
+                    awardedMarks: { type: import_genai23.Type.NUMBER },
+                    maxMarks: { type: import_genai23.Type.NUMBER },
+                    status: { type: import_genai23.Type.STRING },
+                    noteAr: { type: import_genai23.Type.STRING }
+                  },
+                  required: ["criterionAr", "awardedMarks", "maxMarks", "status", "noteAr"]
+                }
+              },
+              firstErrorStepAr: { type: import_genai23.Type.STRING },
+              ministerialDeductionWarnings: {
+                type: import_genai23.Type.ARRAY,
+                items: { type: import_genai23.Type.STRING }
+              },
+              extractedMistakes: {
+                type: import_genai23.Type.ARRAY,
+                items: {
+                  type: import_genai23.Type.OBJECT,
+                  properties: {
+                    category: { type: import_genai23.Type.STRING },
+                    titleAr: { type: import_genai23.Type.STRING },
+                    whatWentWrongAr: { type: import_genai23.Type.STRING },
+                    howToAvoidAr: { type: import_genai23.Type.STRING }
+                  },
+                  required: ["category", "titleAr", "whatWentWrongAr", "howToAvoidAr"]
+                }
+              },
+              encouragementAr: { type: import_genai23.Type.STRING }
+            },
+            required: [
+              "imageReadability",
+              "transcribedStudentWorkLatex",
+              "rubricBreakdown",
+              "ministerialDeductionWarnings",
+              "extractedMistakes",
+              "encouragementAr"
+            ]
+          }
+        }
+      }),
+      { contextLabel: "ActiveThinkingPaperGrader", timeoutMs: 55e3 }
+    );
+    const parsed = parseJsonSafe4(String(response?.text || ""));
+    const rawRead = String(parsed?.imageReadability || "clear").toLowerCase();
+    const imageReadability = rawRead === "unreadable" ? "unreadable" : rawRead === "partially_unclear" ? "partially_unclear" : "clear";
+    const rubricBreakdown = imageReadability === "unreadable" ? [] : (Array.isArray(parsed?.rubricBreakdown) ? parsed.rubricBreakdown : []).map((r) => {
+      const mMax = Math.max(0.5, Math.min(maxMarks, Number(r?.maxMarks) || 1));
+      const mAward = Math.max(0, Math.min(mMax, Number(r?.awardedMarks) || 0));
+      const st = String(r?.status || "partial");
+      const status = st === "correct" || st === "partial" || st === "missing" || st === "wrong" ? st : mAward >= mMax ? "correct" : mAward > 0 ? "partial" : "wrong";
+      return {
+        criterionAr: String(r?.criterionAr || "\u0645\u0639\u064A\u0627\u0631 \u062A\u0635\u062D\u064A\u062D").trim(),
+        awardedMarks: Number(mAward.toFixed(1)),
+        maxMarks: Number(mMax.toFixed(1)),
+        status,
+        noteAr: String(r?.noteAr || "").trim()
+      };
+    });
+    let rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
+    const rubricMaxSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
+    if (rubricMaxSum > 0 && Math.abs(rubricMaxSum - maxMarks) > 0.2) {
+      const ratio = maxMarks / rubricMaxSum;
+      for (const r of rubricBreakdown) {
+        r.maxMarks = Number((r.maxMarks * ratio).toFixed(1));
+        r.awardedMarks = Number(Math.min(r.maxMarks, r.awardedMarks * ratio).toFixed(1));
+      }
+      rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
+    }
+    const totalScore = imageReadability === "unreadable" ? 0 : Math.max(0, Math.min(maxMarks, Number(rawTotal.toFixed(1))));
+    const percentage = imageReadability === "unreadable" ? 0 : clampPct(totalScore / maxMarks * 100);
+    const verdict = percentage >= 95 ? "full_mark" : percentage >= 70 ? "good_with_deductions" : percentage >= 40 ? "partial" : "needs_retry";
+    const extractedMistakes = imageReadability === "unreadable" ? [] : (Array.isArray(parsed?.extractedMistakes) ? parsed.extractedMistakes : []).slice(0, 5).map((m) => ({
+      category: normalizeCategory(m?.category),
+      titleAr: String(m?.titleAr || "").trim().slice(0, 65),
+      whatWentWrongAr: String(m?.whatWentWrongAr || "").trim().slice(0, 120),
+      howToAvoidAr: String(m?.howToAvoidAr || "").trim().slice(0, 120)
+    })).filter((m) => m.titleAr);
+    let loggedMistakeIds = [];
+    let updatedExpectedScore;
+    if (imageReadability !== "unreadable" && unitId) {
+      try {
+        const todayIso = getIraqDateIso();
+        const loaded = await loadStudyOsState(user);
+        const textbookId = ref?.textbookId || loaded.state?.profile?.textbookId || "";
+        const stored = buildEnsureStoredState(loaded.state, textbookId, todayIso);
+        if (extractedMistakes.length > 0) {
+          const { nextList, touchedIds } = upsertMistakesIntoState(
+            stored.mistakeLog || [],
+            extractedMistakes.map((m) => ({
+              unitId,
+              chapterId,
+              lessonTitle,
+              exerciseId,
+              ...m
+            })),
+            todayIso
+          );
+          stored.mistakeLog = nextList;
+          loggedMistakeIds = touchedIds;
+        }
+        const prev = stored.masteryByUnit[unitId];
+        const nextMastery = prev ? clampPct(prev.masteryPct * 0.65 + percentage * 0.35) : clampPct(percentage);
+        stored.masteryByUnit[unitId] = {
+          unitId,
+          chapterId,
+          title: (prev?.title || lessonTitle).slice(0, 60),
+          masteryPct: nextMastery,
+          attempts: (prev?.attempts || 0) + 1,
+          correct: (prev?.correct || 0) + (percentage >= 70 ? 1 : 0),
+          lastPracticedIso: todayIso,
+          nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+          ministerialWeight: prev?.ministerialWeight || (ref?.isMinisterial ? 4 : 1.5)
+        };
+        const prevActive = stored.profile.lastActiveDateIso;
+        if (prevActive !== todayIso) {
+          const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
+          stored.profile.streakDays = gap === 1 ? (stored.profile.streakDays || 0) + 1 : 1;
+          stored.profile.lastActiveDateIso = todayIso;
+        }
+        await saveStudyOsState(user, stored);
+        const unitNodes = Object.values(stored.masteryByUnit).map((u) => ({
+          id: u.unitId,
+          chapterId: u.chapterId,
+          chapterTitle: u.title,
+          title: u.title,
+          orderIndex: 1,
+          chapterOrderIndex: 1,
+          exerciseCount: 1,
+          ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+          flashcardCount: 0,
+          chunkCount: 0,
+          ministerialWeight: u.ministerialWeight
+        }));
+        updatedExpectedScore = computeExpectedMinisterialScore(
+          stored.profile.textbookId,
+          unitNodes,
+          stored.masteryByUnit
+        ).scoreBreakdown.expectedScore;
+      } catch (persistErr) {
+        console.warn("[ActiveThinking] Non-fatal mistake/mastery save warning:", persistErr);
+      }
+    }
+    const payload = {
+      modelUsed,
+      totalScore,
+      maxMarks,
+      percentage,
+      verdict,
+      transcribedStudentWorkLatex: String(parsed?.transcribedStudentWorkLatex || "").trim(),
+      imageReadability,
+      readabilityWarningAr: parsed?.readabilityWarningAr ? String(parsed.readabilityWarningAr).trim() : null,
+      rubricBreakdown,
+      firstErrorStepAr: parsed?.firstErrorStepAr ? String(parsed.firstErrorStepAr).trim() : null,
+      ministerialDeductionWarnings: Array.isArray(parsed?.ministerialDeductionWarnings) ? parsed.ministerialDeductionWarnings.map((w) => String(w || "").trim()).filter(Boolean) : [],
+      extractedMistakes,
+      encouragementAr: String(parsed?.encouragementAr || "").trim() || (percentage >= 85 ? "\u0639\u0645\u0644 \u0645\u0645\u062A\u0627\u0632 \u0648\u0645\u0631\u062A\u0651\u0628! \u0648\u0627\u0635\u0644 \u0628\u0646\u0641\u0633 \u0627\u0644\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0648\u0632\u0627\u0631\u064A." : "\u0645\u062D\u0627\u0648\u0644\u0629 \u0631\u0627\u0626\u0639\u0629\u060C \u0631\u0627\u062C\u0639 \u0627\u0644\u062E\u0637\u0648\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0648\u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u062B\u0627\u0646\u064A\u0629."),
+      loggedMistakeIds,
+      updatedExpectedScore
+    };
+    return res.json(payload);
+  } catch (err) {
+    return sendAiError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0635\u0648\u0631\u0629 \u0627\u0644\u062F\u0641\u062A\u0631 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.", "PAPER_GRADE_FAILED");
+  }
+});
+activeThinkingRouter.get("/mistakes", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const list = [...loaded.state?.mistakeLog || []];
+    list.sort((a, b) => {
+      const aDue = a.status !== "eliminated" && a.nextRetestIso <= todayIso ? 0 : 1;
+      const bDue = b.status !== "eliminated" && b.nextRetestIso <= todayIso ? 0 : 1;
+      if (aDue !== bDue) return aDue - bDue;
+      const statusRank = (s) => s === "active" ? 0 : s === "improving" ? 1 : 2;
+      if (statusRank(a.status) !== statusRank(b.status)) {
+        return statusRank(a.status) - statusRank(b.status);
+      }
+      return (b.occurrences || 1) - (a.occurrences || 1);
+    });
+    const payload = {
+      summary: summarizeMistakes(list, todayIso),
+      mistakes: list
+    };
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({
+      code: "MISTAKES_FETCH_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0633\u062C\u0644 \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u062D\u064A\u0651.",
+      detail: err?.message
+    });
+  }
+});
+activeThinkingRouter.post("/mistakes/log", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const unitId = String(req.body?.unitId || "").trim();
+    const chapterId = String(req.body?.chapterId || unitId).trim();
+    const lessonTitle = String(req.body?.lessonTitle || "\u062F\u0631\u0633 \u0645\u0646\u0647\u062C\u064A").trim();
+    const exerciseId = req.body?.exerciseId ? String(req.body.exerciseId).trim() : null;
+    const category = normalizeCategory(req.body?.category);
+    const titleAr = String(req.body?.titleAr || MISTAKE_CATEGORY_LABELS_AR[category]).trim();
+    const whatWentWrongAr = String(req.body?.whatWentWrongAr || "").trim();
+    const howToAvoidAr = String(req.body?.howToAvoidAr || "").trim();
+    const textbookId = String(req.body?.textbookId || "").trim();
+    if (!unitId || !whatWentWrongAr) {
+      return res.json({ ok: true, skipped: true });
+    }
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const stored = buildEnsureStoredState(loaded.state, textbookId, todayIso);
+    const { nextList, touchedIds } = upsertMistakesIntoState(
+      stored.mistakeLog || [],
+      [
+        {
+          unitId,
+          chapterId,
+          lessonTitle,
+          exerciseId,
+          category,
+          titleAr,
+          whatWentWrongAr,
+          howToAvoidAr: howToAvoidAr || "\u0631\u0627\u062C\u0639 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A \u0648\u062A\u0623\u0643\u062F \u0645\u0646 \u0639\u062F\u0645 \u062A\u0643\u0631\u0627\u0631 \u0627\u0644\u062E\u0637\u0623."
+        }
+      ],
+      todayIso
+    );
+    stored.mistakeLog = nextList;
+    await saveStudyOsState(user, stored);
+    return res.json({ ok: true, loggedMistakeIds: touchedIds });
+  } catch (err) {
+    return res.status(500).json({
+      code: "MISTAKE_LOG_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0633\u062C\u0644 \u0627\u0644\u062D\u064A\u0651.",
+      detail: err?.message
+    });
+  }
+});
+activeThinkingRouter.post("/mistakes/retest-pack", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const todayIso = getIraqDateIso();
+    const maxCount = Math.max(1, Math.min(5, Number(req.body?.maxCount || 4)));
+    const requestedIds = Array.isArray(req.body?.mistakeIds) ? new Set(req.body.mistakeIds.map((x) => String(x))) : null;
+    const loaded = await loadStudyOsState(user);
+    const allMistakes = loaded.state?.mistakeLog || [];
+    let targets = [];
+    if (requestedIds && requestedIds.size > 0) {
+      targets = allMistakes.filter((m) => requestedIds.has(m.id));
+    } else {
+      const due = allMistakes.filter((m) => m.status !== "eliminated" && m.nextRetestIso <= todayIso);
+      const active = allMistakes.filter((m) => m.status !== "eliminated");
+      targets = (due.length > 0 ? due : active).slice(0, maxCount);
+    }
+    if (targets.length === 0) {
+      return res.json({ questions: [], sourceMode: "fallback" });
+    }
+    const { response } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `\u0623\u0646\u062A \u0623\u0633\u062A\u0627\u0630 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0639\u0631\u0627\u0642\u064A \u062E\u0628\u064A\u0631.
+\u0627\u0635\u0646\u0639 \u0627\u062E\u062A\u0628\u0627\u0631\u0627\u064B \u0633\u0631\u064A\u0639\u0627\u064B \u0645\u0631\u0643\u0632\u0627\u064B (\u0633\u0624\u0627\u0644 \u0627\u062E\u062A\u064A\u0627\u0631 \u0645\u0646 \u0645\u062A\u0639\u062F\u062F \u0648\u0627\u062D\u062F \u0644\u0643\u0644 \u062E\u0637\u0623 \u0645\u0633\u062C\u0644 \u0623\u062F\u0646\u0627\u0647) \u064A\u062E\u062A\u0628\u0631 \u0628\u0627\u0644\u0630\u0627\u062A \xAB\u0641\u062E \u0627\u0644\u062E\u0637\u0623\xBB \u0627\u0644\u0630\u064A \u0648\u0642\u0639 \u0641\u064A\u0647 \u0627\u0644\u0637\u0627\u0644\u0628 \u0633\u0627\u0628\u0642\u0627\u064B\u060C \u0628\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0648\u0628\u0635\u064A\u063A\u0629 LaTeX \u0635\u062D\u064A\u062D\u0629 \u062F\u0627\u062E\u0644 $...$.
+\u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0627\u0644\u062E\u064A\u0627\u0631\u0627\u062A \u0627\u0644\u0623\u0631\u0628\u0639\u0629 \u0645\u062E\u062A\u0644\u0641\u0629 \u0648\u0648\u0627\u0636\u062D\u0629 \u0648\u0645\u062D\u062F\u062F\u0629\u060C \u0648correctOptionIndex \u0645\u0646 0 \u0625\u0644\u0649 3.
+
+\u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0645\u0633\u062A\u0647\u062F\u0641\u0629:
+${JSON.stringify(
+                  targets.map((m) => ({
+                    mistakeId: m.id,
+                    lessonTitle: m.lessonTitle,
+                    category: m.category,
+                    titleAr: m.titleAr,
+                    whatWentWrongAr: m.whatWentWrongAr,
+                    howToAvoidAr: m.howToAvoidAr
+                  }))
+                )}`
+              }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai23.Type.OBJECT,
+            properties: {
+              questions: {
+                type: import_genai23.Type.ARRAY,
+                items: {
+                  type: import_genai23.Type.OBJECT,
+                  properties: {
+                    mistakeId: { type: import_genai23.Type.STRING },
+                    statement: { type: import_genai23.Type.STRING },
+                    options: {
+                      type: import_genai23.Type.ARRAY,
+                      items: { type: import_genai23.Type.STRING }
+                    },
+                    correctOptionIndex: { type: import_genai23.Type.INTEGER },
+                    explanationAr: { type: import_genai23.Type.STRING },
+                    finalAnswerLatex: { type: import_genai23.Type.STRING }
+                  },
+                  required: [
+                    "mistakeId",
+                    "statement",
+                    "options",
+                    "correctOptionIndex",
+                    "explanationAr",
+                    "finalAnswerLatex"
+                  ]
+                }
+              }
+            },
+            required: ["questions"]
+          }
+        }
+      }),
+      { contextLabel: "ActiveThinkingRetestPack", timeoutMs: 35e3 }
+    );
+    const parsed = parseJsonSafe4(String(response?.text || ""));
+    const targetMap = new Map(targets.map((t) => [t.id, t]));
+    const questions = (Array.isArray(parsed?.questions) ? parsed.questions : []).map((q) => {
+      const ref = targetMap.get(String(q?.mistakeId || ""));
+      if (!ref || !Array.isArray(q?.options) || q.options.length < 2) return null;
+      const opts = q.options.slice(0, 4).map((o) => String(o || "").trim());
+      const cIdx = Math.max(0, Math.min(opts.length - 1, Number(q?.correctOptionIndex) || 0));
+      return {
+        mistakeId: ref.id,
+        unitId: ref.unitId,
+        chapterId: ref.chapterId,
+        category: ref.category,
+        mistakeTitleAr: ref.titleAr,
+        statement: String(q?.statement || "").trim(),
+        options: opts,
+        correctOptionIndex: cIdx,
+        explanationAr: String(q?.explanationAr || "").trim(),
+        finalAnswerLatex: String(q?.finalAnswerLatex || opts[cIdx]).trim()
+      };
+    }).filter(Boolean);
+    return res.json({ questions, sourceMode: "gemini" });
+  } catch (err) {
+    return sendAiError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u062E\u062A\u0628\u0627\u0631 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u062D\u0627\u0644\u064A\u0627\u064B.", "RETEST_PACK_FAILED");
+  }
+});
+activeThinkingRouter.post("/mistakes/retest-submit", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const results = Array.isArray(req.body?.results) ? req.body.results : [];
+    if (results.length === 0) {
+      return res.status(400).json({ code: "EMPTY_RESULTS", error: "\u0644\u0627 \u062A\u0648\u062C\u062F \u0625\u062C\u0627\u0628\u0627\u062A \u0644\u062A\u062D\u062F\u064A\u062B \u0633\u062C\u0644 \u0627\u0644\u0623\u062E\u0637\u0627\u0621." });
+    }
+    const loaded = await loadStudyOsState(user);
+    if (!loaded.state) {
+      return res.status(404).json({ code: "STATE_NOT_FOUND", error: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0633\u062C\u0644 \u0623\u062E\u0637\u0627\u0621 \u0628\u0639\u062F." });
+    }
+    const stored = loaded.state;
+    const todayIso = getIraqDateIso();
+    const list = [...stored.mistakeLog || []];
+    const eliminatedNowIds = [];
+    for (const r of results) {
+      const m = list.find((item) => item.id === String(r.mistakeId));
+      if (!m) continue;
+      if (r.isCorrect) {
+        m.consecutiveCorrect = (m.consecutiveCorrect || 0) + 1;
+        m.lastSeenIso = todayIso;
+        if (m.consecutiveCorrect >= 2) {
+          if (m.status !== "eliminated") eliminatedNowIds.push(m.id);
+          m.status = "eliminated";
+          m.nextRetestIso = addDaysIso(todayIso, 14);
+        } else {
+          m.status = "improving";
+          m.nextRetestIso = addDaysIso(todayIso, 3);
+        }
+      } else {
+        m.occurrences = (m.occurrences || 1) + 1;
+        m.consecutiveCorrect = 0;
+        m.status = "active";
+        m.lastSeenIso = todayIso;
+        m.nextRetestIso = addDaysIso(todayIso, 1);
+      }
+      const prev = stored.masteryByUnit[m.unitId];
+      if (prev) {
+        const nextPct = clampPct(
+          prev.masteryPct * 0.78 + (r.isCorrect ? 94 : 32) * 0.22
+        );
+        stored.masteryByUnit[m.unitId] = {
+          ...prev,
+          masteryPct: nextPct,
+          attempts: prev.attempts + 1,
+          correct: prev.correct + (r.isCorrect ? 1 : 0),
+          lastPracticedIso: todayIso,
+          nextReviewIso: nextReviewDateForMastery(nextPct, todayIso)
+        };
+      }
+    }
+    stored.mistakeLog = list;
+    const saved = await saveStudyOsState(user, stored);
+    const unitNodes = Object.values(saved.state.masteryByUnit).map((u) => ({
+      id: u.unitId,
+      chapterId: u.chapterId,
+      chapterTitle: u.title,
+      title: u.title,
+      orderIndex: 1,
+      chapterOrderIndex: 1,
+      exerciseCount: 1,
+      ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+      flashcardCount: 0,
+      chunkCount: 0,
+      ministerialWeight: u.ministerialWeight
+    }));
+    const expectedScore = computeExpectedMinisterialScore(
+      saved.state.profile.textbookId,
+      unitNodes,
+      saved.state.masteryByUnit
+    ).scoreBreakdown.expectedScore;
+    const payload = {
+      updatedMistakes: saved.state.mistakeLog || [],
+      eliminatedNowIds,
+      expectedScore,
+      summary: summarizeMistakes(saved.state.mistakeLog || [], todayIso)
+    };
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({
+      code: "RETEST_SUBMIT_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062B \u0646\u062A\u0627\u0626\u062C \u0627\u062E\u062A\u0628\u0627\u0631 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u0623\u062E\u0637\u0627\u0621.",
+      detail: err?.message
+    });
+  }
+});
+
+// server/routes/rescueAndExam.ts
+var import_express27 = __toESM(require("express"), 1);
+var import_crypto13 = __toESM(require("crypto"), 1);
+var import_genai25 = require("@google/genai");
+
+// server/lib/prerequisiteRescueEngine.ts
+var import_genai24 = require("@google/genai");
+var PREREQUISITE_REGISTRY = {
+  signs_and_powers: {
+    skillId: "signs_and_powers",
+    titleAr: "\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0623\u0633\u0633 \u0648\u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u0639\u0645\u0644\u064A\u0627\u062A",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0623\u0643\u062B\u0631 \u0633\u0628\u0628 \u0644\u062E\u0633\u0627\u0631\u0629 \u062F\u0631\u062C\u0627\u062A \u0645\u062C\u0627\u0646\u064A\u0629 \u0641\u064A \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0647\u0648 \u062E\u0637\u0623 \u0625\u0634\u0627\u0631\u0629 \u0639\u0646\u062F \u0627\u0644\u062A\u0631\u0628\u064A\u0639 \u0623\u0648 \u0641\u0643 \u0627\u0644\u0623\u0642\u0648\u0627\u0633.",
+    coreRuleMarkdown: "\u0627\u0644\u0633\u0627\u0644\u0628 \u062A\u062D\u062A **\u0627\u0644\u0623\u0642\u0648\u0627\u0633** \u0645\u0639 \u0623\u0633 \u0632\u0648\u062C\u064A \u064A\u062A\u062D\u0648\u0644 \u0625\u0644\u0649 \u0645\u0648\u062C\u0628\u060C \u0623\u0645\u0627 \u0628\u062F\u0648\u0646\u0647 \u0641\u064A\u0628\u0642\u0649 \u0633\u0627\u0644\u0628\u0627\u064B. \u0648\u0639\u0646\u062F \u0636\u0631\u0628 \u0627\u0644\u0642\u0648\u0633 \u0628\u0633\u0627\u0644\u0628 \u062A\u064F\u0639\u0643\u0633 **\u062C\u0645\u064A\u0639** \u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u062D\u062F\u0648\u062F \u062F\u0627\u062E\u0644\u0647.",
+    coreRuleLatex: "(-a)^2 = a^2, \\quad -a^2 = -(a^2), \\quad -(x - y) = -x + y",
+    memoryTrickAr: "\u062A\u0630\u0643\u0651\u0631: \u0627\u0644\u0642\u0648\u0633 \xAB\u064A\u062D\u0645\u064A\xBB \u0627\u0644\u0633\u0627\u0644\u0628 \u0645\u0646 \u0627\u0644\u062E\u0627\u0631\u062C \u2014 \u0625\u0630\u0627 \u0627\u0644\u0642\u0648\u0629 \u062E\u0627\u0631\u062C \u0627\u0644\u0642\u0648\u0633 \u062A\u0634\u0645\u0644\u0647\u060C \u0648\u0625\u0630\u0627 \u0644\u0627 \u0641\u0627\u0644\u0623\u0633 \u0644\u0644\u0631\u0642\u0645 \u0641\u0642\u0637!",
+    workedExample: {
+      problemLatex: "-3^2 + (-2)^3 - (4 - x)",
+      steps: [
+        { labelAr: "\u0627\u062D\u0633\u0628 \u0627\u0644\u0623\u0633\u0633 \u0628\u062F\u0642\u0629", mathLatex: "-9 + (-8) - 4 + x" },
+        { labelAr: "\u0627\u062C\u0645\u0639 \u0627\u0644\u062D\u062F\u0648\u062F \u0627\u0644\u062B\u0627\u0628\u062A\u0629", mathLatex: "x - 21" }
+      ]
+    },
+    drills: [
+      {
+        id: "sp-1",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $-4^2 + (-3)^2$\u061F",
+        options: ["$-7$", "$25$", "$7$", "$-25$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0644\u0623\u0646 $-4^2 = -16$ (\u0627\u0644\u0633\u0627\u0644\u0628 \u062E\u0627\u0631\u062C \u0627\u0644\u0623\u0633) \u0628\u064A\u0646\u0645\u0627 $(-3)^2 = 9$\u060C \u0648\u0627\u0644\u0645\u062C\u0645\u0648\u0639 $-16 + 9 = -7$."
+      },
+      {
+        id: "sp-2",
+        statement: "\u0628\u0633\u0651\u0637 \u0627\u0644\u0645\u0642\u062F\u0627\u0631 $2x - (5 - 3x)$:",
+        options: ["$5x - 5$", "$-x - 5$", "$5x + 5$", "$-x + 5$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0646\u062F\u062E\u0644 \u0627\u0644\u0633\u0627\u0644\u0628 \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u062D\u062F\u0648\u062F \u0627\u0644\u0642\u0648\u0633: $2x - 5 + 3x = 5x - 5$."
+      }
+    ]
+  },
+  factoring_and_identities: {
+    skillId: "factoring_and_identities",
+    titleAr: "\u0627\u0644\u062A\u062D\u0644\u064A\u0644 \u0648\u0627\u0644\u0645\u062A\u0637\u0627\u0628\u0642\u0627\u062A (\u0627\u0644\u0641\u0631\u0642 \u0628\u064A\u0646 \u0645\u0631\u0628\u0639\u064A\u0646 \u0648\u0627\u0644\u062A\u062C\u0631\u0628\u0629)",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u062A\u062D\u062A\u0627\u062C\u0647\u0627 \u0641\u064A \u0623\u063A\u0644\u0628 \u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u062B\u0627\u0646\u064A\u0629 \u0648\u062D\u0644\u0648\u0644 $x, y$ \u0648\u062A\u0628\u0633\u064A\u0637 \u0627\u0644\u0643\u0633\u0648\u0631 \u0648\u0627\u0644\u062A\u0643\u0627\u0645\u0644.",
+    coreRuleMarkdown: "\u0627\u0641\u062A\u062D \u0642\u0648\u0633\u064A\u0646 \u0644\u0644\u0641\u0631\u0642 \u0628\u064A\u0646 \u0645\u0631\u0628\u0639\u064A\u0646\u060C \u0648\u062A\u0630\u0643\u0651\u0631 **\u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0648\u0633\u0637** \u0639\u0646\u062F \u0641\u0643 \u0645\u0631\u0628\u0639 \u0627\u0644\u062D\u062F\u064A\u0646! \u0648\u0644\u0627 \u062A\u0646\u0633\u064E \u0641\u064A \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629 \u0623\u0646 $x^2 + a^2 = (x - ai)(x + ai)$.",
+    coreRuleLatex: "(a \\pm b)^2 = a^2 \\pm 2ab + b^2, \\quad a^2 - b^2 = (a - b)(a + b)",
+    memoryTrickAr: "\u0645\u0631\u0628\u0639 \u0627\u0644\u062D\u062F\u064A\u0646 \u064A\u064F\u0639\u0637\u064A **\u062B\u0644\u0627\u062B\u0629** \u062D\u062F\u0648\u062F \u062F\u0627\u0626\u0645\u0627\u064B \u2014 \u0644\u0627 \u062A\u0646\u0633\u064E \xAB\u0636\u0639\u0641 \u0627\u0644\u0623\u0648\u0644 \u0641\u064A \u0627\u0644\u062B\u0627\u0646\u064A\xBB!",
+    workedExample: {
+      problemLatex: "x^2 - 5x + 6 = 0",
+      steps: [
+        { labelAr: "\u0639\u062F\u062F\u0627\u0646 \u0636\u0631\u0628\u0647\u0645\u0627 6 \u0648\u0645\u062C\u0645\u0648\u0639\u0647\u0645\u0627 -5", mathLatex: "(x - 2)(x - 3) = 0" },
+        { labelAr: "\u0623\u0645\u0627 \u0623\u0648", mathLatex: "x = 2 \\quad \\text{\u0623\u0648} \\quad x = 3" }
+      ]
+    },
+    drills: [
+      {
+        id: "fi-1",
+        statement: "\u0645\u0627 \u0645\u0641\u0643\u0648\u0643 $(x - 3)^2$\u061F",
+        options: ["$x^2 - 6x + 9$", "$x^2 - 9$", "$x^2 + 6x + 9$", "$x^2 - 3x + 9$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0645\u0631\u0628\u0639 \u0627\u0644\u0623\u0648\u0644 $- 2\\times \u0627\u0644\u0623\u0648\u0644\\times \u0627\u0644\u062B\u0627\u0646\u064A +$ \u0645\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0646\u064A $= x^2 - 6x + 9$."
+      },
+      {
+        id: "fi-2",
+        statement: "\u062D\u0644\u0651\u0644 $x^2 + 9$ \u0641\u064A \u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629:",
+        options: ["$(x - 3i)(x + 3i)$", "$(x + 3)^2$", "$(x - 3)^2$", "\u0644\u0627 \u064A\u062A\u062D\u0644\u0644"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0646\u062D\u0648\u0651\u0644 $+9$ \u0625\u0644\u0649 $-9i^2$ \u062B\u0645 \u0646\u0637\u0628\u0642 \u0641\u0631\u0642 \u0627\u0644\u0645\u0631\u0628\u0639\u064A\u0646: $(x - 3i)(x + 3i)$."
+      }
+    ]
+  },
+  quadratic_formula: {
+    skillId: "quadratic_formula",
+    titleAr: "\u0642\u0627\u0646\u0648\u0646 \u0627\u0644\u062F\u0633\u062A\u0648\u0631 \u0648\u0627\u0644\u0645\u0645\u064A\u0651\u0632 (\u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629)",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0645\u0636\u0645\u0648\u0646 \u0644\u062D\u0644 \u0623\u064A \u0645\u0639\u0627\u062F\u0644\u0629 \u062A\u0631\u0628\u064A\u0639\u064A\u0629 \u0641\u064A $\\mathbb{R}$ \u0623\u0648 $\\mathbb{C}$ \u0625\u0630\u0627 \u0644\u0645 \u062A\u062A\u062D\u0644\u0644 \u0628\u0627\u0644\u062A\u062C\u0631\u0628\u0629.",
+    coreRuleMarkdown: "\u0631\u062A\u0651\u0628 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 \u0628\u0627\u0644\u0635\u064A\u063A\u0629 $ax^2 + bx + c = 0$ \u0648\u062D\u062F\u0651\u062F \u0627\u0644\u0645\u0639\u0627\u0645\u0644\u0627\u062A \u0645\u0639 **\u0625\u0634\u0627\u0631\u0627\u062A\u0647\u0627** \u0642\u0628\u0644 \u0627\u0644\u062A\u0639\u0648\u064A\u0636 \u0641\u064A \u0627\u0644\u0642\u0627\u0646\u0648\u0646.",
+    coreRuleLatex: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+    memoryTrickAr: "\u0644\u0627 \u062A\u0646\u0633\u064E \u0625\u0634\u0627\u0631\u0629 $\\pm$ \u0623\u0628\u062F\u0627\u064B \u2014 \u0648\u0625\u0630\u0627 \u0643\u0627\u0646 \u0645\u0627 \u062A\u062D\u062A \u0627\u0644\u062C\u0630\u0631 \u0633\u0627\u0644\u0628\u0627\u064B \u0641\u064A \u0627\u0644\u0645\u0631\u0643\u0628\u0629 \u0623\u062E\u0631\u062C $i$ \u0623\u0648 \u0623\u0648\u062C\u062F \u0627\u0644\u062C\u0630\u0648\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u0629!",
+    workedExample: {
+      problemLatex: "x^2 - 4x + 5 = 0",
+      steps: [
+        { labelAr: "\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0645\u0639\u0627\u0645\u0644\u0627\u062A", mathLatex: "a=1,\\; b=-4,\\; c=5" },
+        { labelAr: "\u0627\u0644\u062A\u0639\u0648\u064A\u0636 \u0641\u064A \u0627\u0644\u062F\u0633\u062A\u0648\u0631", mathLatex: "x = \\frac{4 \\pm \\sqrt{16 - 20}}{2} = \\frac{4 \\pm 2i}{2} = 2 \\pm i" }
+      ]
+    },
+    drills: [
+      {
+        id: "qf-1",
+        statement: "\u0641\u064A \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 $2x^2 - 5x - 3 = 0$\u060C \u0645\u0627 \u0642\u064A\u0645\u0629 $-b$\u061F",
+        options: ["$5$", "$-5$", "$2$", "$-3$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0628\u0645\u0627 \u0623\u0646 $b = -5$ \u0641\u0625\u0646 $-b = -(-5) = 5$."
+      },
+      {
+        id: "qf-2",
+        statement: "\u0643\u0645 \u062C\u0630\u0631\u0627\u064B \u0644\u0644\u0645\u0639\u0627\u062F\u0644\u0629 $x^2 + 4 = 0$ \u0641\u064A $\\mathbb{C}$\u061F",
+        options: ["\u062C\u0630\u0631\u0627\u0646: $\\pm 2i$", "\u062C\u0630\u0631 \u0648\u0627\u062D\u062F: $2i$", "\u0644\u0627 \u064A\u0648\u062C\u062F \u062C\u0630\u0648\u0631", "\u062C\u0630\u0631\u0627\u0646: $\\pm 2$"],
+        correctOptionIndex: 0,
+        explanationAr: "$x^2 = -4 \\Rightarrow x = \\pm \\sqrt{-4} = \\pm 2i$."
+      }
+    ]
+  },
+  complex_i_powers: {
+    skillId: "complex_i_powers",
+    titleAr: "\u0642\u0648\u0649 \u0627\u0644\u0648\u062D\u062F\u0629 \u0627\u0644\u062A\u062E\u064A\u0644\u064A\u0629 $i$",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0627\u0644\u0623\u0633\u0627\u0633 \u0627\u0644\u0623\u0648\u0644 \u0641\u064A \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0623\u0648\u0644 (\u0627\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629) \u0648\u062A\u062A\u0643\u0631\u0631 \u0643\u062B\u064A\u0631\u0627\u064B \u0641\u064A \u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A.",
+    coreRuleMarkdown: "\u0642\u0633\u0645 \u0627\u0644\u0623\u0633 \u0639\u0644\u0649 **4** \u0648\u062E\u0630 **\u0628\u0627\u0642\u064A \u0627\u0644\u0642\u0633\u0645\u0629** \u0641\u0642\u0637\u060C \u0644\u0623\u0646 \u0642\u0648\u0649 $i$ \u062A\u062A\u0643\u0631\u0631 \u0641\u064A \u062F\u0648\u0631\u0629 \u0631\u0628\u0627\u0639\u064A\u0629 \u062B\u0627\u0628\u062A\u0629.",
+    coreRuleLatex: "i^1 = i, \\quad i^2 = -1, \\quad i^3 = -i, \\quad i^4 = 1",
+    memoryTrickAr: "\u0628\u0627\u0642\u064A 0 = $1$\u060C \u0628\u0627\u0642\u064A 1 = $i$\u060C \u0628\u0627\u0642\u064A 2 = $-1$\u060C \u0628\u0627\u0642\u064A 3 = $-i$! \u0648\u0625\u0630\u0627 \u0643\u0627\u0646 \u0627\u0644\u0623\u0633 \u0633\u0627\u0644\u0628\u0627\u064B \u0627\u0636\u0631\u0628\u0647 \u0641\u064A $i$ \u0628\u0623\u0633 \u0645\u0646 \u0645\u0636\u0627\u0639\u0641\u0627\u062A 4 \u0623\u0643\u0628\u0631 \u0645\u0646\u0647.",
+    workedExample: {
+      problemLatex: "i^{27}",
+      steps: [
+        { labelAr: "\u0627\u0642\u0633\u0645 27 \u0639\u0644\u0649 4", mathLatex: "27 = 4(6) + 3" },
+        { labelAr: "\u0627\u0639\u062A\u0645\u062F \u0627\u0644\u0628\u0627\u0642\u064A \u0641\u0642\u0637", mathLatex: "i^{27} = i^3 = -i" }
+      ]
+    },
+    drills: [
+      {
+        id: "ci-1",
+        statement: "\u0645\u0627 \u0642\u064A\u0645\u0629 $i^{18}$\u061F",
+        options: ["$-1$", "$1$", "$i$", "$-i$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0628\u0627\u0642\u064A \u0642\u0633\u0645\u0629 $18$ \u0639\u0644\u0649 $4$ \u0647\u0648 $2$\u060C \u0625\u0630\u0646 $i^{18} = i^2 = -1$."
+      },
+      {
+        id: "ci-2",
+        statement: "\u0645\u0627 \u0642\u064A\u0645\u0629 $i^{40}$\u061F",
+        options: ["$1$", "$-1$", "$i$", "$-i$"],
+        correctOptionIndex: 0,
+        explanationAr: "$40$ \u064A\u0642\u0628\u0644 \u0627\u0644\u0642\u0633\u0645\u0629 \u0639\u0644\u0649 $4$ \u0628\u062F\u0648\u0646 \u0628\u0627\u0642\u064D\u060C \u0625\u0630\u0646 $i^{40} = 1$."
+      }
+    ]
+  },
+  conjugate_division: {
+    skillId: "conjugate_division",
+    titleAr: "\u0627\u0644\u0642\u0633\u0645\u0629 \u0628\u0627\u0644\u0645\u0631\u0627\u0641\u0642 \u0644\u0644\u0623\u0639\u062F\u0627\u062F \u0627\u0644\u0645\u0631\u0643\u0628\u0629",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0644\u062A\u062D\u0648\u064A\u0644 \u0623\u064A \u0643\u0633\u0631 \u0645\u0631\u0643\u0628 \u0625\u0644\u0649 \u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629 $a + bi$ \u0627\u0644\u062A\u064A \u064A\u064F\u062D\u0627\u0633\u0628 \u0639\u0644\u064A\u0647\u0627 \u0627\u0644\u0645\u0635\u062D\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A.",
+    coreRuleMarkdown: "\u0627\u0636\u0631\u0628 \u0627\u0644\u0628\u0633\u0637 \u0648\u0627\u0644\u0645\u0642\u0627\u0645 \u0641\u064A **\u0645\u0631\u0627\u0641\u0642 \u0627\u0644\u0645\u0642\u0627\u0645** (\u0639\u0643\u0633 \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u062C\u0632\u0621 \u0627\u0644\u062A\u062E\u064A\u0644\u064A \u0641\u0642\u0637!). \u0648\u0646\u0627\u062A\u062C \u0636\u0631\u0628 \u0627\u0644\u0639\u062F\u062F \u0641\u064A \u0645\u0631\u0627\u0641\u0642\u0647 \u062F\u0627\u0626\u0645\u0627\u064B \u0639\u062F\u062F \u062D\u0642\u064A\u0642\u064A \u0645\u0648\u062C\u0628.",
+    coreRuleLatex: "(a + bi)(a - bi) = a^2 + b^2",
+    memoryTrickAr: "\u0627\u0646\u062A\u0628\u0647: $(a+bi)(a-bi) = a^2 + b^2$ **\u0628\u0627\u0644\u0632\u0627\u0626\u062F** \u0648\u0644\u064A\u0633 \u0628\u0627\u0644\u0646\u0627\u0642\u0635 \u0644\u0623\u0646 $i^2 = -1$!",
+    workedExample: {
+      problemLatex: "\\frac{2 + i}{1 - i}",
+      steps: [
+        { labelAr: "\u0627\u0636\u0631\u0628 \u0641\u064A \u0645\u0631\u0627\u0641\u0642 \u0627\u0644\u0645\u0642\u0627\u0645 (1+i)", mathLatex: "\\frac{(2+i)(1+i)}{1^2 + 1^2}" },
+        { labelAr: "\u0628\u0633\u0651\u0637 \u0627\u0644\u0628\u0633\u0637 \u0648\u0627\u0643\u062A\u0628 \u0628\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0639\u0627\u062F\u064A\u0629", mathLatex: "\\frac{2 + 2i + i + i^2}{2} = \\frac{1 + 3i}{2} = \\frac{1}{2} + \\frac{3}{2}i" }
+      ]
+    },
+    drills: [
+      {
+        id: "cd-1",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $(3 + 2i)(3 - 2i)$\u061F",
+        options: ["$13$", "$5$", "$9 - 4i$", "$13i$"],
+        correctOptionIndex: 0,
+        explanationAr: "$a^2 + b^2 = 3^2 + 2^2 = 9 + 4 = 13$."
+      },
+      {
+        id: "cd-2",
+        statement: "\u0645\u0627 \u0645\u0631\u0627\u0641\u0642 \u0627\u0644\u0639\u062F\u062F $-4 + 5i$\u061F",
+        options: ["$-4 - 5i$", "$4 + 5i$", "$4 - 5i$", "$5 - 4i$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0646\u0639\u0643\u0633 \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u062C\u0632\u0621 \u0627\u0644\u062A\u062E\u064A\u0644\u064A \u0641\u0642\u0637 \u0648\u0646\u0628\u0642\u064A \u0627\u0644\u062D\u0642\u064A\u0642\u064A \u0643\u0645\u0627 \u0647\u0648: $-4 - 5i$."
+      }
+    ]
+  },
+  trig_special_angles: {
+    skillId: "trig_special_angles",
+    titleAr: "\u0646\u0633\u0628 \u0627\u0644\u0632\u0648\u0627\u064A\u0627 \u0627\u0644\u062E\u0627\u0635\u0629 ($\\frac{\\pi}{6}, \\frac{\\pi}{4}, \\frac{\\pi}{3}$)",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0636\u0631\u0648\u0631\u064A\u0629 \u0641\u064A \u0645\u0628\u0631\u0647\u0646\u0629 \u062F\u064A\u0645\u0648\u0627\u0641\u0631 \u0648\u0627\u0644\u0645\u0642\u064A\u0627\u0633 \u0648\u0627\u0644\u0633\u0639\u0629 \u0648\u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u0627\u0644\u0645\u062B\u0644\u062B\u064A.",
+    coreRuleMarkdown: "\u0627\u062D\u0641\u0638 \u0627\u0644\u0632\u0648\u0627\u064A\u0627 \u0627\u0644\u062B\u0644\u0627\u062B \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0628\u062F\u0642\u0629 \u0628\u0627\u0644\u0631\u0627\u062F\u064A\u0627\u0646 \u0648\u0627\u0644\u062F\u0631\u062C\u0627\u062A \u0644\u062A\u062C\u0646\u0651\u0628 \u062A\u0628\u062F\u064A\u0644 $\\sin$ \u0648 $\\cos$ \u062A\u062D\u062A \u0636\u063A\u0637 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646.",
+    coreRuleLatex: "\\sin\\frac{\\pi}{6}=\\frac{1}{2},\\; \\cos\\frac{\\pi}{6}=\\frac{\\sqrt{3}}{2},\\; \\sin\\frac{\\pi}{4}=\\cos\\frac{\\pi}{4}=\\frac{1}{\\sqrt{2}}",
+    memoryTrickAr: "\u062A\u0630\u0643\u0651\u0631: **30** ($pi/6$) \u064A\u0628\u062F\u0623 $sin$ \u0644\u0647\u0627 \u0628\u0627\u0644\u0646\u0635\u0641 $\frac{1}{2}$\u060C \u0648**60** ($pi/3$) \u062A\u0639\u0643\u0633\u0647\u0627 \u0641\u064A\u0643\u0648\u0646 $cos$ \u0644\u0647\u0627 \u0647\u0648 $\frac{1}{2}$!",
+    workedExample: {
+      problemLatex: "\\cos\\frac{\\pi}{3} + i\\sin\\frac{\\pi}{3}",
+      steps: [
+        { labelAr: "\u0639\u0648\u0651\u0636 \u0639\u0646 \u0627\u0644\u0632\u0627\u0648\u064A\u0629 60\xB0", mathLatex: "\\frac{1}{2} + \\frac{\\sqrt{3}}{2}i" }
+      ]
+    },
+    drills: [
+      {
+        id: "ts-1",
+        statement: "\u0645\u0627 \u0642\u064A\u0645\u0629 $\\sin\\frac{\\pi}{3}$\u061F",
+        options: ["$\\frac{\\sqrt{3}}{2}$", "$\\frac{1}{2}$", "$\\frac{1}{\\sqrt{2}}$", "$1$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0627\u0644\u0632\u0627\u0648\u064A\u0629 $\\frac{\\pi}{3} = 60^\\circ$ \u0648\u062C\u064A\u0628\u0647\u0627 $\\frac{\\sqrt{3}}{2}$."
+      },
+      {
+        id: "ts-2",
+        statement: "\u0625\u0630\u0627 \u0643\u0627\u0646 $\\cos\\theta = \\frac{1}{2}$ \u0648 $\\theta$ \u0641\u064A \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0623\u0648\u0644 \u0641\u0645\u0627 $\\theta$\u061F",
+        options: ["$\\frac{\\pi}{3}$", "$\\frac{\\pi}{6}$", "$\\frac{\\pi}{4}$", "$\\frac{\\pi}{2}$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u062C\u064A\u0628 \u062A\u0645\u0627\u0645 $60^\\circ$ ($\frac{\\pi}{3}$) \u064A\u0633\u0627\u0648\u064A $\\frac{1}{2}$."
+      }
+    ]
+  },
+  unit_circle_quadrants: {
+    skillId: "unit_circle_quadrants",
+    titleAr: "\u0625\u0634\u0627\u0631\u0627\u062A \u0627\u0644\u0623\u0631\u0628\u0627\u0639 \u0627\u0644\u0623\u0631\u0628\u0639\u0629 \u0648\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0625\u0633\u0646\u0627\u062F",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0627\u0644\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0631\u0628\u0639 \u064A\u063A\u064A\u0651\u0631 \u0627\u0644\u0633\u0639\u0629 $\\theta$ \u0641\u064A \u062F\u064A\u0645\u0648\u0627\u0641\u0631 \u0648\u064A\u064F\u0641\u0642\u062F\u0643 \u062F\u0631\u062C\u0629 \u0627\u0644\u0633\u0624\u0627\u0644 \u0643\u0627\u0645\u0644\u0629.",
+    coreRuleMarkdown: "\u062D\u062F\u0651\u062F \u0627\u0644\u0631\u0628\u0639 \u0645\u0646 \u0625\u0634\u0627\u0631\u062A\u064A $(x, y) = (\\cos\\theta, \\sin\\theta)$ \u0623\u0648\u0644\u0627\u064B\u060C \u062B\u0645 \u0627\u062D\u0633\u0628 \u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0625\u0633\u0646\u0627\u062F **\u0645\u0648\u062C\u0628\u0629 \u062F\u0627\u0626\u0645\u0627\u064B** \u0641\u064A \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0623\u0648\u0644.",
+    coreRuleLatex: "Q_1: \\alpha,\\quad Q_2: \\pi - \\alpha,\\quad Q_3: \\pi + \\alpha,\\quad Q_4: 2\\pi - \\alpha",
+    memoryTrickAr: "\u0627\u0644\u0639\u0628\u0627\u0631\u0629 \u0627\u0644\u0634\u0647\u064A\u0631\u0629: **\u0627\u0644\u0643\u0644 \u2014 \u062C\u064A\u0628 \u2014 \u0638\u0644 \u2014 \u062C\u062A\u0627** (\u0627\u0644\u0631\u0628\u0639 1 \u0627\u0644\u0643\u0644 \u0645\u0648\u062C\u0628\u060C 2 \u0627\u0644\u062C\u064A\u0628 \u0645\u0648\u062C\u0628\u060C 3 \u0627\u0644\u0638\u0644 \u0645\u0648\u062C\u0628\u060C 4 \u0627\u0644\u062C\u062A\u0627 \u0645\u0648\u062C\u0628).",
+    workedExample: {
+      problemLatex: "z = -1 + \\sqrt{3}i",
+      steps: [
+        { labelAr: "\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A (-, +) \u0625\u0630\u0646 \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0646\u064A", mathLatex: "\\alpha = \\frac{\\pi}{3}" },
+        { labelAr: "\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0646\u064A", mathLatex: "\\theta = \\pi - \\frac{\\pi}{3} = \\frac{2\\pi}{3}" }
+      ]
+    },
+    drills: [
+      {
+        id: "uq-1",
+        statement: "\u0625\u0630\u0627 \u0643\u0627\u0646\u062A $\\cos\\theta < 0$ \u0648 $\\sin\\theta < 0$ \u0641\u0641\u064A \u0623\u064A \u0631\u0628\u0639 \u062A\u0642\u0639 $\\theta$\u061F",
+        options: ["\u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0644\u062B", "\u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0646\u064A", "\u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0631\u0627\u0628\u0639", "\u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0623\u0648\u0644"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0627\u0644\u0625\u0634\u0627\u0631\u062A\u0627\u0646 $(-,-)$ \u062A\u0639\u0646\u064A\u0627\u0646 \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u062B\u0627\u0644\u062B \u062D\u064A\u062B $\\theta = \\pi + \\alpha$."
+      },
+      {
+        id: "uq-2",
+        statement: "\u0632\u0627\u0648\u064A\u0629 \u0627\u0644\u0625\u0633\u0646\u0627\u062F $\\frac{\\pi}{6}$ \u0641\u064A \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0631\u0627\u0628\u0639 \u062A\u0635\u0628\u062D:",
+        options: ["$\\frac{11\\pi}{6}$", "$\\frac{5\\pi}{6}$", "$\\frac{7\\pi}{6}$", "$\\frac{4\\pi}{3}$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0641\u064A \u0627\u0644\u0631\u0628\u0639 \u0627\u0644\u0631\u0627\u0628\u0639: $2\\pi - \\frac{\\pi}{6} = \\frac{11\\pi}{6}$."
+      }
+    ]
+  },
+  trig_identities: {
+    skillId: "trig_identities",
+    titleAr: "\u0627\u0644\u0645\u062A\u0637\u0627\u0628\u0642\u0627\u062A \u0627\u0644\u0645\u062B\u0644\u062B\u064A\u0629 \u0627\u0644\u0630\u0647\u0628\u064A\u0629 (\u0648\u0636\u0639\u0641 \u0627\u0644\u0632\u0627\u0648\u064A\u0629)",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0627\u0644\u0639\u0645\u0648\u062F \u0627\u0644\u0641\u0642\u0631\u064A \u0644\u062A\u0628\u0633\u064A\u0637 \u0627\u0644\u062A\u0643\u0627\u0645\u0644\u0627\u062A \u0627\u0644\u0645\u062B\u0644\u062B\u064A\u0629 \u0648\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0627\u0644\u062A\u0641\u0627\u0636\u0644.",
+    coreRuleMarkdown: "\u0623\u0643\u062B\u0631 3 \u0645\u062A\u0637\u0627\u0628\u0642\u0627\u062A \u0627\u0633\u062A\u062E\u062F\u0627\u0645\u0627\u064B \u0641\u064A \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0647\u064A \u0627\u0644\u0645\u062A\u0637\u0627\u0628\u0642\u0629 \u0627\u0644\u0641\u064A\u062B\u0627\u063A\u0648\u0631\u064A\u0629 \u0648\u0642\u0627\u0646\u0648\u0646\u064A **\u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u062A\u0631\u0628\u064A\u0639 \u0644\u0646\u0635\u0641 \u0627\u0644\u0642\u0648\u0629**.",
+    coreRuleLatex: "\\sin^2 x + \\cos^2 x = 1, \\quad \\sin^2 x = \\frac{1 - \\cos 2x}{2}, \\quad \\cos^2 x = \\frac{1 + \\cos 2x}{2}",
+    memoryTrickAr: "\u0639\u0646\u062F \u062A\u0643\u0627\u0645\u0644 $\\cos^2 x$ \u0627\u0633\u062A\u062E\u062F\u0645 **\u0627\u0644\u0632\u0627\u0626\u062F**\u060C \u0648\u0639\u0646\u062F \u062A\u0643\u0627\u0645\u0644 $\\sin^2 x$ \u0627\u0633\u062A\u062E\u062F\u0645 **\u0627\u0644\u0646\u0627\u0642\u0635**!",
+    workedExample: {
+      problemLatex: "\\sin 2x = 2\\sin x\\cos x",
+      steps: [
+        { labelAr: "\u062A\u0637\u0628\u064A\u0642 \u0641\u064A \u0627\u0644\u062A\u0628\u0633\u064A\u0637", mathLatex: "(\\sin x + \\cos x)^2 = 1 + \\sin 2x" }
+      ]
+    },
+    drills: [
+      {
+        id: "ti-1",
+        statement: "\u0645\u0627 \u0627\u0644\u0645\u0643\u0627\u0641\u0626 \u0627\u0644\u0635\u062D\u064A\u062D \u0644\u0640 $\\cos^2 x$\u061F",
+        options: ["$\\frac{1 + \\cos 2x}{2}$", "$\\frac{1 - \\cos 2x}{2}$", "$1 + \\sin^2 x$", "$2\\cos 2x$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0642\u0627\u0646\u0648\u0646 \u0636\u0639\u0641 \u0627\u0644\u0632\u0627\u0648\u064A\u0629 \u0644\u0644\u062C\u062A\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0625\u0634\u0627\u0631\u0629 $+$ \u062F\u0627\u0626\u0645\u0627\u064B."
+      },
+      {
+        id: "ti-2",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $1 - \\sin^2 x$\u061F",
+        options: ["$\\cos^2 x$", "$\\tan^2 x$", "$-\\cos^2 x$", "$\\sec^2 x$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0645\u0646 \u0627\u0644\u0645\u062A\u0637\u0627\u0628\u0642\u0629 \u0627\u0644\u0630\u0647\u0628\u064A\u0629 $\\sin^2 x + \\cos^2 x = 1$."
+      }
+    ]
+  },
+  fractions_and_radicals: {
+    skillId: "fractions_and_radicals",
+    titleAr: "\u062A\u0628\u0633\u064A\u0637 \u0627\u0644\u0643\u0633\u0648\u0631 \u0648\u062A\u0648\u062D\u064A\u062F \u0627\u0644\u0645\u0642\u0627\u0645\u0627\u062A \u0648\u0627\u0644\u062C\u0630\u0648\u0631",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0623\u062E\u0637\u0627\u0621 \u062C\u0645\u0639 \u0627\u0644\u0643\u0633\u0648\u0631 \u0648\u0627\u062E\u062A\u0635\u0627\u0631 \u0627\u0644\u0645\u062C\u0627\u0645\u064A\u0639 \u0641\u064A \u0627\u0644\u0628\u0633\u0637 \u0648\u0627\u0644\u0645\u0642\u0627\u0645 \u062A\u062A\u0633\u0628\u0628 \u0641\u064A \u0636\u064A\u0627\u0639 \u062F\u0631\u062C\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0635\u062D\u064A\u062D.",
+    coreRuleMarkdown: "\u0644\u0627 \u064A\u062C\u0648\u0632 \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631 \u0628\u064A\u0646 **\u0627\u0644\u062D\u062F\u0648\u062F \u0627\u0644\u0645\u0641\u0635\u0648\u0644\u0629 \u0628\u0632\u0627\u0626\u062F \u0623\u0648 \u0646\u0627\u0642\u0635** \u2014 \u0627\u0644\u0627\u062E\u062A\u0635\u0627\u0631 \u0645\u0633\u0645\u0648\u062D \u0641\u0642\u0637 \u0644\u0644\u0639\u0648\u0627\u0645\u0644 \u0627\u0644\u0645\u0636\u0631\u0648\u0628\u0629 \u0628\u0639\u062F \u0627\u0644\u062A\u062D\u0644\u064A\u0644.",
+    coreRuleLatex: "\\frac{a}{b} + \\frac{c}{d} = \\frac{ad + bc}{bd}, \\quad \\sqrt{a \\cdot b} = \\sqrt{a}\\sqrt{b}",
+    memoryTrickAr: "\u062A\u062D\u0630\u064A\u0631: $\\sqrt{a^2 + b^2} \\neq a + b$ \u0623\u0628\u062F\u0627\u064B! \u0627\u0644\u062C\u0630\u0631 **\u0644\u0627 \u064A\u062A\u0648\u0632\u0639** \u0639\u0644\u0649 \u0627\u0644\u062C\u0645\u0639 \u0623\u0648 \u0627\u0644\u0637\u0631\u062D.",
+    workedExample: {
+      problemLatex: "\\frac{1}{2} + \\frac{2}{3}",
+      steps: [
+        { labelAr: "\u0648\u062D\u0651\u062F \u0627\u0644\u0645\u0642\u0627\u0645 \u0639\u0644\u0649 6", mathLatex: "\\frac{3 + 4}{6} = \\frac{7}{6}" }
+      ]
+    },
+    drills: [
+      {
+        id: "fr-1",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $\\frac{1}{2} - \\frac{1}{3}$\u061F",
+        options: ["$\\frac{1}{6}$", "$\\frac{1}{1}$", "$0$", "$\\frac{5}{6}$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0628\u062A\u0648\u062D\u064A\u062F \u0627\u0644\u0645\u0642\u0627\u0645 \u0639\u0644\u0649 $6$: $\\frac{3 - 2}{6} = \\frac{1}{6}$."
+      },
+      {
+        id: "fr-2",
+        statement: "\u0647\u0644 $\\sqrt{9 + 16} = 3 + 4$\u061F",
+        options: ["\u062E\u0637\u0623\u060C \u0627\u0644\u062C\u0648\u0627\u0628 $5$", "\u0635\u062D\u064A\u062D\u060C \u0627\u0644\u062C\u0648\u0627\u0628 $7$", "\u062E\u0637\u0623\u060C \u0627\u0644\u062C\u0648\u0627\u0628 $25$", "\u062E\u0637\u0623\u060C \u0627\u0644\u062C\u0648\u0627\u0628 $12$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0646\u062C\u0645\u0639 \u0623\u0648\u0644\u0627\u064B \u062F\u0627\u062E\u0644 \u0627\u0644\u062C\u0630\u0631: $\\sqrt{25} = 5$."
+      }
+    ]
+  },
+  derivative_rules: {
+    skillId: "derivative_rules",
+    titleAr: "\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u0627\u0634\u062A\u0642\u0627\u0642 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0648\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0633\u0644\u0633\u0644\u0629",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0627\u0644\u0645\u062F\u062E\u0644 \u0627\u0644\u0625\u062C\u0628\u0627\u0631\u064A \u0644\u0644\u0641\u0635\u0644 \u0627\u0644\u062B\u0627\u0644\u062B (\u0627\u0644\u062A\u0641\u0627\u0636\u0644) \u0648\u0627\u0644\u0645\u0639\u062F\u0644\u0627\u062A \u0627\u0644\u0632\u0645\u0646\u064A\u0629 \u0648\u0627\u0644\u062A\u0642\u0631\u064A\u0628 \u0648\u0627\u0644\u0646\u0647\u0627\u064A\u0627\u062A.",
+    coreRuleMarkdown: "\u0623\u0646\u0632\u0644 \u0627\u0644\u0623\u0633 \u0648\u0627\u0637\u0631\u062D \u0645\u0646\u0647 1\u060C \u0648\u0644\u0627 \u062A\u0646\u0633\u064E \u0641\u064A **\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0633\u0644\u0633\u0644\u0629** \u0623\u0646 \u062A\u0636\u0631\u0628 \u0641\u064A **\u0645\u0634\u062A\u0642\u0629 \u062F\u0627\u062E\u0644 \u0627\u0644\u0642\u0648\u0633** \u0641\u064A \u0627\u0644\u0646\u0647\u0627\u064A\u0629!",
+    coreRuleLatex: "\\frac{d}{dx}[(f(x))^n] = n(f(x))^{n-1} \\cdot f'(x)",
+    memoryTrickAr: "\u0645\u0634\u062A\u0642\u0629 \u0623\u064A \u062F\u0627\u0644\u0629 \u062A\u0628\u062F\u0623 \u0628\u062D\u0631\u0641 **c** (\u0645\u062B\u0644 $\\cos, \\cot, \\csc$) \u062A\u062D\u0645\u0644 \u0625\u0634\u0627\u0631\u0629 **\u0633\u0627\u0644\u0628\u0629** \u062F\u0627\u0626\u0645\u0627\u064B!",
+    workedExample: {
+      problemLatex: "f(x) = (x^2 + 1)^3",
+      steps: [
+        { labelAr: "\u0623\u0646\u0632\u0644 \u0627\u0644\u0623\u0633 \u0648\u0627\u0636\u0631\u0628 \u0628\u0645\u0634\u062A\u0642\u0629 \u0627\u0644\u062F\u0627\u062E\u0644", mathLatex: "f'(x) = 3(x^2 + 1)^2 \\cdot (2x) = 6x(x^2 + 1)^2" }
+      ]
+    },
+    drills: [
+      {
+        id: "dr-1",
+        statement: "\u0645\u0627 \u0645\u0634\u062A\u0642\u0629 $f(x) = \\cos(2x)$\u061F",
+        options: ["$-2\\sin(2x)$", "$2\\sin(2x)$", "$-\\sin(2x)$", "$2\\cos(2x)$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0645\u0634\u062A\u0642\u0629 $\\cos$ \u0647\u064A $-\\sin$ \u0645\u0639 \u0627\u0644\u0636\u0631\u0628 \u0628\u0645\u0634\u062A\u0642\u0629 \u0627\u0644\u0632\u0627\u0648\u064A\u0629 ($2$)."
+      },
+      {
+        id: "dr-2",
+        statement: "\u0645\u0627 \u0645\u0634\u062A\u0642\u0629 $x^3 - 5x + 7$\u061F",
+        options: ["$3x^2 - 5$", "$3x^2 + 7$", "$x^2 - 5$", "$3x - 5$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0645\u0634\u062A\u0642\u0629 \u0627\u0644\u062B\u0627\u0628\u062A $7$ \u062A\u0633\u0627\u0648\u064A \u0635\u0641\u0631\u0627\u064B."
+      }
+    ]
+  },
+  integration_basics: {
+    skillId: "integration_basics",
+    titleAr: "\u0623\u0633\u0627\u0633\u064A\u0627\u062A \u0627\u0644\u062A\u0643\u0627\u0645\u0644 (\u062B\u0627\u0628\u062A $C$ \u0648\u062A\u0648\u0641\u064A\u0631 \u0627\u0644\u0645\u0634\u062A\u0642\u0629)",
+    estimatedMinutes: 3,
+    whyNeededAr: "\u0641\u064A \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u060C \u0646\u0633\u064A\u0627\u0646 $+ C$ \u0641\u064A \u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u062D\u062F\u062F \u064A\u064F\u0641\u0642\u062F\u0643 \u062F\u0631\u062C\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u062D\u062A\u0649 \u0644\u0648 \u0643\u0627\u0646 \u0627\u0644\u062D\u0644 \u0635\u062D\u064A\u062D\u0627\u064B!",
+    coreRuleMarkdown: "\u0623\u0636\u0641 **1** \u0644\u0644\u0623\u0633 \u0648\u0627\u0642\u0633\u0645 \u0639\u0644\u0649 \u0627\u0644\u0623\u0633 \u0627\u0644\u062C\u062F\u064A\u062F \u0628\u0634\u0631\u0637 $n \\neq -1$. \u0648\u0639\u0646\u062F \u062A\u0643\u0627\u0645\u0644 \u0642\u0648\u0633 \u0645\u0631\u0641\u0648\u0639 \u0644\u0623\u0633 \u064A\u062C\u0628 **\u062A\u0648\u0641\u064A\u0631 \u0645\u0634\u062A\u0642\u0629 \u062F\u0627\u062E\u0644 \u0627\u0644\u0642\u0648\u0633** \u0623\u0648\u0644\u0627\u064B.",
+    coreRuleLatex: "\\int x^n\\,dx = \\frac{x^{n+1}}{n+1} + C \\quad (n \\neq -1)",
+    memoryTrickAr: "\u0642\u0628\u0644 \u0623\u0646 \u062A\u063A\u0627\u062F\u0631 \u0633\u0624\u0627\u0644 \u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0645\u062D\u062F\u062F \u0627\u0633\u0623\u0644 \u0646\u0641\u0633\u0643: **\u0647\u0644 \u0643\u062A\u0628\u062A $+ C$\u061F**",
+    workedExample: {
+      problemLatex: "\\int 3x^2\\,dx",
+      steps: [
+        { labelAr: "\u0623\u0636\u0641 1 \u0644\u0644\u0623\u0633 \u0648\u0627\u0642\u0633\u0645 \u0639\u0644\u0649 3", mathLatex: "3 \\cdot \\frac{x^3}{3} + C = x^3 + C" }
+      ]
+    },
+    drills: [
+      {
+        id: "ib-1",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $\\int 2x\\,dx$\u061F",
+        options: ["$x^2 + C$", "$x^2$", "$2x^2 + C$", "$2 + C$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0644\u0627 \u0646\u0646\u0633\u0649 \u062B\u0627\u0628\u062A \u0627\u0644\u062A\u0643\u0627\u0645\u0644 $+ C$ \u0641\u064A \u0627\u0644\u062A\u0643\u0627\u0645\u0644 \u063A\u064A\u0631 \u0627\u0644\u0645\u062D\u062F\u062F."
+      },
+      {
+        id: "ib-2",
+        statement: "\u0645\u0627 \u0646\u0627\u062A\u062C $\\int \\cos x\\,dx$\u061F",
+        options: ["$\\sin x + C$", "$-\\sin x + C$", "$\\cos x + C$", "$-\\cos x + C$"],
+        correctOptionIndex: 0,
+        explanationAr: "\u0644\u0623\u0646 \u0645\u0634\u062A\u0642\u0629 $\\sin x$ \u0647\u064A $\\cos x$ (\u0628\u062F\u0648\u0646 \u0633\u0627\u0644\u0628)."
+      }
+    ]
+  }
+};
+function detectPrerequisiteFromContext(ctx) {
+  const cat = String(ctx.mistakeCategory || "").toLowerCase();
+  const hay = `${ctx.mistakeText || ""} ${ctx.exerciseStatement || ""} ${ctx.lessonTitle || ""}`.toLowerCase();
+  if (cat === "quadrant_angle_error" || /ربع|إسناد|الربع|سعة|ديموافر|de moivre/.test(hay)) {
+    return "unit_circle_quadrants";
+  }
+  if (/مرافق|الصيغة العادية|الصيغة الجبرية|a\s*\+\s*bi|قسمة.*مركب/.test(hay)) {
+    return "conjugate_division";
+  }
+  if (/i\^|قوى i|الوحدة التخيلية|تخيلي/.test(hay)) {
+    return "complex_i_powers";
+  }
+  if (/دستور|المميز|b\^2\s*-\s*4ac|معادلة تربيعية/.test(hay)) {
+    return "quadratic_formula";
+  }
+  if (/\\int|تكامل|ثابت التكامل/.test(hay)) {
+    return "integration_basics";
+  }
+  if (/مشتقة|تفاضل|اشتق|سلسلة|f'|dy\/dx/.test(hay)) {
+    return "derivative_rules";
+  }
+  if (/\\sin\^2|\\cos\^2|متطابق|ضعف الزاوية|\\tan\^2|\\sec\^2/.test(hay)) {
+    return "trig_identities";
+  }
+  if (/\\sin|\\cos|\\tan|\\pi\/[346]|زاوية خاصة/.test(hay)) {
+    return "trig_special_angles";
+  }
+  if (/تجربة|فرق بين مربعين|مربع حدين|تحليل|مكعبين|x\^2\s*[+-]/.test(hay)) {
+    return "factoring_and_identities";
+  }
+  if (/\\sqrt|جذر|توحيد المقام|كسر/.test(hay)) {
+    return "fractions_and_radicals";
+  }
+  if (cat === "sign_error" || /إشارة|سالب|أقواس|أس/.test(hay)) {
+    return "signs_and_powers";
+  }
+  if (cat === "formula_error") return "factoring_and_identities";
+  return "signs_and_powers";
+}
+var customRescueCache = /* @__PURE__ */ new Map();
+async function getOrGeneratePrerequisiteRescueCard(input) {
+  if (input.skillId && input.skillId !== "custom_ai" && input.skillId in PREREQUISITE_REGISTRY) {
+    return { ...PREREQUISITE_REGISTRY[input.skillId], cached: true };
+  }
+  if (input.skillId === "custom_ai" && (input.mistakeText || input.statement)) {
+    const cacheKey = `${input.lessonTitle || ""}:${(input.mistakeText || input.statement || "").slice(0, 80)}`;
+    const cached = customRescueCache.get(cacheKey);
+    if (cached) return { ...cached, cached: true };
+    try {
+      const { response } = await generateContentWithAutoDiscovery(
+        () => ({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `\u0623\u0646\u0634\u0626 \u0628\u0637\u0627\u0642\u0629 \u0625\u0646\u0642\u0627\u0630 \u0633\u0631\u064A\u0639\u0629 (3 \u062F\u0642\u0627\u0626\u0642) \u0644\u0623\u0633\u0627\u0633 \u0631\u064A\u0627\u0636\u064A \u0645\u0641\u0642\u0648\u062F \u0644\u0637\u0627\u0644\u0628 \u0633\u0627\u062F\u0633 \u0639\u0644\u0645\u064A \u0639\u0631\u0627\u0642\u064A.
+\u0627\u0644\u062F\u0631\u0633: ${input.lessonTitle || "\u0639\u0627\u0645"}
+\u0627\u0644\u062E\u0637\u0623/\u0627\u0644\u0633\u064A\u0627\u0642: ${input.mistakeText || input.statement}
+\u0623\u0639\u062F JSON \u0641\u0642\u0637 \u064A\u062D\u062A\u0648\u064A titleAr, whyNeededAr, coreRuleMarkdown, coreRuleLatex, memoryTrickAr, workedExample, \u0648 drills (\u0633\u0624\u0627\u0644\u064A\u0646 \u0627\u062E\u062A\u064A\u0627\u0631 \u0645\u0646 \u0645\u062A\u0639\u062F\u062F \u0645\u0639 options \u0645\u0646 4 \u0639\u0646\u0627\u0635\u0631 \u0648correctOptionIndex \u0648explanationAr).`
+                }
+              ]
+            }
+          ],
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: import_genai24.Type.OBJECT,
+              properties: {
+                titleAr: { type: import_genai24.Type.STRING },
+                whyNeededAr: { type: import_genai24.Type.STRING },
+                coreRuleMarkdown: { type: import_genai24.Type.STRING },
+                coreRuleLatex: { type: import_genai24.Type.STRING },
+                memoryTrickAr: { type: import_genai24.Type.STRING },
+                workedExample: {
+                  type: import_genai24.Type.OBJECT,
+                  properties: {
+                    problemLatex: { type: import_genai24.Type.STRING },
+                    steps: {
+                      type: import_genai24.Type.ARRAY,
+                      items: {
+                        type: import_genai24.Type.OBJECT,
+                        properties: {
+                          labelAr: { type: import_genai24.Type.STRING },
+                          mathLatex: { type: import_genai24.Type.STRING }
+                        },
+                        required: ["labelAr", "mathLatex"]
+                      }
+                    }
+                  },
+                  required: ["problemLatex", "steps"]
+                },
+                drills: {
+                  type: import_genai24.Type.ARRAY,
+                  items: {
+                    type: import_genai24.Type.OBJECT,
+                    properties: {
+                      statement: { type: import_genai24.Type.STRING },
+                      options: { type: import_genai24.Type.ARRAY, items: { type: import_genai24.Type.STRING } },
+                      correctOptionIndex: { type: import_genai24.Type.INTEGER },
+                      explanationAr: { type: import_genai24.Type.STRING }
+                    },
+                    required: ["statement", "options", "correctOptionIndex", "explanationAr"]
+                  }
+                }
+              },
+              required: [
+                "titleAr",
+                "whyNeededAr",
+                "coreRuleMarkdown",
+                "coreRuleLatex",
+                "memoryTrickAr",
+                "workedExample",
+                "drills"
+              ]
+            }
+          }
+        }),
+        { contextLabel: "PrerequisiteRescueCustom", timeoutMs: 25e3 }
+      );
+      const parsed = JSON.parse(String(response?.text || "{}"));
+      if (parsed?.titleAr && Array.isArray(parsed?.drills) && parsed.drills.length >= 1) {
+        const card = {
+          skillId: "custom_ai",
+          titleAr: String(parsed.titleAr).trim(),
+          estimatedMinutes: 3,
+          whyNeededAr: String(parsed.whyNeededAr || "").trim(),
+          coreRuleMarkdown: String(parsed.coreRuleMarkdown || "").trim(),
+          coreRuleLatex: String(parsed.coreRuleLatex || "").trim(),
+          memoryTrickAr: String(parsed.memoryTrickAr || "").trim(),
+          workedExample: {
+            problemLatex: String(parsed.workedExample?.problemLatex || ""),
+            steps: Array.isArray(parsed.workedExample?.steps) ? parsed.workedExample.steps : []
+          },
+          drills: parsed.drills.slice(0, 2).map((d, i) => ({
+            id: `ai-drill-${i + 1}`,
+            statement: String(d.statement || ""),
+            options: Array.isArray(d.options) ? d.options.slice(0, 4).map(String) : [],
+            correctOptionIndex: Math.max(0, Math.min(3, Number(d.correctOptionIndex) || 0)),
+            explanationAr: String(d.explanationAr || "")
+          })),
+          cached: false
+        };
+        customRescueCache.set(cacheKey, card);
+        if (customRescueCache.size > 150) {
+          const oldest = customRescueCache.keys().next().value;
+          if (oldest) customRescueCache.delete(oldest);
+        }
+        return card;
+      }
+    } catch {
+    }
+  }
+  const detected = detectPrerequisiteFromContext({
+    mistakeCategory: input.mistakeCategory,
+    mistakeText: input.mistakeText,
+    exerciseStatement: input.statement,
+    lessonTitle: input.lessonTitle
+  });
+  return { ...PREREQUISITE_REGISTRY[detected], cached: true };
+}
+
+// server/routes/rescueAndExam.ts
+var rescueAndExamRouter = import_express27.default.Router();
+rescueAndExamRouter.use(authenticatePlatformUser);
+var ALLOWED_IMAGE_MIMES2 = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var MAX_BASE64_BYTES2 = 2.6 * 1024 * 1024;
+var VALID_MISTAKE_CATEGORIES2 = /* @__PURE__ */ new Set([
+  "sign_error",
+  "algebra_error",
+  "formula_error",
+  "missing_justification",
+  "quadrant_angle_error",
+  "incomplete_answer",
+  "concept_gap"
+]);
+function normalizeMistakeCat(raw) {
+  const s = String(raw || "").trim();
+  return VALID_MISTAKE_CATEGORIES2.has(s) ? s : "concept_gap";
+}
+function estimateBase64Bytes3(base64) {
+  const clean = base64.replace(/\s+/g, "");
+  const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor(clean.length * 3 / 4) - pad);
+}
+function parseJsonSafe5(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("Empty JSON response");
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+    throw new Error("Malformed JSON response");
+  }
+}
+function ensureStoredState(existing, textbookId, todayIso) {
+  if (existing) return existing;
+  return {
+    version: 1,
+    profile: {
+      textbookId,
+      studentTrack: "regular",
+      dailyMinutes: 45,
+      examDateIso: addDaysIso(todayIso, 120),
+      onboardingCompleted: false,
+      diagnosticCompletedAt: null,
+      lastActiveDateIso: todayIso,
+      streakDays: 1
+    },
+    masteryByUnit: {},
+    dailyMissionDateIso: null,
+    dailyMissionTasks: [],
+    mistakeLog: [],
+    repairedPrerequisites: [],
+    examHistory: [],
+    totalPracticeSignals: 0,
+    updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function sendError2(res, err, fallbackMessage, fallbackCode) {
+  const status = Number(err?.status) >= 400 && Number(err?.status) < 600 ? Number(err.status) : extractGeminiErrorStatus(err) || 502;
+  const code = String(err?.code || extractGeminiErrorCode(err) || fallbackCode);
+  const detail = sanitizeGeminiErrorMessage(err?.detail || err?.message || err);
+  return res.status(status).json({
+    code,
+    error: err?.name === "GeminiAutoDiscoveryError" ? err.message : fallbackMessage,
+    detail
+  });
+}
+rescueAndExamRouter.post("/rescue/card", async (req, res) => {
+  try {
+    const skillId = req.body?.skillId ? String(req.body.skillId).trim() : void 0;
+    const exerciseId = req.body?.exerciseId ? String(req.body.exerciseId).trim() : "";
+    let statement = String(req.body?.statement || "").trim();
+    let lessonTitle = String(req.body?.lessonTitle || "").trim();
+    let mistakeText = String(req.body?.mistakeText || "").trim();
+    const mistakeCategory = String(req.body?.mistakeCategory || "").trim();
+    if (exerciseId && (!statement || !lessonTitle)) {
+      const supabase = getSupabaseAdminClient();
+      if (supabase) {
+        const { data: ex } = await supabase.from("exercises").select("statement, unit_id").eq("id", exerciseId).eq("status", "published").maybeSingle();
+        if (ex) {
+          if (!statement) statement = String(ex.statement || "");
+          if (!lessonTitle && ex.unit_id) {
+            const { data: unit } = await supabase.from("textbook_units").select("title").eq("id", ex.unit_id).maybeSingle();
+            if (unit?.title) lessonTitle = String(unit.title);
+          }
+        }
+      }
+    }
+    const card = await getOrGeneratePrerequisiteRescueCard({
+      skillId,
+      mistakeCategory,
+      mistakeText,
+      statement,
+      lessonTitle
+    });
+    return res.json(card);
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062A\u062C\u0647\u064A\u0632 \u062C\u0633\u0631 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0627\u062A \u062D\u0627\u0644\u064A\u0627\u064B.", "RESCUE_CARD_FAILED");
+  }
+});
+rescueAndExamRouter.post("/rescue/complete", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const skillId = String(req.body?.skillId || "").trim();
+    const skillTitleAr = String(req.body?.skillTitleAr || "\u0623\u0633\u0627\u0633 \u0631\u064A\u0627\u0636\u064A").trim();
+    const unitId = String(req.body?.unitId || "").trim();
+    const chapterId = String(req.body?.chapterId || unitId).trim();
+    const correctDrills = Number(req.body?.correctDrills || 0);
+    const totalDrills = Math.max(1, Number(req.body?.totalDrills || 2));
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const stored = ensureStoredState(loaded.state, String(req.body?.textbookId || ""), todayIso);
+    const repaired = correctDrills >= totalDrills;
+    if (repaired) {
+      const list = [...stored.repairedPrerequisites || []].filter((r) => r.skillId !== skillId);
+      list.unshift({
+        skillId,
+        titleAr: skillTitleAr.slice(0, 60),
+        repairedAtIso: todayIso
+      });
+      stored.repairedPrerequisites = list.slice(0, 30);
+    }
+    if (unitId) {
+      const prev = stored.masteryByUnit[unitId];
+      if (prev) {
+        const boost = repaired ? 5 : 2;
+        stored.masteryByUnit[unitId] = {
+          ...prev,
+          masteryPct: clampPct(prev.masteryPct + boost),
+          lastPracticedIso: todayIso
+        };
+      }
+    }
+    const saved = await saveStudyOsState(user, stored);
+    const unitNodes = Object.values(saved.state.masteryByUnit).map((u) => ({
+      id: u.unitId,
+      chapterId: u.chapterId,
+      chapterTitle: u.title,
+      title: u.title,
+      orderIndex: 1,
+      chapterOrderIndex: 1,
+      exerciseCount: 1,
+      ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+      flashcardCount: 0,
+      chunkCount: 0,
+      ministerialWeight: u.ministerialWeight
+    }));
+    const updatedExpectedScore = computeExpectedMinisterialScore(
+      saved.state.profile.textbookId,
+      unitNodes,
+      saved.state.masteryByUnit
+    ).scoreBreakdown.expectedScore;
+    return res.json({
+      repaired,
+      repairedCount: (saved.state.repairedPrerequisites || []).length,
+      updatedExpectedScore
+    });
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0625\u062A\u0645\u0627\u0645 \u062C\u0633\u0631 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0627\u062A.", "RESCUE_COMPLETE_FAILED");
+  }
+});
+async function generateAiIsomorphicBranches(neededCount, seedTopics, existingLabels) {
+  if (neededCount <= 0 || seedTopics.length === 0) return [];
+  const chosenTopics = Array.from({ length: neededCount }, (_, i) => seedTopics[i % seedTopics.length]);
+  const { response } = await generateContentWithAutoDiscovery(
+    () => ({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `\u0623\u0646\u062A \u0639\u0636\u0648 \u0644\u062C\u0646\u0629 \u0648\u0636\u0639 \u0623\u0633\u0626\u0644\u0629 \u0648\u0632\u0627\u0631\u064A\u0629 \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
+\u0648\u0644\u0651\u062F ${neededCount} \u0623\u0641\u0631\u0639 \u0627\u0645\u062A\u062D\u0627\u0646\u064A\u0629 \u0645\u062A\u0645\u064A\u0632\u0629 (10 \u062F\u0631\u062C\u0627\u062A \u0644\u0643\u0644 \u0641\u0631\u0639) \u0645\u0634\u062A\u0642\u0629 \u0645\u0646 \u0645\u0648\u0627\u0636\u064A\u0639 \u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0623\u062F\u0646\u0627\u0647 \u0644\u0627\u0643\u0645\u0627\u0644 \u0627\u0644\u0648\u0631\u0642\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629.
+\u0634\u0631\u0648\u0637 \u0635\u0627\u0631\u0645\u0629:
+- \u0646\u0648\u0651\u0639 \u0627\u0644\u0635\u0639\u0648\u0628\u0629 \u0648\u0627\u0644\u0623\u0641\u0643\u0627\u0631 \u0648\u0644\u0627 \u062A\u0643\u0631\u0631 \u0627\u0644\u0623\u0645\u062B\u0644\u0629 \u0627\u0644\u0645\u0648\u062C\u0648\u062F\u0629.
+- \u0627\u0643\u062A\u0628 \u0635\u064A\u063A\u0629 LaTeX \u0633\u0644\u064A\u0645\u0629 \u062F\u0627\u062E\u0644 $...$ \u0641\u064A statement \u0648 math_latex \u0645\u0646\u0641\u0635\u0644 \u0644\u0644\u062E\u0637\u0648\u0627\u062A.
+- \u062A\u062D\u0642\u0651\u0642 \u0645\u0646 \u0635\u062D\u0629 \u0627\u0644\u062D\u0633\u0627\u0628\u0627\u062A \u0648\u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0628\u0627\u0644\u062A\u0639\u0648\u064A\u0636.
+
+\u0627\u0644\u0645\u0648\u0627\u0636\u064A\u0639 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629 \u0644\u0643\u0644 \u0641\u0631\u0639:
+${JSON.stringify(chosenTopics.map((t, idx) => ({ idx, chapterTitle: t.chapterTitle, lessonTitle: t.lessonTitle, sample: t.sampleStatement.slice(0, 180) })))}
+\u062A\u062C\u0646\u0628 \u062A\u0643\u0631\u0627\u0631: ${existingLabels.slice(0, 8).join(" | ")}`
+            }
+          ]
+        }
+      ],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: import_genai25.Type.OBJECT,
+          properties: {
+            branches: {
+              type: import_genai25.Type.ARRAY,
+              items: {
+                type: import_genai25.Type.OBJECT,
+                properties: {
+                  idx: { type: import_genai25.Type.INTEGER },
+                  statement: { type: import_genai25.Type.STRING },
+                  difficulty: { type: import_genai25.Type.STRING },
+                  steps: {
+                    type: import_genai25.Type.ARRAY,
+                    items: {
+                      type: import_genai25.Type.OBJECT,
+                      properties: {
+                        step_number: { type: import_genai25.Type.INTEGER },
+                        title: { type: import_genai25.Type.STRING },
+                        body: { type: import_genai25.Type.STRING },
+                        math_latex: { type: import_genai25.Type.STRING }
+                      },
+                      required: ["step_number", "title", "body", "math_latex"]
+                    }
+                  },
+                  final_answer: { type: import_genai25.Type.STRING },
+                  common_mistake: { type: import_genai25.Type.STRING }
+                },
+                required: ["idx", "statement", "steps", "final_answer"]
+              }
+            }
+          },
+          required: ["branches"]
+        }
+      }
+    }),
+    { contextLabel: "MinisterialExamFill", timeoutMs: 45e3 }
+  );
+  const parsed = parseJsonSafe5(String(response?.text || "{}"));
+  if (!Array.isArray(parsed?.branches)) return [];
+  return parsed.branches.slice(0, neededCount).map((b, i) => {
+    const topic = chosenTopics[Number(b?.idx)] || chosenTopics[i % chosenTopics.length];
+    const rawDiff = String(b?.difficulty || "medium");
+    const difficulty = rawDiff === "easy" || rawDiff === "medium" || rawDiff === "hard" || rawDiff === "very_hard" ? rawDiff : "medium";
+    return {
+      maxMarks: 10,
+      sourceOrigin: "ai_isomorphic_variant",
+      exerciseId: null,
+      unitId: topic.unitId,
+      chapterId: topic.chapterId,
+      chapterTitle: topic.chapterTitle,
+      lessonTitle: topic.lessonTitle,
+      difficulty,
+      sourceLabel: "\u062A\u0648\u0644\u064A\u062F \u0645\u062D\u0627\u0643\u064A \u0645\u0634\u062A\u0642 \u0645\u0646 \u0627\u0644\u0645\u0646\u0647\u062C",
+      statement: String(b?.statement || "").trim(),
+      referenceSteps: Array.isArray(b?.steps) ? b.steps.map((s, si) => ({
+        step_number: Number(s?.step_number) || si + 1,
+        title: String(s?.title || `\u062E\u0637\u0648\u0629 ${si + 1}`).trim(),
+        body: String(s?.body || "").trim(),
+        math_latex: String(s?.math_latex || "").trim()
+      })) : [],
+      referenceFinalAnswer: String(b?.final_answer || "").trim(),
+      commonMistake: b?.common_mistake ? String(b.common_mistake).trim() : null
+    };
+  });
+}
+rescueAndExamRouter.post("/exam/generate", async (req, res) => {
+  try {
+    const textbookId = String(req.body?.textbookId || "").trim();
+    const mode = String(req.body?.mode || "full_100");
+    const chapterUnitId = req.body?.chapterUnitId ? String(req.body.chapterUnitId).trim() : null;
+    const allowAiFillRemaining = req.body?.allowAiFillRemaining !== false;
+    if (!textbookId) {
+      return res.status(400).json({ code: "INVALID_TEXTBOOK", error: "\u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u0623\u0648\u0644\u0627\u064B." });
+    }
+    if (mode !== "full_100" && mode !== "half_50" && mode !== "chapter_50") {
+      return res.status(400).json({ code: "INVALID_MODE", error: "\u0646\u0648\u0639 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D." });
+    }
+    const supabase = getSupabaseAdminClient();
+    if (!supabase) {
+      return res.status(503).json({ code: "SUPABASE_NOT_CONFIGURED", error: "\u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629." });
+    }
+    const { data: book } = await supabase.from("textbooks").select("id, title, status").eq("id", textbookId).maybeSingle();
+    if (!book) {
+      return res.status(404).json({ code: "TEXTBOOK_NOT_FOUND", error: "\u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+    }
+    const [unitsRes, exRes] = await Promise.all([
+      supabase.from("textbook_units").select("id, parent_unit_id, title, order_index, status").eq("textbook_id", textbookId).eq("status", "published").order("order_index", { ascending: true }),
+      supabase.from("exercises").select("id, unit_id, statement, difficulty, is_ministerial, source_label, source_year, source_round, order_index, status").eq("textbook_id", textbookId).eq("status", "published")
+    ]);
+    const units = unitsRes.data || [];
+    const unitById = /* @__PURE__ */ new Map();
+    for (const u of units) unitById.set(String(u.id), u);
+    const resolveChapter = (uid) => {
+      let cur = unitById.get(uid);
+      const seen = /* @__PURE__ */ new Set();
+      while (cur && cur.parent_unit_id && unitById.has(String(cur.parent_unit_id)) && !seen.has(String(cur.id))) {
+        seen.add(String(cur.id));
+        cur = unitById.get(String(cur.parent_unit_id));
+      }
+      return {
+        chapterId: String(cur?.id || uid),
+        chapterTitle: String(cur?.title || "\u0641\u0635\u0644 \u062F\u0631\u0627\u0633\u064A")
+      };
+    };
+    let rawExercises = exRes.data || [];
+    if (mode === "chapter_50" && chapterUnitId) {
+      rawExercises = rawExercises.filter((e) => {
+        const ch = resolveChapter(String(e.unit_id));
+        return ch.chapterId === chapterUnitId || String(e.unit_id) === chapterUnitId;
+      });
+    }
+    if (rawExercises.length === 0) {
+      return res.status(400).json({
+        code: "NO_PUBLISHED_EXERCISES",
+        error: mode === "chapter_50" ? "\u0644\u0627 \u062A\u0648\u062C\u062F \u062A\u0645\u0627\u0631\u064A\u0646 \u0645\u0646\u0634\u0648\u0631\u0629 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0641\u0635\u0644 \u0644\u0628\u0646\u0627\u0621 \u0627\u0645\u062A\u062D\u0627\u0646 \u0645\u0646\u0647." : "\u0644\u0627 \u062A\u0648\u062C\u062F \u062A\u0645\u0627\u0631\u064A\u0646 \u0645\u0646\u0634\u0648\u0631\u0629 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0643\u062A\u0627\u0628 \u0644\u0628\u0646\u0627\u0621 \u0648\u0631\u0642\u0629 \u0648\u0632\u0627\u0631\u064A\u0629 \u0628\u0639\u062F."
+      });
+    }
+    const exIds = rawExercises.map((e) => String(e.id));
+    const { data: solRows } = await supabase.from("exercise_solutions").select("exercise_id, steps, final_answer, common_mistake, is_primary, upvotes, status").in("exercise_id", exIds).eq("status", "published");
+    const solByEx = /* @__PURE__ */ new Map();
+    for (const s of solRows || []) {
+      const id = String(s.exercise_id);
+      const cur = solByEx.get(id);
+      if (!cur || s.is_primary && !cur.is_primary || s.is_primary === cur.is_primary && (s.upvotes || 0) > (cur.upvotes || 0)) {
+        solByEx.set(id, s);
+      }
+    }
+    const prioritized = [...rawExercises].sort((a, b) => {
+      const aSol = solByEx.has(String(a.id)) ? 1 : 0;
+      const bSol = solByEx.has(String(b.id)) ? 1 : 0;
+      const aMin = a.is_ministerial ? 1 : 0;
+      const bMin = b.is_ministerial ? 1 : 0;
+      return bSol - aSol || bMin - aMin || Math.random() - 0.5;
+    });
+    const blueprints = mode === "full_100" ? [
+      { qNum: 1, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 2, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 3, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 4, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 5, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 6, maxMarks: 20, req: 2, count: 3, internalSkip: true }
+    ] : [
+      { qNum: 1, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 2, maxMarks: 20, req: 2, count: 2, internalSkip: false },
+      { qNum: 3, maxMarks: 10, req: 1, count: 2, internalSkip: true }
+    ];
+    const totalNeededBranches = blueprints.reduce((s, b) => s + b.count, 0);
+    const pool = prioritized.slice(0, totalNeededBranches).map((e) => {
+      const uid = String(e.unit_id);
+      const unit = unitById.get(uid);
+      const ch = resolveChapter(uid);
+      const sol = solByEx.get(String(e.id));
+      const diff = e.difficulty === "easy" || e.difficulty === "medium" || e.difficulty === "hard" || e.difficulty === "very_hard" ? e.difficulty : "medium";
+      return {
+        maxMarks: 10,
+        sourceOrigin: "published_bank",
+        exerciseId: String(e.id),
+        unitId: uid,
+        chapterId: ch.chapterId,
+        chapterTitle: ch.chapterTitle,
+        lessonTitle: String(unit?.title || ch.chapterTitle),
+        difficulty: diff,
+        sourceLabel: e.is_ministerial ? `\u0648\u0632\u0627\u0631\u064A ${e.source_year || ""} ${e.source_round || ""}`.trim() : String(e.source_label || "\u0628\u0646\u0643 \u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0645\u0646\u0634\u0648\u0631"),
+        statement: String(e.statement || ""),
+        referenceSteps: Array.isArray(sol?.steps) ? sol.steps : [],
+        referenceFinalAnswer: String(sol?.final_answer || ""),
+        commonMistake: sol?.common_mistake ? String(sol.common_mistake) : null
+      };
+    });
+    let publishedCoverageNoticeAr = null;
+    const missing = totalNeededBranches - pool.length;
+    if (missing > 0) {
+      if (allowAiFillRemaining) {
+        try {
+          const seedTopics = pool.map((p) => ({
+            unitId: p.unitId,
+            chapterId: p.chapterId,
+            chapterTitle: p.chapterTitle,
+            lessonTitle: p.lessonTitle,
+            sampleStatement: p.statement
+          }));
+          const aiBranches = await generateAiIsomorphicBranches(
+            missing,
+            seedTopics,
+            pool.map((p) => p.statement.slice(0, 50))
+          );
+          pool.push(...aiBranches);
+          if (aiBranches.length > 0) {
+            publishedCoverageNoticeAr = `\u062A\u0636\u0645 \u0627\u0644\u0648\u0631\u0642\u0629 ${pool.length - aiBranches.length} \u0641\u0631\u0639\u0627\u064B \u0645\u0646 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0627\u0644\u0641\u0639\u0644\u064A\u0629 + ${aiBranches.length} \u0641\u0631\u0639\u0627\u064B \u0645\u062D\u0627\u0643\u064A\u0627\u064B \u0645\u0634\u062A\u0642\u0627\u064B \u0645\u0646 \u0627\u0644\u0645\u0646\u0647\u062C \u0644\u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u0647\u064A\u0643\u0644 \u0627\u0644\u0648\u0632\u0627\u0631\u064A.`;
+          }
+        } catch {
+          publishedCoverageNoticeAr = `\u062A\u0636\u0645 \u0627\u0644\u0648\u0631\u0642\u0629 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629 (${pool.length} \u0645\u0646 \u0623\u0635\u0644 ${totalNeededBranches} \u0641\u0631\u0639\u0627\u064B) \u2014 \u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0623\u0641\u0631\u0639 \u0627\u0644\u062A\u0643\u0645\u064A\u0644\u064A\u0629 \u062D\u0627\u0644\u064A\u0627\u064B.`;
+        }
+      } else {
+        publishedCoverageNoticeAr = `\u062A\u0636\u0645 \u0627\u0644\u0648\u0631\u0642\u0629 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0641\u0642\u0637 (${pool.length} \u0645\u0646 \u0623\u0635\u0644 ${totalNeededBranches} \u0641\u0631\u0639\u0627\u064B).`;
+      }
+    }
+    const letters = ["\u0623", "\u0628", "\u062C"];
+    let cursor = 0;
+    const questions = [];
+    for (const bp of blueprints) {
+      const branches = [];
+      for (let i = 0; i < bp.count; i++) {
+        if (cursor >= pool.length) break;
+        const item = pool[cursor++];
+        branches.push({
+          ...item,
+          branchId: `q${bp.qNum}-${letters[i]}`,
+          branchLetter: letters[i]
+        });
+      }
+      if (branches.length === 0) continue;
+      questions.push({
+        questionNumber: bp.qNum,
+        questionLabelAr: bp.internalSkip ? bp.req === 2 ? `\u0627\u0644\u0633\u0624\u0627\u0644 ${bp.qNum} (\u0623\u062C\u0628 \u0639\u0646 \u0641\u0631\u0639\u064A\u0646 \u0641\u0642\u0637 \u2014 \u062A\u0631\u0643 \u0636\u0645\u0646\u064A)` : `\u0627\u0644\u0633\u0624\u0627\u0644 ${bp.qNum} (\u0623\u062C\u0628 \u0639\u0646 \u0641\u0631\u0639 \u0648\u0627\u062D\u062F \u0641\u0642\u0637 \u2014 \u062A\u0631\u0643 \u0636\u0645\u0646\u064A)` : `\u0627\u0644\u0633\u0624\u0627\u0644 ${bp.qNum} (\u0623\u062C\u0628 \u0639\u0646 \u0641\u0631\u0639\u064A\u0646)`,
+        maxMarks: bp.maxMarks,
+        requiredBranchesCount: Math.min(bp.req, branches.length),
+        hasInternalSkip: bp.internalSkip && branches.length > bp.req,
+        branches
+      });
+    }
+    const paper = {
+      examId: `mex-${import_crypto13.default.randomBytes(5).toString("hex")}`,
+      textbookId,
+      textbookTitle: String(book.title || "\u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A"),
+      mode,
+      titleAr: mode === "full_100" ? "\u0645\u062D\u0627\u0643\u064A \u0627\u0644\u0648\u0631\u0642\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u0643\u0627\u0645\u0644\u0629 (100 \u062F\u0631\u062C\u0629)" : mode === "chapter_50" ? "\u0627\u0645\u062A\u062D\u0627\u0646 \u0648\u0632\u0627\u0631\u064A \u0644\u0641\u0635\u0644 \u0645\u062D\u062F\u062F (50 \u062F\u0631\u062C\u0629)" : "\u0627\u0645\u062A\u062D\u0627\u0646 \u0646\u0635\u0641 \u0648\u0632\u0627\u0631\u064A (50 \u062F\u0631\u062C\u0629)",
+      durationMinutes: mode === "full_100" ? 180 : mode === "half_50" ? 75 : 60,
+      totalMaxMarks: mode === "full_100" ? 100 : 50,
+      requiredQuestionsCount: mode === "full_100" ? 5 : questions.length,
+      allowFullQuestionSkip: mode === "full_100" && questions.length >= 6,
+      instructionsAr: mode === "full_100" ? [
+        "\u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0639\u0646 \u062E\u0645\u0633\u0629 \u0623\u0633\u0626\u0644\u0629 \u0641\u0642\u0637\u060C \u0644\u0643\u0644 \u0633\u0624\u0627\u0644 20 \u062F\u0631\u062C\u0629 (\u0627\u0644\u0645\u062C\u0645\u0648\u0639: 100 \u062F\u0631\u062C\u0629).",
+        "\u064A\u062D\u0642 \u0644\u0643 \u062A\u0631\u0643 \u0633\u0624\u0627\u0644 \u0648\u0627\u062D\u062F \u0643\u0627\u0645\u0644\u0627\u064B \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0632\u0631 \xAB\u062A\u062D\u062F\u064A\u062F \u0647\u0630\u0627 \u0627\u0644\u0633\u0624\u0627\u0644 \u0643\u0640 (\u0633\u0624\u0627\u0644 \u062A\u0631\u0643)\xBB.",
+        "\u0641\u064A \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0633\u0627\u062F\u0633 \u064A\u0648\u062C\u062F \u062A\u0631\u0643 \u0636\u0645\u0646\u064A (\u0623\u062C\u0628 \u0639\u0646 \u0641\u0631\u0639\u064A\u0646 \u0645\u0646 \u0623\u0635\u0644 \u062B\u0644\u0627\u062B\u0629)."
+      ] : [
+        "\u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0639\u0646 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0623\u0648\u0644 \u0648\u0627\u0644\u062B\u0627\u0646\u064A (20 \u062F\u0631\u062C\u0629 \u0644\u0643\u0644 \u0645\u0646\u0647\u0645\u0627) \u0648\u0641\u0631\u0639 \u0648\u0627\u062D\u062F \u0645\u0646 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u062B\u0627\u0644\u062B (10 \u062F\u0631\u062C\u0627\u062A).",
+        "\u0627\u0644\u0645\u062C\u0645\u0648\u0639 \u0627\u0644\u0646\u0647\u0627\u0626\u064A: 50 \u062F\u0631\u062C\u0629."
+      ],
+      publishedCoverageNoticeAr,
+      questions,
+      createdAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    return res.json(paper);
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0648\u0631\u0642\u0629 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u062D\u0627\u0644\u064A\u0627\u064B.", "EXAM_GENERATE_FAILED");
+  }
+});
+rescueAndExamRouter.post("/exam/grade-branch", async (req, res) => {
+  try {
+    const branchId = String(req.body?.branchId || "").trim();
+    const statement = String(req.body?.statement || "").trim();
+    const referenceFinalAnswer = String(req.body?.referenceFinalAnswer || "").trim();
+    const referenceSteps = Array.isArray(req.body?.referenceSteps) ? req.body.referenceSteps : [];
+    const mimeType = String(req.body?.mimeType || "").trim().toLowerCase();
+    const rawBase64 = String(req.body?.imageBase64 || "").trim();
+    if (!branchId || !statement) {
+      return res.status(400).json({ code: "INVALID_BRANCH", error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0641\u0631\u0639 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646\u064A \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629." });
+    }
+    if (!ALLOWED_IMAGE_MIMES2.has(mimeType) || !rawBase64) {
+      return res.status(400).json({ code: "INVALID_IMAGE", error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 \u0635\u0627\u0644\u062D\u0629 \u0628\u0635\u064A\u063A\u0629 JPEG \u0623\u0648 PNG \u0623\u0648 WEBP." });
+    }
+    const base64Clean = rawBase64.includes(",") ? rawBase64.split(",")[1] : rawBase64;
+    if (estimateBase64Bytes3(base64Clean) > MAX_BASE64_BYTES2) {
+      return res.status(413).json({ code: "IMAGE_TOO_LARGE", error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (2.6 MB)." });
+    }
+    const { response } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `\u0623\u0646\u062A \u0645\u0635\u062D\u062D \u0641\u064A \u0644\u062C\u0646\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629.
+\u0635\u062D\u0651\u062D \u0635\u0648\u0631\u0629 \u062D\u0644 \u0627\u0644\u0637\u0627\u0644\u0628 \u0644\u0647\u0630\u0627 \u0627\u0644\u0641\u0631\u0639 \u0645\u0646 10 \u062F\u0631\u062C\u0627\u062A \u0628\u062F\u0642\u0629 \u0648\u0623\u0645\u0627\u0646\u0629 \u0643\u0627\u0645\u0644\u0629.
+\u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0642\u0631\u0648\u0621\u0629/\u0636\u0628\u0627\u0628\u064A\u0629/\u0641\u0627\u0631\u063A\u0629\u060C \u0623\u0639\u062F unreadable=true \u0648 awardedMarks=0 \u0628\u062F\u0648\u0646 \u0623\u064A \u062A\u062E\u0645\u064A\u0646.
+\u0627\u0642\u0628\u0644 \u0623\u064A \u0637\u0631\u064A\u0642\u0629 \u062D\u0644 \u0631\u064A\u0627\u0636\u064A\u0629 \u0635\u062D\u064A\u062D\u0629.
+
+\u0627\u0644\u0641\u0631\u0639: ${statement}
+\u0627\u0644\u062E\u0637\u0648\u0627\u062A \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629: ${JSON.stringify(referenceSteps.slice(0, 6))}
+\u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0627\u0644\u0645\u0639\u062A\u0645\u062F: ${referenceFinalAnswer || "\u0627\u0646\u0638\u0631 \u0627\u0644\u062E\u0637\u0648\u0627\u062A"}`
+              },
+              { inlineData: { mimeType, data: base64Clean } }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai25.Type.OBJECT,
+            properties: {
+              unreadable: { type: import_genai25.Type.BOOLEAN },
+              transcribedStudentWorkLatex: { type: import_genai25.Type.STRING },
+              awardedMarks: { type: import_genai25.Type.NUMBER },
+              rubricNotesAr: { type: import_genai25.Type.ARRAY, items: { type: import_genai25.Type.STRING } },
+              firstErrorStepAr: { type: import_genai25.Type.STRING },
+              extractedMistakes: {
+                type: import_genai25.Type.ARRAY,
+                items: {
+                  type: import_genai25.Type.OBJECT,
+                  properties: {
+                    category: { type: import_genai25.Type.STRING },
+                    titleAr: { type: import_genai25.Type.STRING },
+                    whatWentWrongAr: { type: import_genai25.Type.STRING },
+                    howToAvoidAr: { type: import_genai25.Type.STRING }
+                  },
+                  required: ["category", "titleAr", "whatWentWrongAr", "howToAvoidAr"]
+                }
+              }
+            },
+            required: ["unreadable", "transcribedStudentWorkLatex", "awardedMarks", "rubricNotesAr"]
+          }
+        }
+      }),
+      { contextLabel: "MinisterialBranchGrader", timeoutMs: 5e4 }
+    );
+    const parsed = parseJsonSafe5(String(response?.text || "{}"));
+    if (parsed?.unreadable) {
+      return res.status(422).json({
+        code: "IMAGE_UNREADABLE",
+        error: "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0648\u0627\u0636\u062D\u0629 \u0628\u0645\u0627 \u064A\u0643\u0641\u064A \u0644\u0644\u062A\u0635\u062D\u064A\u062D \u2014 \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0635\u0648\u064A\u0631 \u0628\u0625\u0636\u0627\u0621\u0629 \u062C\u064A\u062F\u0629 \u0648\u0632\u0627\u0648\u064A\u0629 \u0645\u0628\u0627\u0634\u0631\u0629."
+      });
+    }
+    const awardedMarks = Math.max(0, Math.min(10, Number(Number(parsed?.awardedMarks || 0).toFixed(1))));
+    const result = {
+      branchId,
+      gradingMethod: "paper_photo",
+      awardedMarks,
+      maxMarks: 10,
+      rubricNotesAr: Array.isArray(parsed?.rubricNotesAr) ? parsed.rubricNotesAr.map(String).filter(Boolean).slice(0, 6) : [],
+      firstErrorStepAr: parsed?.firstErrorStepAr ? String(parsed.firstErrorStepAr).trim() : null,
+      transcribedStudentWorkLatex: String(parsed?.transcribedStudentWorkLatex || "").trim(),
+      extractedMistakes: Array.isArray(parsed?.extractedMistakes) ? parsed.extractedMistakes.slice(0, 3).map((m) => ({
+        category: normalizeMistakeCat(m?.category),
+        titleAr: String(m?.titleAr || "").slice(0, 65),
+        whatWentWrongAr: String(m?.whatWentWrongAr || "").slice(0, 120),
+        howToAvoidAr: String(m?.howToAvoidAr || "").slice(0, 120)
+      })) : []
+    };
+    return res.json(result);
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0635\u0648\u0631\u0629 \u0627\u0644\u0641\u0631\u0639 \u062D\u0627\u0644\u064A\u0627\u064B.", "BRANCH_GRADE_FAILED");
+  }
+});
+rescueAndExamRouter.post("/exam/submit", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const examId = String(req.body?.examId || "").trim();
+    const textbookId = String(req.body?.textbookId || "").trim();
+    const mode = String(req.body?.mode || "full_100");
+    const elapsedMinutes = Math.max(1, Math.round(Number(req.body?.elapsedMinutes || 1)));
+    let skippedQuestionNumber = req.body?.skippedQuestionNumber !== null && req.body?.skippedQuestionNumber !== void 0 ? Number(req.body.skippedQuestionNumber) : null;
+    const skippedBranchIds = new Set(
+      Array.isArray(req.body?.skippedBranchIds) ? req.body.skippedBranchIds.map(String) : []
+    );
+    const branchResults = Array.isArray(req.body?.branchResults) ? req.body.branchResults : [];
+    const totalQuestionsInPaper = Number(req.body?.totalQuestionsInPaper || (mode === "full_100" ? 6 : 3));
+    if (!examId) {
+      return res.status(400).json({ code: "INVALID_EXAM_ID", error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u0645\u0637\u0644\u0648\u0628." });
+    }
+    let autoDroppedNoticeAr = null;
+    if (mode === "full_100" && totalQuestionsInPaper >= 6 && skippedQuestionNumber === null) {
+      skippedQuestionNumber = 6;
+      autoDroppedNoticeAr = "\u062D\u0633\u0628 \u062A\u0639\u0644\u064A\u0645\u0627\u062A \u0627\u0644\u0644\u062C\u0646\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629\u060C \u062A\u0645 \u0627\u062D\u062A\u0633\u0627\u0628 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0633\u0627\u062F\u0633 \u0643\u0640 (\u0633\u0624\u0627\u0644 \u062A\u0631\u0643) \u0644\u0639\u062F\u0645 \u062A\u062D\u062F\u064A\u062F \u0633\u0624\u0627\u0644 \u062A\u0631\u0643 \u0642\u0628\u0644 \u0627\u0644\u062A\u0633\u0644\u064A\u0645.";
+    }
+    const byQ = /* @__PURE__ */ new Map();
+    for (const br of branchResults) {
+      const qNum = Number(br?.questionNumber || 1);
+      if (skippedQuestionNumber !== null && qNum === skippedQuestionNumber) continue;
+      if (skippedBranchIds.has(String(br?.branchId || ""))) continue;
+      const list = byQ.get(qNum) || [];
+      list.push(br);
+      byQ.set(qNum, list);
+    }
+    let totalScore = 0;
+    const maxMarks = mode === "full_100" ? 100 : 50;
+    const perChapterMap = /* @__PURE__ */ new Map();
+    const perUnitMap = /* @__PURE__ */ new Map();
+    const skillCounts = /* @__PURE__ */ new Map();
+    const allExtractedMistakes = [];
+    for (const [qNum, list] of byQ.entries()) {
+      const reqCount = mode !== "full_100" && qNum === 3 ? 1 : 2;
+      const counted = list.slice(0, reqCount);
+      for (const br of counted) {
+        const earned = Math.max(0, Math.min(10, Number(br?.awardedMarks || 0)));
+        totalScore += earned;
+        const chId = String(br?.chapterId || "unknown");
+        const chTitle = String(br?.chapterTitle || "\u0641\u0635\u0644 \u062F\u0631\u0627\u0633\u064A");
+        const ch = perChapterMap.get(chId) || { chapterTitle: chTitle, earned: 0, max: 0 };
+        ch.earned += earned;
+        ch.max += 10;
+        perChapterMap.set(chId, ch);
+        const uId = String(br?.unitId || chId);
+        const uTitle = String(br?.lessonTitle || chTitle);
+        const un = perUnitMap.get(uId) || { chapterId: chId, title: uTitle, earned: 0, max: 0 };
+        un.earned += earned;
+        un.max += 10;
+        perUnitMap.set(uId, un);
+        if (earned < 8) {
+          const detected = detectPrerequisiteFromContext({
+            mistakeText: br?.firstErrorStepAr || (br?.rubricNotesAr || []).join(" "),
+            lessonTitle: uTitle
+          });
+          skillCounts.set(detected, (skillCounts.get(detected) || 0) + 1);
+        }
+        if (Array.isArray(br?.extractedMistakes)) {
+          for (const em of br.extractedMistakes.slice(0, 2)) {
+            allExtractedMistakes.push({
+              unitId: uId,
+              chapterId: chId,
+              lessonTitle: uTitle,
+              exerciseId: br?.exerciseId || null,
+              category: normalizeMistakeCat(em?.category),
+              titleAr: String(em?.titleAr || "\u062E\u0637\u0623 \u0641\u064A \u0627\u0644\u0645\u062D\u0627\u0643\u064A \u0627\u0644\u0648\u0632\u0627\u0631\u064A").slice(0, 65),
+              whatWentWrongAr: String(em?.whatWentWrongAr || "").slice(0, 120),
+              howToAvoidAr: String(em?.howToAvoidAr || "").slice(0, 120)
+            });
+          }
+        }
+      }
+    }
+    totalScore = Number(Math.min(maxMarks, totalScore).toFixed(1));
+    const percentage = clampPct(totalScore / maxMarks * 100);
+    const verdictAr = percentage >= 90 ? "\u0627\u0645\u062A\u064A\u0627\u0632 \u0648\u0632\u0627\u0631\u064A" : percentage >= 75 ? "\u062C\u064A\u062F \u062C\u062F\u0627\u064B" : percentage >= 50 ? "\u0646\u0627\u062C\u062D" : "\u064A\u062D\u062A\u0627\u062C \u0625\u0646\u0642\u0627\u0630";
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const stored = ensureStoredState(loaded.state, textbookId, todayIso);
+    const mistakeLog = [...stored.mistakeLog || []];
+    let loggedMistakesCount = 0;
+    for (const inc of allExtractedMistakes) {
+      const idx = mistakeLog.findIndex((m) => m.unitId === inc.unitId && m.category === inc.category);
+      if (idx >= 0) {
+        mistakeLog[idx].occurrences += 1;
+        mistakeLog[idx].status = "active";
+        mistakeLog[idx].consecutiveCorrect = 0;
+        mistakeLog[idx].lastSeenIso = todayIso;
+        mistakeLog[idx].nextRetestIso = addDaysIso(todayIso, 1);
+      } else {
+        mistakeLog.unshift({
+          id: `mst-${import_crypto13.default.randomBytes(4).toString("hex")}`,
+          unitId: inc.unitId,
+          chapterId: inc.chapterId,
+          lessonTitle: inc.lessonTitle.slice(0, 50),
+          exerciseId: inc.exerciseId,
+          category: inc.category,
+          titleAr: inc.titleAr,
+          whatWentWrongAr: inc.whatWentWrongAr,
+          howToAvoidAr: inc.howToAvoidAr,
+          occurrences: 1,
+          status: "active",
+          consecutiveCorrect: 0,
+          lastSeenIso: todayIso,
+          nextRetestIso: addDaysIso(todayIso, 1)
+        });
+      }
+      loggedMistakesCount += 1;
+    }
+    stored.mistakeLog = mistakeLog.slice(0, 50);
+    for (const [uId, agg] of perUnitMap.entries()) {
+      const unitPct = clampPct(agg.earned / agg.max * 100);
+      const prev = stored.masteryByUnit[uId];
+      const nextMastery = prev ? clampPct(prev.masteryPct * 0.55 + unitPct * 0.45) : unitPct;
+      stored.masteryByUnit[uId] = {
+        unitId: uId,
+        chapterId: agg.chapterId,
+        title: (prev?.title || agg.title).slice(0, 60),
+        masteryPct: nextMastery,
+        attempts: (prev?.attempts || 0) + Math.round(agg.max / 10),
+        correct: (prev?.correct || 0) + (unitPct >= 65 ? 1 : 0),
+        lastPracticedIso: todayIso,
+        nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+        ministerialWeight: Math.max(prev?.ministerialWeight || 1, 3)
+      };
+    }
+    const historyItem = {
+      examId,
+      dateIso: todayIso,
+      mode,
+      totalScore,
+      maxMarks,
+      percentage,
+      verdictAr,
+      elapsedMinutes
+    };
+    stored.examHistory = [historyItem, ...stored.examHistory || []].slice(0, 12);
+    const prevActive = stored.profile.lastActiveDateIso;
+    if (prevActive !== todayIso) {
+      const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
+      stored.profile.streakDays = gap === 1 ? (stored.profile.streakDays || 0) + 1 : 1;
+      stored.profile.lastActiveDateIso = todayIso;
+    }
+    const saved = await saveStudyOsState(user, stored);
+    const unitNodes = Object.values(saved.state.masteryByUnit).map((u) => ({
+      id: u.unitId,
+      chapterId: u.chapterId,
+      chapterTitle: u.title,
+      title: u.title,
+      orderIndex: 1,
+      chapterOrderIndex: 1,
+      exerciseCount: 1,
+      ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+      flashcardCount: 0,
+      chunkCount: 0,
+      ministerialWeight: u.ministerialWeight
+    }));
+    const updatedExpectedScore = computeExpectedMinisterialScore(
+      saved.state.profile.textbookId,
+      unitNodes,
+      saved.state.masteryByUnit
+    ).scoreBreakdown.expectedScore;
+    const recommendedRescueSkills = Array.from(skillCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([skillId]) => ({
+      skillId,
+      titleAr: skillId !== "custom_ai" && skillId in PREREQUISITE_REGISTRY ? PREREQUISITE_REGISTRY[skillId].titleAr : "\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0623\u0633\u0633"
+    }));
+    const summary = {
+      examId,
+      dateIso: todayIso,
+      mode,
+      totalScore,
+      maxMarks,
+      percentage,
+      verdictAr,
+      skippedQuestionNumber,
+      autoDroppedNoticeAr,
+      elapsedMinutes,
+      perChapterBreakdown: Array.from(perChapterMap.entries()).map(([chapterId, c]) => ({
+        chapterId,
+        chapterTitle: c.chapterTitle,
+        earned: Number(c.earned.toFixed(1)),
+        max: c.max,
+        pct: c.max > 0 ? clampPct(c.earned / c.max * 100) : 0
+      })),
+      loggedMistakesCount,
+      recommendedRescueSkills,
+      updatedExpectedScore
+    };
+    return res.json(summary);
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0648\u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u062F\u0641\u062A\u0631 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646\u064A.", "EXAM_SUBMIT_FAILED");
+  }
+});
+rescueAndExamRouter.get("/exam/history", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const loaded = await loadStudyOsState(user);
+    const history = loaded.state?.examHistory || [];
+    const repaired = loaded.state?.repairedPrerequisites || [];
+    const bestScorePct = history.length > 0 ? Math.max(...history.map((h) => h.percentage)) : 0;
+    const avgScorePct = history.length > 0 ? Math.round(history.reduce((s, h) => s + h.percentage, 0) / history.length) : 0;
+    const payload = {
+      history,
+      bestScorePct,
+      avgScorePct,
+      completedExamsCount: history.length,
+      repairedPrerequisitesCount: repaired.length,
+      repairedPrerequisites: repaired
+    };
+    return res.json(payload);
+  } catch (err) {
+    return sendError2(res, err, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0633\u062C\u0644 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646\u0627\u062A \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629.", "EXAM_HISTORY_FAILED");
+  }
+});
+
+// server/routes/focusAndAudio.ts
+var import_express28 = __toESM(require("express"), 1);
+var import_genai26 = require("@google/genai");
+var focusAndAudioRouter = import_express28.default.Router();
+focusAndAudioRouter.use(authenticatePlatformUser);
+var MAX_CACHE_ENTRIES = 300;
+var microScriptCache = /* @__PURE__ */ new Map();
+var VALID_PRESETS = /* @__PURE__ */ new Set(["sprint_15", "pomodoro_25", "deep_45"]);
+var VALID_TARGET_TYPES = /* @__PURE__ */ new Set([
+  "exercise",
+  "chunk",
+  "mistake"
+]);
+function setLruCache(key, value) {
+  if (microScriptCache.has(key)) {
+    microScriptCache.delete(key);
+  }
+  microScriptCache.set(key, value);
+  if (microScriptCache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = microScriptCache.keys().next().value;
+    if (oldestKey) microScriptCache.delete(oldestKey);
+  }
+}
+function defaultFocusStats(todayIso) {
+  return {
+    totalFocusMinutes: 0,
+    completedSessions: 0,
+    todayDateIso: todayIso,
+    todayFocusMinutes: 0,
+    recentDays: []
+  };
+}
+function normalizeFocusStatsForToday(raw, todayIso) {
+  if (!raw) return defaultFocusStats(todayIso);
+  const recentDays = Array.isArray(raw.recentDays) ? raw.recentDays.filter((d) => d && typeof d.dateIso === "string" && d.dateIso.length >= 10).map((d) => ({
+    dateIso: d.dateIso.slice(0, 10),
+    minutes: Math.max(0, Math.round(Number(d.minutes) || 0))
+  })).sort((a, b) => a.dateIso.localeCompare(b.dateIso)).slice(-14) : [];
+  const todayBucket = recentDays.find((d) => d.dateIso === todayIso);
+  return {
+    totalFocusMinutes: Math.max(0, Math.round(Number(raw.totalFocusMinutes) || 0)),
+    completedSessions: Math.max(0, Math.round(Number(raw.completedSessions) || 0)),
+    todayDateIso: todayIso,
+    todayFocusMinutes: todayBucket ? todayBucket.minutes : raw.todayDateIso === todayIso ? Math.max(0, Math.round(Number(raw.todayFocusMinutes) || 0)) : 0,
+    recentDays
+  };
+}
+function sanitizeSpokenArabicText(raw) {
+  let text = String(raw || "");
+  text = text.replace(/\\frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, " $1 \u0639\u0644\u0649 $2 ");
+  text = text.replace(/\\sqrt\s*\{([^}]*)\}/g, " \u0627\u0644\u062C\u0630\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A \u0644\u0640 $1 ");
+  text = text.replace(/\\pi\b/g, " \u0628\u0627\u064A ");
+  text = text.replace(/\\theta\b/g, " \u062B\u064A\u062A\u0627 ");
+  text = text.replace(/\\alpha\b/g, " \u0623\u0644\u0641\u0627 ");
+  text = text.replace(/\\beta\b/g, " \u0628\u064A\u062A\u0627 ");
+  text = text.replace(/\\int\b/g, " \u062A\u0643\u0627\u0645\u0644 ");
+  text = text.replace(/\\sum\b/g, " \u0645\u062C\u0645\u0648\u0639 ");
+  text = text.replace(/\\infty\b/g, " \u0645\u0627 \u0644\u0627 \u0646\u0647\u0627\u064A\u0629 ");
+  text = text.replace(/\\pm\b/g, " \u0632\u0627\u0626\u062F \u0623\u0648 \u0646\u0627\u0642\u0635 ");
+  text = text.replace(/\\times\b|\\cdot\b/g, " \u0641\u064A ");
+  text = text.replace(/\\div\b/g, " \u062A\u0642\u0633\u064A\u0645 ");
+  text = text.replace(/\\neq\b/g, " \u0644\u0627 \u064A\u0633\u0627\u0648\u064A ");
+  text = text.replace(/\\leq\b/g, " \u0623\u0635\u063A\u0631 \u0623\u0648 \u064A\u0633\u0627\u0648\u064A ");
+  text = text.replace(/\\geq\b/g, " \u0623\u0643\u0628\u0631 \u0623\u0648 \u064A\u0633\u0627\u0648\u064A ");
+  text = text.replace(/\^2\b/g, " \u062A\u0631\u0628\u064A\u0639 ");
+  text = text.replace(/\^3\b/g, " \u062A\u0643\u0639\u064A\u0628 ");
+  text = text.replace(/\^\{([^}]*)\}/g, " \u0623\u0633 $1 ");
+  text = text.replace(/\^([a-zA-Z0-9+-]+)/g, " \u0623\u0633 $1 ");
+  text = text.replace(/\\[a-zA-Z]+/g, " ");
+  text = text.replace(/[\$\\{}^_`]/g, " ");
+  text = text.replace(/\s+/g, " ").trim();
+  return text;
+}
+focusAndAudioRouter.post("/micro-script", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const targetType = body.targetType;
+    const targetId = String(body.targetId || "").trim();
+    const title = String(body.title || "").trim().slice(0, 160);
+    const statementOrContent = String(body.statementOrContent || "").trim();
+    const solutionSummary = body.solutionSummary ? String(body.solutionSummary).trim().slice(0, 1500) : "";
+    const commonMistake = body.commonMistake ? String(body.commonMistake).trim().slice(0, 600) : "";
+    const lessonTitle = body.lessonTitle ? String(body.lessonTitle).trim().slice(0, 120) : "";
+    if (!targetType || !VALID_TARGET_TYPES.has(targetType)) {
+      return res.status(400).json({
+        code: "INVALID_TARGET_TYPE",
+        error: "\u0646\u0648\u0639 \u0627\u0644\u0645\u062D\u062A\u0648\u0649 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0644\u0644\u0634\u0631\u062D \u0627\u0644\u0635\u0648\u062A\u064A."
+      });
+    }
+    if (!targetId || targetId.length > 160) {
+      return res.status(400).json({
+        code: "INVALID_TARGET_ID",
+        error: "\u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0639\u0646\u0635\u0631 \u0645\u0637\u0644\u0648\u0628 \u0648\u0645\u062D\u062F\u0648\u062F \u0627\u0644\u0637\u0648\u0644."
+      });
+    }
+    if (!statementOrContent || statementOrContent.length > 8e3) {
+      return res.status(400).json({
+        code: "INVALID_CONTENT",
+        error: "\u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0623\u0648 \u0627\u0644\u0634\u0631\u062D \u0645\u0637\u0644\u0648\u0628 \u0648\u064A\u062C\u0628 \u0623\u0644\u0627 \u064A\u062A\u062C\u0627\u0648\u0632 8000 \u062D\u0631\u0641."
+      });
+    }
+    const cacheKey = `${targetType}:${targetId}`;
+    const cached = microScriptCache.get(cacheKey);
+    if (cached) {
+      setLruCache(cacheKey, cached);
+      return res.json({ ...cached, cached: true });
+    }
+    const systemPrompt = [
+      "\u0623\u0646\u062A \u0623\u0633\u062A\u0627\u0630 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0639\u0631\u0627\u0642\u064A \u062F\u0627\u0641\u0626 \u0648\u0645\u064F\u062A\u0642\u0646 \u0644\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A\u060C \u062A\u0642\u062F\u0651\u0645 \u0634\u0631\u062D\u0627\u064B \u0635\u0648\u062A\u064A\u0627\u064B \u0645\u0635\u063A\u0651\u0631\u0627\u064B \u0645\u062F\u062A\u0647 60 \u0625\u0644\u0649 90 \u062B\u0627\u0646\u064A\u0629 (110 \u0625\u0644\u0649 175 \u0643\u0644\u0645\u0629 \u0639\u0631\u0628\u064A\u0629 \u0625\u062C\u0645\u0627\u0644\u0627\u064B) \u0645\u0648\u0632\u0651\u0639\u0629 \u0639\u0644\u0649 4 \u0645\u0642\u0627\u0637\u0639 \u0642\u0635\u064A\u0631\u0629 \u0648\u0627\u0636\u062D\u0629.",
+      "\u0642\u0627\u0639\u062F\u0629 \u062D\u0627\u0633\u0645\u0629 \u0644\u0644\u0646\u0635 \u0627\u0644\u0645\u0646\u0637\u0648\u0642 (spokenArabicText): \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0639\u0631\u0628\u064A\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0645\u0646\u0637\u0648\u0642\u0629 100% \u062E\u0627\u0644\u064A\u0629 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0646 \u0623\u064A \u0631\u0645\u0648\u0632 LaTeX \u0623\u0648 \u0634\u064E\u0631\u0637\u0627\u062A \u0645\u0627\u0626\u0644\u0629 \u0623\u0648 \u0623\u0642\u0648\u0627\u0633 \u0645\u0639\u0642\u0648\u0641\u0629 \u0623\u0648 \u0639\u0644\u0627\u0645\u0627\u062A \u062F\u0648\u0644\u0627\u0631 \u0623\u0648 \u0623\u0633\u0633 \u0623\u0648 \u0634\u064E\u0631\u0637\u0627\u062A \u0633\u0641\u0644\u064A\u0629 (\u0645\u0645\u0646\u0648\u0639 \u062A\u0645\u0627\u0645\u0627\u064B: $, \\frac, \\sqrt, ^, _, {, }).",
+      '\u062D\u0648\u0651\u0644 \u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u062F\u0627\u062E\u0644 spokenArabicText \u0625\u0644\u0649 \u0643\u0644\u0627\u0645 \u0639\u0631\u0628\u064A \u0637\u0628\u064A\u0639\u064A: \u0645\u062B\u0627\u0644 x^2 \u062A\u0635\u0628\u062D "\u0625\u0643\u0633 \u062A\u0631\u0628\u064A\u0639"\u060C \\sqrt{x} \u062A\u0635\u0628\u062D "\u0627\u0644\u062C\u0630\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A \u0644\u0625\u0643\u0633"\u060C a+bi \u062A\u0635\u0628\u062D "\u0625\u064A \u0632\u0627\u0626\u062F\u0627\u064B \u0628\u064A \u0622\u064A"\u060C \\frac{\\pi}{3} \u062A\u0635\u0628\u062D "\u0628\u0627\u064A \u0639\u0644\u0649 \u062B\u0644\u0627\u062B\u0629"\u060C i^2 \u062A\u0635\u0628\u062D "\u0622\u064A \u062A\u0631\u0628\u064A\u0639".',
+      "\u0636\u0639 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0648\u0627\u0644\u0646\u0638\u064A\u0641\u0629 \u0641\u0642\u0637 \u0641\u064A \u062D\u0642\u0644 mathLatex (\u0625\u0646 \u0648\u064F\u062C\u062F\u062A)\u060C \u0628\u062F\u0648\u0646 \u0639\u0644\u0627\u0645\u0627\u062A $$ \u062E\u0627\u0631\u062C\u064A\u0629.",
+      "\u0631\u062A\u0651\u0628 \u0627\u0644\u0645\u0642\u0627\u0637\u0639 \u0643\u0627\u0644\u062A\u0627\u0644\u064A: (1) \u0627\u0644\u0641\u0643\u0631\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064A\u0629 \u0628\u0644\u0645\u062D\u0629\u060C (2) \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0628\u062F\u0627\u064A\u0629 \u0648\u0627\u0644\u062E\u0637\u0648\u0629 \u0627\u0644\u0623\u0647\u0645\u060C (3) \u0627\u0644\u0641\u062E \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0627\u0644\u0630\u064A \u064A\u062C\u0628 \u062A\u062C\u0646\u0628\u0647\u060C (4) \u062E\u0644\u0627\u0635\u0629 \u0633\u0631\u064A\u0639\u0629 \u0644\u0644\u0630\u0627\u0643\u0631\u0629.",
+      "\u0623\u0639\u062F JSON \u0645\u0637\u0627\u0628\u0642\u0627\u064B \u0644\u0644\u0645\u062E\u0637\u0637 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0641\u0642\u0637."
+    ].join("\n");
+    const userPrompt = [
+      `\u0627\u0644\u0646\u0648\u0639: ${targetType === "exercise" ? "\u062A\u0645\u0631\u064A\u0646 \u0631\u064A\u0627\u0636\u064A\u0627\u062A" : targetType === "mistake" ? "\u062E\u0637\u0623 \u0634\u0627\u0626\u0639" : "\u0641\u0643\u0631\u0629 \u062F\u0631\u0633"}`,
+      lessonTitle ? `\u0627\u0644\u062F\u0631\u0633: ${lessonTitle}` : "",
+      title ? `\u0627\u0644\u0639\u0646\u0648\u0627\u0646: ${title}` : "",
+      `\u0627\u0644\u0645\u062D\u062A\u0648\u0649:
+${statementOrContent.slice(0, 3500)}`,
+      solutionSummary ? `\u0645\u0644\u062E\u0635 \u0627\u0644\u062D\u0644 \u0627\u0644\u0645\u0648\u062B\u0651\u0642:
+${solutionSummary}` : "",
+      commonMistake ? `\u0627\u0644\u062E\u0637\u0623 \u0627\u0644\u0634\u0627\u0626\u0639 / \u0627\u0644\u062A\u0646\u0628\u064A\u0647:
+${commonMistake}` : ""
+    ].filter(Boolean).join("\n\n");
+    const { response } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: [{ role: "user", parts: [{ text: `${systemPrompt}
+
+---
+
+${userPrompt}` }] }],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: import_genai26.Type.OBJECT,
+            properties: {
+              titleAr: { type: import_genai26.Type.STRING },
+              estimatedSeconds: { type: import_genai26.Type.INTEGER },
+              spokenSegments: {
+                type: import_genai26.Type.ARRAY,
+                items: {
+                  type: import_genai26.Type.OBJECT,
+                  properties: {
+                    id: { type: import_genai26.Type.INTEGER },
+                    spokenArabicText: { type: import_genai26.Type.STRING },
+                    visualCueAr: { type: import_genai26.Type.STRING },
+                    mathLatex: { type: import_genai26.Type.STRING }
+                  },
+                  required: ["id", "spokenArabicText", "visualCueAr"]
+                }
+              },
+              takeawayAr: { type: import_genai26.Type.STRING }
+            },
+            required: ["titleAr", "estimatedSeconds", "spokenSegments", "takeawayAr"]
+          }
+        }
+      }),
+      { contextLabel: "MicroAudioScript", timeoutMs: 25e3 }
+    );
+    const rawText = typeof response?.text === "string" ? response.text : "";
+    if (!rawText) {
+      return res.status(502).json({
+        code: "EMPTY_AI_RESPONSE",
+        error: "\u0644\u0645 \u064A\u064F\u0631\u062C\u0639 \u0645\u062D\u0631\u0651\u0643 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0646\u0635 \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u0635\u0648\u062A\u064A\u060C \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629."
+      });
+    }
+    const parsed = JSON.parse(rawText);
+    const rawSegments = Array.isArray(parsed?.spokenSegments) ? parsed.spokenSegments : [];
+    const cleanedSegments = rawSegments.slice(0, 5).map((seg, idx) => {
+      const cleanMath = seg?.mathLatex && String(seg.mathLatex).trim() ? String(seg.mathLatex).trim().replace(/^\$+|\$+$/g, "").slice(0, 260) : null;
+      return {
+        id: idx + 1,
+        spokenArabicText: sanitizeSpokenArabicText(String(seg?.spokenArabicText || "")),
+        visualCueAr: String(seg?.visualCueAr || `\u0627\u0644\u062E\u0637\u0648\u0629 ${idx + 1}`).trim().slice(0, 120),
+        mathLatex: cleanMath
+      };
+    }).filter((s) => s.spokenArabicText.length > 0);
+    if (cleanedSegments.length === 0) {
+      return res.status(502).json({
+        code: "INVALID_SCRIPT_SEGMENTS",
+        error: "\u062A\u0639\u0630\u0631 \u062A\u0643\u0648\u064A\u0646 \u0645\u0642\u0627\u0637\u0639 \u0634\u0631\u062D \u0635\u0648\u062A\u064A \u0648\u0627\u0636\u062D\u0629 \u0644\u0647\u0630\u0627 \u0627\u0644\u0633\u0624\u0627\u0644."
+      });
+    }
+    const est = Number(parsed?.estimatedSeconds);
+    const totalWords = cleanedSegments.reduce(
+      (sum, s) => sum + s.spokenArabicText.split(/\s+/).filter(Boolean).length,
+      0
+    );
+    const computedSeconds = Math.max(45, Math.min(110, Math.round(totalWords / 115 * 60)));
+    const result = {
+      targetId,
+      titleAr: String(parsed?.titleAr || title || lessonTitle || "\u0634\u0631\u062D \u0627\u0644\u0641\u0643\u0631\u0629 \u0628\u0640 60 \u062B\u0627\u0646\u064A\u0629").trim().slice(0, 120),
+      estimatedSeconds: Number.isFinite(est) && est >= 35 && est <= 120 ? Math.round(est) : computedSeconds,
+      spokenSegments: cleanedSegments,
+      takeawayAr: sanitizeSpokenArabicText(String(parsed?.takeawayAr || cleanedSegments[cleanedSegments.length - 1].spokenArabicText)).slice(0, 220),
+      cached: false
+    };
+    setLruCache(cacheKey, result);
+    return res.json(result);
+  } catch (err) {
+    const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 502;
+    return res.status(status).json({
+      code: err?.code || "MICRO_AUDIO_FAILED",
+      error: status === 429 ? "\u062A\u0645 \u0627\u0644\u0648\u0635\u0648\u0644 \u0644\u0644\u062D\u062F \u0627\u0644\u0645\u0624\u0642\u062A \u0644\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u0635\u0648\u062A\u064A \u2014 \u062C\u0631\u0651\u0628 \u0628\u0639\u062F \u0642\u0644\u064A\u0644." : "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0634\u0631\u062D \u0627\u0644\u0635\u0648\u062A\u064A \u0627\u0644\u0622\u0646\u060C \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u062C\u062F\u062F\u0627\u064B.",
+      detail: err?.message ? String(err.message).slice(0, 180) : void 0
+    });
+  }
+});
+focusAndAudioRouter.get("/focus-stats", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const stats = normalizeFocusStatsForToday(loaded.state?.focusStats, todayIso);
+    return res.json({ ok: true, focusStats: stats });
+  } catch (err) {
+    return res.status(500).json({
+      code: "FOCUS_STATS_READ_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u062C\u0644\u0633\u0627\u062A \u0627\u0644\u062A\u0631\u0643\u064A\u0632.",
+      detail: err?.message
+    });
+  }
+});
+focusAndAudioRouter.post("/log-focus", async (req, res) => {
+  const user = req.platformUser;
+  try {
+    const minutes = Number(req.body?.minutes);
+    const presetId = String(req.body?.presetId || "pomodoro_25");
+    if (!Number.isInteger(minutes) || minutes < 5 || minutes > 180) {
+      return res.status(400).json({
+        code: "INVALID_FOCUS_MINUTES",
+        error: "\u0645\u062F\u0629 \u062C\u0644\u0633\u0629 \u0627\u0644\u062A\u0631\u0643\u064A\u0632 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0639\u062F\u062F\u0627\u064B \u0635\u062D\u064A\u062D\u0627\u064B \u0628\u064A\u0646 5 \u0648 180 \u062F\u0642\u064A\u0642\u0629."
+      });
+    }
+    if (!VALID_PRESETS.has(presetId)) {
+      return res.status(400).json({
+        code: "INVALID_PRESET",
+        error: "\u0646\u0648\u0639 \u0645\u0624\u0642\u062A \u0627\u0644\u062A\u0631\u0643\u064A\u0632 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D."
+      });
+    }
+    const todayIso = getIraqDateIso();
+    const loaded = await loadStudyOsState(user);
+    const existing = loaded.state || {
+      version: 1,
+      profile: {
+        textbookId: "",
+        studentTrack: "regular",
+        dailyMinutes: 45,
+        examDateIso: addDaysIso(todayIso, 120),
+        onboardingCompleted: false,
+        diagnosticCompletedAt: null,
+        lastActiveDateIso: todayIso,
+        streakDays: 1
+      },
+      masteryByUnit: {},
+      dailyMissionDateIso: null,
+      dailyMissionTasks: [],
+      totalPracticeSignals: 0,
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const stats = normalizeFocusStatsForToday(existing.focusStats, todayIso);
+    stats.totalFocusMinutes += minutes;
+    stats.completedSessions += 1;
+    stats.todayDateIso = todayIso;
+    stats.todayFocusMinutes += minutes;
+    const existingDay = stats.recentDays.find((d) => d.dateIso === todayIso);
+    if (existingDay) {
+      existingDay.minutes += minutes;
+    } else {
+      stats.recentDays.push({ dateIso: todayIso, minutes });
+    }
+    stats.recentDays = stats.recentDays.sort((a, b) => a.dateIso.localeCompare(b.dateIso)).slice(-14);
+    const prevActive = existing.profile.lastActiveDateIso;
+    if (prevActive !== todayIso) {
+      const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
+      existing.profile.streakDays = gap === 1 ? (existing.profile.streakDays || 0) + 1 : 1;
+      existing.profile.lastActiveDateIso = todayIso;
+    }
+    const nextState = {
+      ...existing,
+      focusStats: stats,
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const saved = await saveStudyOsState(user, nextState);
+    return res.json({
+      ok: true,
+      focusStats: normalizeFocusStatsForToday(saved.state.focusStats, todayIso)
+    });
+  } catch (err) {
+    return res.status(500).json({
+      code: "LOG_FOCUS_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u062A\u0633\u062C\u064A\u0644 \u062C\u0644\u0633\u0629 \u0627\u0644\u062A\u0631\u0643\u064A\u0632 \u062D\u0627\u0644\u064A\u0627\u064B.",
+      detail: err?.message
+    });
+  }
+});
+
 // server/live/liveTranslateConstants.ts
 var LIVE_TRANSLATE_MODEL = String(process.env.GEMINI_LIVE_TRANSLATE_MODEL || "").trim() || "gemini-4-live-translate";
 function isLiveTranslateConfigured() {
@@ -34946,14 +38928,14 @@ var ALLOWED_VOICE_NAMES = new Set(
 var SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 var SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
 function createApp() {
-  const app2 = (0, import_express25.default)();
+  const app2 = (0, import_express29.default)();
   app2.disable("x-powered-by");
   app2.set("trust proxy", 1);
   app2.use(securityHeadersMiddleware);
   if (!process.env.VERCEL) {
     app2.use(
       "/pdfjs/build",
-      import_express25.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
+      import_express29.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/build"), {
         maxAge: "7d",
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".mjs")) {
@@ -34964,14 +38946,14 @@ function createApp() {
     );
     app2.use(
       "/pdfjs/cmaps",
-      import_express25.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
+      import_express29.default.static(import_path2.default.join(process.cwd(), "node_modules/pdfjs-dist/cmaps"), {
         maxAge: "7d"
       })
     );
   }
   app2.use("/api/uploads", uploadsRouter);
   app2.use("/api/educational-files", educationalFilesRouter);
-  app2.use(import_express25.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
+  app2.use(import_express29.default.json({ limit: process.env.VERCEL ? "4mb" : "35mb" }));
   app2.use("/api", (req, res, next) => {
     const ct = String(req.headers["content-type"] || "").toLowerCase();
     if (ct.includes("multipart/form-data") || ct.includes("application/octet-stream")) {
@@ -35006,6 +38988,18 @@ function createApp() {
   app2.post("/api/admin/hybrid-ingestion/chapter-summary", aiEndpointLimiter);
   app2.get("/api/admin/hybrid-ingestion/health", aiEndpointLimiter);
   app2.post("/api/admin/ai-evolution/analyze-and-heal", aiEndpointLimiter);
+  app2.get("/api/student/study-os/diagnostic", aiEndpointLimiter);
+  app2.use("/api/student/study-os", studyOsRouter);
+  app2.post("/api/student/active-thinking/start-cue", aiEndpointLimiter);
+  app2.post("/api/student/active-thinking/twin-question", aiEndpointLimiter);
+  app2.post("/api/student/active-thinking/grade-paper", aiEndpointLimiter);
+  app2.post("/api/student/active-thinking/mistakes/retest-pack", aiEndpointLimiter);
+  app2.use("/api/student/active-thinking", activeThinkingRouter);
+  app2.post("/api/student/rescue-exam/exam/generate", aiEndpointLimiter);
+  app2.post("/api/student/rescue-exam/exam/grade-branch", aiEndpointLimiter);
+  app2.use("/api/student/rescue-exam", rescueAndExamRouter);
+  app2.post("/api/student/focus-audio/micro-script", aiEndpointLimiter);
+  app2.use("/api/student/focus-audio", focusAndAudioRouter);
   app2.use("/api/admin/ai-evolution", aiEvolutionRouter);
   app2.use("/api/admin/hybrid-ingestion", hybridIngestionRouter);
   app2.use("/api/studio", miyarStudioRouter);

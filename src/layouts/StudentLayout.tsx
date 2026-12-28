@@ -31,6 +31,7 @@ import {
   ChevronDown,
   ArrowLeft,
   Crown,
+  FileCheck2,
 } from 'lucide-react';
 import { cn } from '../components/ui/Button';
 import { signOut } from 'firebase/auth';
@@ -43,6 +44,9 @@ import { StudentGender } from '../types';
 import { userService } from '../services/userService';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { SubscriptionTrialBanner } from '../components/subscription/SubscriptionTrialBanner';
+import { OfflineStatusBanner } from '../components/student/OfflineStatusBanner';
+import { FocusTimerDock } from '../components/student/FocusTimerDock';
+import { useFocusMode } from '../context/FocusModeContext';
 import { useTranslation } from '../i18n';
 
 interface NavItem {
@@ -108,6 +112,7 @@ const NAV_GROUPS: NavGroup[] = [
     id: 'assessment',
     titleKey: 'nav.groups.assessment',
     items: [
+      { icon: FileCheck2, labelKey: 'nav.ministerialExam', path: '/student/ministerial-exam' },
       {
         icon: CheckSquare,
         labelKey: 'nav.exams',
@@ -174,6 +179,7 @@ const PRIMARY_BOTTOM_ITEMS: Array<NavItem & { activePaths: string[] }> = [
     labelKey: 'nav.exams',
     path: '/student/exams',
     activePaths: [
+      '/student/ministerial-exam',
       '/student/exams',
       '/student/exam/',
       '/student/result/',
@@ -189,6 +195,7 @@ export function StudentLayout() {
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
   const { refreshUser } = useAuth();
+  const { isZenMode } = useFocusMode();
   const { t, language } = useTranslation();
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -210,10 +217,10 @@ export function StudentLayout() {
     [user?.gender, user?.fullName, language]
   );
 
-  // Full-screen exam or assignment player hides outer shell bars to prevent distractions/double headers
-  const isFocusedPlayerRoute = /^\/student\/(exam\/[^/]+|assignment\/[^/]+\/play)/.test(
-    location.pathname
-  );
+  // Full-screen exam/assignment player OR Zen Mode hides outer shell bars to eliminate distractions
+  const isFocusedPlayerRoute =
+    isZenMode ||
+    /^\/student\/(exam\/[^/]+|assignment\/[^/]+\/play)/.test(location.pathname);
 
   useEffect(() => {
     setIsDrawerOpen(false);
@@ -424,7 +431,8 @@ export function StudentLayout() {
         persona.shellBgClass
       )}
     >
-      {/* Desktop Grouped Sidebar */}
+      {/* Desktop Grouped Sidebar (hidden in Zen Focus Mode) */}
+      {!isZenMode && (
       <aside
         aria-label={t('nav.sidebarLabel')}
         className="hidden md:flex w-[272px] flex-col fixed inset-y-0 start-0 border-e border-border-hairline bg-surface-card shadow-[0_0_28px_-12px_rgba(15,23,42,0.06)] dark:shadow-none z-30"
@@ -525,9 +533,10 @@ export function StudentLayout() {
           </button>
         </div>
       </aside>
+      )}
 
       {/* Content Shell */}
-      <div className="flex-1 min-w-0 md:ms-[272px] flex flex-col min-h-screen">
+      <div className={cn('flex-1 min-w-0 flex flex-col min-h-screen', !isZenMode && 'md:ms-[272px]')}>
         {/* Desktop Unified Top Header (hidden on focused players) */}
         {!isFocusedPlayerRoute && (
           <header className="hidden md:flex sticky top-0 z-20 h-[68px] backdrop-blur-md bg-surface-card/85 border-b border-border-hairline px-6 lg:px-10 items-center justify-between gap-6 shrink-0">
@@ -843,12 +852,14 @@ export function StudentLayout() {
                 : 'pt-[4.25rem] pb-24 px-3.5 sm:px-5 md:pt-7 md:pb-10 md:px-6 lg:px-8'
             )}
           >
+            {!isFocusedPlayerRoute && <OfflineStatusBanner />}
             {!isFocusedPlayerRoute && location.pathname !== '/student/subscription' ? (
               <SubscriptionTrialBanner />
             ) : null}
             <Outlet />
           </div>
         </main>
+        <FocusTimerDock />
       </div>
 
       {/* Mobile Bottom 5-Tab Navigation */}

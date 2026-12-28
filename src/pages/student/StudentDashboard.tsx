@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuthStore } from '../../store/authStore';
+import { readStudyOsCache } from '../../services/studyOsService';
 import { Card, CardContent } from '../../components/ui/Card';
 import {
   Loader2,
@@ -532,8 +533,43 @@ export function StudentDashboard() {
     transition: { duration: 0.28, ease: 'easeOut' as const, delay },
   });
 
+  const studyOsCached = readStudyOsCache();
+
   return (
     <div className="space-y-4 sm:space-y-6 max-w-6xl mx-auto">
+      {/* Study OS Quick Access Banner */}
+      <Link
+        to="/student/study-plan"
+        className="block rounded-2xl bg-gradient-to-l from-[#4D3C82] to-[#362863] p-4 sm:p-5 text-white shadow-sm hover:shadow-md transition"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5 text-[#F0B775]" />
+            </div>
+            <div>
+              <div className="text-sm sm:text-base font-black flex items-center gap-2">
+                <span>مهمتك اليوم — خطتك الذكية</span>
+                {studyOsCached?.profile && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-[#F0B775] text-[#2D2352]">
+                    المتوقع: {studyOsCached.scoreBreakdown.expectedScore}/100
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-white/80 mt-0.5">
+                {studyOsCached?.profile
+                  ? `أنجزت ${studyOsCached.dailyMission.completedCount} من ${studyOsCached.dailyMission.totalCount} مهام اليوم — افتح خطتك وأغلق نقاط ضعفك الآن.`
+                  : 'حدّد مستواك باختبار تشخيصي سريع (10 دقائق) واحصل على خطة يومية تلقائية بدون تراكم.'}
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-[#4D3C82] text-xs font-black shrink-0">
+            {studyOsCached?.profile ? 'افتح مهمتك اليوم' : 'ابدأ التشخيص الآن'}
+            <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
+          </span>
+        </div>
+      </Link>
+
       {/* Partial Load Failure Alert (never silently fakes zeros) */}
       {hasPartialErrors && (
         <div

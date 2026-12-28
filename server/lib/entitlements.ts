@@ -2,6 +2,14 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdminClient } from './supabaseAdmin';
 import { adminDb } from './firebaseAdmin';
+import {
+  DEFAULT_SUBSCRIPTION_PLANS,
+  generateSubscriptionVoucherCode as generateVoucherCodeCore,
+  isSchemaOrRpcMissingError,
+  normalizeActivationCode,
+  readFallbackSubscriptionRecord,
+  writeFallbackSubscriptionGrant,
+} from './activationCodesService';
 import type { PlatformAuthenticatedUser } from '../middleware/platformAuth';
 import type {
   ActivationSource,
@@ -34,40 +42,12 @@ const DEFAULT_SETTINGS: PaymentSettings = {
   manual_payments_enabled: true,
 };
 
-const ARABIC_INDIC_MAP: Record<string, string> = {
-  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
-  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
-  '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
-};
-
-const VOUCHER_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-
 export function normalizeVoucherCode(raw: unknown): string {
-  return String(raw || '')
-    .replace(/[\u200E\u200F\u202A-\u202E]/g, '')
-    .replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch)
-    .trim()
-    .toUpperCase()
-    .replace(/[‐‑‒–—−]/g, '-')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-');
+  return normalizeActivationCode(raw);
 }
 
 export function generateSubscriptionVoucherCode(prefixTag = 'M30'): string {
-  const cleanTag = String(prefixTag || 'M30')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 6) || 'M30';
-  const seg = () => {
-    const bytes = crypto.randomBytes(4);
-    let out = '';
-    for (let i = 0; i < 4; i++) {
-      out += VOUCHER_ALPHABET[bytes[i] % VOUCHER_ALPHABET.length];
-    }
-    return out;
-  };
-  return `SUB-${cleanTag}-${seg()}-${seg()}`;
+  return generateVoucherCodeCore(prefixTag);
 }
 
 export function isStaffRole(role?: string | null): boolean {
@@ -188,7 +168,7 @@ export async function getActivePlans(
   includeInactive = false
 ): Promise<SubscriptionPlan[]> {
   const supabase = supabaseOverride ?? getSupabaseAdminClient();
-  if (!supabase) return [];
+  if (!supabase) return DEFAULT_SUBSCRIPTION_PLANS;
 
   let query = supabase
     .from('subscription_plans')
@@ -198,7 +178,15 @@ export async function getActivePlans(
     query = query.eq('is_active', true);
   }
   const { data, error } = await query;
-  if (error || !Array.isArray(data)) return [];
+  if (error) {
+    if (isSchemaOrRpcMissingError(error)) {
+      return DEFAULT_SUBSCRIPTION_PLANS;
+    }
+    return [];
+  }
+  if (!Array.isArray(data) || data.length === 0) {
+    return DEFAULT_SUBSCRIPTION_PLANS;
+  }
   return data.map((row: any) => ({
     ...row,
     price_iqd: Number(row.price_iqd || 0),
@@ -323,8 +311,35 @@ export async function getOrInitUserEntitlement(
     .maybeSingle();
 
   let subRow: any = existing;
+  const subTableMissing = Boolean(fetchErr && isSchemaOrRpcMissingError(fetchErr));
 
-  if (!subRow && !fetchErr) {
+  if (subTableMissing || (!subRow && !fetchErr)) {
+    const fallbackSub = await readFallbackSubscriptionRecord({
+      supabase,
+      userId: platformUser.uid,
+      supabaseUserId: platformUser.supabaseUserId,
+      authProvider: platformUser.authProvider,
+    });
+    if (fallbackSub) {
+      subRow = fallbackSub;
+    }
+  } else if (subRow) {
+    // Check if a newer fallback paid record exists when DB row isn't paid yet
+    const currentEff = computeEffectiveStatus(subRow);
+    if (!currentEff.isPaid) {
+      const fallbackSub = await readFallbackSubscriptionRecord({
+        supabase,
+        userId: platformUser.uid,
+        supabaseUserId: platformUser.supabaseUserId,
+        authProvider: platformUser.authProvider,
+      });
+      if (fallbackSub && computeEffectiveStatus(fallbackSub).isPaid) {
+        subRow = { ...subRow, ...fallbackSub };
+      }
+    }
+  }
+
+  if (!subRow && !fetchErr && !subTableMissing) {
     const now = new Date();
     const trialEnds = new Date(now.getTime() + settings.trial_days * 86_400_000);
     const { data: inserted } = await supabase
@@ -351,7 +366,20 @@ export async function getOrInitUserEntitlement(
       trial_ends_at: trialEnds.toISOString(),
       activation_source: 'trial',
     };
-  } else if (subRow) {
+  } else if (!subRow && subTableMissing) {
+    const now = new Date();
+    const trialEnds = new Date(now.getTime() + settings.trial_days * 86_400_000);
+    subRow = {
+      user_id: platformUser.uid,
+      student_code: profileMeta.studentCode,
+      full_name: profileMeta.fullName,
+      email: profileMeta.email,
+      status: settings.trial_days > 0 ? 'trial_active' : 'trial_expired',
+      trial_started_at: now.toISOString(),
+      trial_ends_at: trialEnds.toISOString(),
+      activation_source: 'trial',
+    };
+  } else if (subRow && !subTableMissing) {
     // Keep student metadata fresh when newly populated in Firebase profile
     const needsMetaUpdate =
       (profileMeta.studentCode && !subRow.student_code) ||
@@ -392,6 +420,11 @@ export async function getOrInitUserEntitlement(
         ai_daily_limit: Number(planData.ai_daily_limit || 50),
         features_ar: Array.isArray(planData.features_ar) ? planData.features_ar : [],
       } as SubscriptionPlan;
+    } else {
+      plan =
+        DEFAULT_SUBSCRIPTION_PLANS.find(
+          (p) => p.id === subRow.plan_id || p.slug === subRow.plan_id
+        ) || null;
     }
   }
 
@@ -633,58 +666,98 @@ export async function activateUserSubscription(params: {
   updatedBy?: string | null;
   notes?: string | null;
 }): Promise<{ paidStartsAt: string; paidEndsAt: string; planNameAr: string }> {
-  const { data: plan, error: planErr } = await params.supabase
+  const { data: planRow, error: planErr } = await params.supabase
     .from('subscription_plans')
     .select('id, name_ar, duration_days')
     .eq('id', params.planId)
     .maybeSingle();
 
-  if (planErr || !plan) {
+  const fallbackPlan = DEFAULT_SUBSCRIPTION_PLANS.find(
+    (p) => p.id === params.planId || p.slug === params.planId
+  );
+  const plan = planRow || (planErr && isSchemaOrRpcMissingError(planErr) ? fallbackPlan : fallbackPlan);
+
+  if (!plan) {
     throw new Error('الباقة المحددة غير موجودة.');
   }
 
   const days = Math.max(1, Number(params.durationDays || plan.duration_days || 30));
   const now = new Date();
 
-  const { data: existing } = await params.supabase
+  const { data: existing, error: existingErr } = await params.supabase
     .from('user_subscriptions')
     .select('*')
     .eq('user_id', params.userId)
     .maybeSingle();
 
-  const existingEndMs = existing?.paid_ends_at ? new Date(existing.paid_ends_at).getTime() : NaN;
+  const existingRecord: any =
+    existing ||
+    (existingErr && isSchemaOrRpcMissingError(existingErr)
+      ? await readFallbackSubscriptionRecord({
+          supabase: params.supabase,
+          userId: params.userId,
+        })
+      : null);
+
+  const existingEndMs = existingRecord?.paid_ends_at
+    ? new Date(existingRecord.paid_ends_at).getTime()
+    : NaN;
   const isExtending = Number.isFinite(existingEndMs) && existingEndMs > now.getTime();
   const baseStart = isExtending ? new Date(existingEndMs) : now;
   const newEnd = new Date(baseStart.getTime() + days * 86_400_000);
-  const paidStartsAt = isExtending && existing?.paid_starts_at
-    ? String(existing.paid_starts_at)
-    : now.toISOString();
+  const paidStartsAt =
+    isExtending && existingRecord?.paid_starts_at
+      ? String(existingRecord.paid_starts_at)
+      : now.toISOString();
 
   const { error: upsertErr } = await params.supabase
     .from('user_subscriptions')
     .upsert(
       {
         user_id: params.userId,
-        student_code: params.studentCode || existing?.student_code || null,
-        full_name: params.fullName || existing?.full_name || null,
-        email: params.email || existing?.email || null,
+        student_code: params.studentCode || existingRecord?.student_code || null,
+        full_name: params.fullName || existingRecord?.full_name || null,
+        email: params.email || existingRecord?.email || null,
         plan_id: plan.id,
         status: 'paid_active',
-        trial_started_at: existing?.trial_started_at || now.toISOString(),
-        trial_ends_at: existing?.trial_ends_at || new Date(now.getTime() + 7 * 86_400_000).toISOString(),
+        trial_started_at: existingRecord?.trial_started_at || now.toISOString(),
+        trial_ends_at:
+          existingRecord?.trial_ends_at || new Date(now.getTime() + 7 * 86_400_000).toISOString(),
         paid_starts_at: paidStartsAt,
         paid_ends_at: newEnd.toISOString(),
         activation_source: params.activationSource,
-        last_transaction_id: params.transactionId || existing?.last_transaction_id || null,
+        last_transaction_id: params.transactionId || existingRecord?.last_transaction_id || null,
         updated_by: params.updatedBy || null,
-        notes: params.notes || existing?.notes || null,
+        notes: params.notes || existingRecord?.notes || null,
       },
       { onConflict: 'user_id' }
     );
 
-  if (upsertErr) {
+  if (upsertErr && !isSchemaOrRpcMissingError(upsertErr)) {
     throw new Error(`تعذر تفعيل الاشتراك في قاعدة البيانات: ${upsertErr.message}`);
   }
+
+  // Always mirror/fallback so auth guards stay consistent even if migration 0012 is partial
+  await writeFallbackSubscriptionGrant({
+    supabase: params.supabase,
+    record: {
+      user_id: params.userId,
+      student_code: params.studentCode || existingRecord?.student_code || null,
+      full_name: params.fullName || existingRecord?.full_name || null,
+      email: params.email || existingRecord?.email || null,
+      plan_id: plan.id,
+      status: 'paid_active',
+      trial_started_at: existingRecord?.trial_started_at || now.toISOString(),
+      trial_ends_at:
+        existingRecord?.trial_ends_at || new Date(now.getTime() + 7 * 86_400_000).toISOString(),
+      paid_starts_at: paidStartsAt,
+      paid_ends_at: newEnd.toISOString(),
+      activation_source: params.activationSource,
+      last_voucher_code: existingRecord?.last_voucher_code || null,
+      last_transaction_id: params.transactionId || existingRecord?.last_transaction_id || null,
+    },
+    includeProfilesUpdate: true,
+  });
 
   return {
     paidStartsAt,

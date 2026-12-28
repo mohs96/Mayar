@@ -24,6 +24,10 @@ import { cortexReasonRouter, miyarStudioRouter } from './routes/miyarStudio';
 import { subscriptionsRouter } from './routes/subscriptions';
 import { hybridIngestionRouter } from './routes/hybridIngestion';
 import { aiEvolutionRouter } from './routes/aiEvolution';
+import { studyOsRouter } from './routes/studyOs';
+import { activeThinkingRouter } from './routes/activeThinking';
+import { rescueAndExamRouter } from './routes/rescueAndExam';
+import { focusAndAudioRouter } from './routes/focusAndAudio';
 import { recordPlatformIncident } from './lib/errorTelemetry';
 import {
   getLiveTranslateWsUrl,
@@ -126,6 +130,18 @@ export function createApp(): express.Express {
   app.get('/api/admin/hybrid-ingestion/health', aiEndpointLimiter);
   app.post('/api/admin/ai-evolution/analyze-and-heal', aiEndpointLimiter);
 
+  app.get('/api/student/study-os/diagnostic', aiEndpointLimiter);
+  app.use('/api/student/study-os', studyOsRouter);
+  app.post('/api/student/active-thinking/start-cue', aiEndpointLimiter);
+  app.post('/api/student/active-thinking/twin-question', aiEndpointLimiter);
+  app.post('/api/student/active-thinking/grade-paper', aiEndpointLimiter);
+  app.post('/api/student/active-thinking/mistakes/retest-pack', aiEndpointLimiter);
+  app.use('/api/student/active-thinking', activeThinkingRouter);
+  app.post('/api/student/rescue-exam/exam/generate', aiEndpointLimiter);
+  app.post('/api/student/rescue-exam/exam/grade-branch', aiEndpointLimiter);
+  app.use('/api/student/rescue-exam', rescueAndExamRouter);
+  app.post('/api/student/focus-audio/micro-script', aiEndpointLimiter);
+  app.use('/api/student/focus-audio', focusAndAudioRouter);
   app.use('/api/admin/ai-evolution', aiEvolutionRouter);
   app.use('/api/admin/hybrid-ingestion', hybridIngestionRouter);
   app.use('/api/studio', miyarStudioRouter);

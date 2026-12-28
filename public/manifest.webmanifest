@@ -1,0 +1,40 @@
+{
+  "id": "/",
+  "name": "مِعيار — نظامك الدراسي الذكي",
+  "short_name": "مِعيار",
+  "description": "منصة الرياضيات للسادس الإعدادي العلمي في العراق — خطة يومية، تصحيح وزاري، شرح صوتي، ودراسة بدون إنترنت.",
+  "dir": "rtl",
+  "lang": "ar",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "start_url": "/",
+  "scope": "/",
+  "theme_color": "#4D3C82",
+  "background_color": "#F8F7FC",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

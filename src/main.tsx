@@ -5,8 +5,10 @@ import 'katex/dist/katex.min.css';
 import App from './App.tsx';
 import './index.css';
 import { initLanguageSync } from './store/languageStore';
+import { registerMiyarPwa } from './lib/pwaRegister';
 
 initLanguageSync();
+registerMiyarPwa();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

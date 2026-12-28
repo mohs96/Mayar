@@ -22,6 +22,7 @@ import { Card, CardContent } from '../../components/ui/Card';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
+import { MistakeJournalPanel } from '../../components/student/MistakeJournalPanel';
 
 export function StudentMistakes() {
   const { user } = useAuthStore();
@@ -101,6 +102,9 @@ export function StudentMistakes() {
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto pb-20">
+      {/* Live Spaced-Repetition Mistake Journal (Study OS Step 2) */}
+      <MistakeJournalPanel />
+
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="min-w-0">

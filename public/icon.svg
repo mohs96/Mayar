@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="مِعيار">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4D3C82" />
+      <stop offset="100%" stop-color="#32245E" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="64" y="64" width="384" height="384" rx="80" fill="none" stroke="#8B85C9" stroke-opacity="0.35" stroke-width="10" />
+  <circle cx="388" cy="124" r="24" fill="#F0B775" />
+  <text x="256" y="330" text-anchor="middle" fill="#FFFFFF" font-family="Cairo, Tajawal, Arial, sans-serif" font-size="250" font-weight="900">م</text>
+</svg>

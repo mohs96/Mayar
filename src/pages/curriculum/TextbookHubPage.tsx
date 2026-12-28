@@ -598,6 +598,7 @@ export function TextbookHubPage() {
               <QuizletStudySuite
                 chapterId={activeStudyChapterId}
                 chapterTitle={data.units.find((u) => u.id === activeStudyChapterId)?.title}
+                textbookId={textbookId}
               />
             </div>
           )}
