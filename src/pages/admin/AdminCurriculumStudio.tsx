@@ -1,1181 +1,1995 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpen,
+  Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Edit3,
   ExternalLink,
-  FileCheck2,
+  FileText,
   FileUp,
+  Layers,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
-  ScanText,
+  RotateCcw,
+  Save,
+  Send,
   ShieldCheck,
   Sparkles,
-  Upload,
+  Square,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { getAuthHeaders, parseJsonResponse } from '../../lib/api';
-import { pdfjsLib, PDFJS_CMAP_URL } from '../../lib/pdfjsSetup';
-import { renderPdfPageToOptimizedImage } from '../../lib/pdfPageRenderer';
+import {
+  formatBytesCompact,
+  openLocalPdfForSlicing,
+  slicePdfPageToJpeg,
+  type OpenedLocalPdf,
+} from '../../lib/browserPdfSlicer';
+import { MathMarkdown } from '../../components/ui/MathMarkdown';
+import { StudioEvolutionTab } from '../../components/admin/StudioEvolutionTab';
+import { useAuthStore } from '../../store/authStore';
 import {
   fetchCurriculumCatalog,
   fetchTextbookTree,
 } from '../../services/universalCurriculumService';
 import {
-  fetchLibraryPdfsForStudio,
-  fetchSignedPreviewUrlByFileId,
-  fileToDataUrl,
-  ingestSolutionsBatch,
-  ingestTextbookBatch,
-  uploadStudioFile,
-  type RenderedPagePayload,
-  type SolutionIngestMatchItem,
-} from '../../services/curriculumStudioService';
-import type { EducationalFileRecord } from '../../types/educationalFiles';
+  createHybridChapter,
+  deleteHybridItem,
+  fetchHybridReview,
+  generateHybridChapterSummary,
+  HybridApiError,
+  probeHybridGeminiHealth,
+  publishHybridChapter,
+  submitHybridBatch,
+  updateHybridItem,
+} from '../../services/hybridIngestionService';
 import type {
   CurriculumCatalogResponse,
   TextbookUnitTreeNode,
 } from '../../../shared/curriculumTypes';
-import {
-  StudioAddEntityModal,
-  type AddEntityKind,
-} from '../../components/admin/StudioAddEntityModal';
-import { StudioAuditTab } from '../../components/admin/StudioAuditTab';
+import type {
+  GeminiAttemptDiagnostic,
+  GeminiHealthResponse,
+  HybridReviewResponse,
+  QuizletExerciseItem,
+  SmartDifficulty,
+  SmartFileType,
+  SmartIngestCounts,
+  SmartPurposeTrack,
+  SmartSaveStatus,
+} from '../../../shared/smartCurriculumTypes';
 
-type StudioTab = 'textbook' | 'solutions' | 'audit';
+type StudioTab = 'ingest' | 'review' | 'publish' | 'evolution';
+type BatchStatus = 'pending' | 'running' | 'done' | 'failed';
+type ReviewCategoryFilter =
+  | 'all'
+  | 'explanation'
+  | 'homework'
+  | 'exam'
+  | 'ministerial'
+  | 'chunks'
+  | 'mistakes'
+  | 'flashcards';
+
+interface BatchPlanItem {
+  id: string;
+  pages: number[];
+  status: BatchStatus;
+  modelUsed?: string;
+  detectedFileType?: SmartFileType;
+  bytes?: number;
+  errorMessage?: string;
+  errorCode?: string;
+  errorDetail?: string;
+  attemptedModels?: GeminiAttemptDiagnostic[];
+}
+
+interface StructuredErrorState {
+  code?: string;
+  message: string;
+  detail?: string;
+  attemptedModels?: GeminiAttemptDiagnostic[];
+}
+
+const INITIAL_COUNTS: SmartIngestCounts = {
+  chaptersCreated: 0,
+  lessonsCreated: 0,
+  explanationBlocks: 0,
+  explanationQuestions: 0,
+  homeworkQuestions: 0,
+  examQuestions: 0,
+  ministerialQuestions: 0,
+  solutionsCreated: 0,
+  commonMistakesExtracted: 0,
+  flashcardsCreated: 0,
+};
+
+function mergeCounts(a: SmartIngestCounts, b: SmartIngestCounts): SmartIngestCounts {
+  return {
+    chaptersCreated: a.chaptersCreated + b.chaptersCreated,
+    lessonsCreated: a.lessonsCreated + b.lessonsCreated,
+    explanationBlocks: a.explanationBlocks + b.explanationBlocks,
+    explanationQuestions: a.explanationQuestions + b.explanationQuestions,
+    homeworkQuestions: a.homeworkQuestions + b.homeworkQuestions,
+    examQuestions: a.examQuestions + b.examQuestions,
+    ministerialQuestions: a.ministerialQuestions + b.ministerialQuestions,
+    solutionsCreated: a.solutionsCreated + b.solutionsCreated,
+    commonMistakesExtracted: a.commonMistakesExtracted + b.commonMistakesExtracted,
+    flashcardsCreated: a.flashcardsCreated + b.flashcardsCreated,
+  };
+}
 
 export function AdminCurriculumStudio() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('textbook');
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const [activeTab, setActiveTab] = useState<StudioTab>('ingest');
 
+  // Catalog & hierarchy
   const [catalog, setCatalog] = useState<CurriculumCatalogResponse | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [seedingDefault, setSeedingDefault] = useState(false);
-  const [seedFeedback, setSeedFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [stageId, setStageId] = useState('');
-  const [gradeId, setGradeId] = useState('');
-  const [subjectId, setSubjectId] = useState('');
   const [textbookId, setTextbookId] = useState('');
-  const [units, setUnits] = useState<TextbookUnitTreeNode[]>([]);
-  const [targetUnitId, setTargetUnitId] = useState('');
-  const [addModalKind, setAddModalKind] = useState<AddEntityKind | null>(null);
+  const [unitsTree, setUnitsTree] = useState<TextbookUnitTreeNode[]>([]);
+  const [chapterUnitId, setChapterUnitId] = useState<string>('auto');
 
-  // Shared Library PDFs (reuse already-uploaded files without re-uploading)
-  const [libraryPdfs, setLibraryPdfs] = useState<EducationalFileRecord[]>([]);
-  const [loadingLibrary, setLoadingLibrary] = useState(false);
-  const [selectedBookLibraryFileId, setSelectedBookLibraryFileId] = useState('');
-  const [selectedSolLibraryFileId, setSelectedSolLibraryFileId] = useState('');
+  // Gemini health probe
+  const [health, setHealth] = useState<GeminiHealthResponse | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
 
-  // Tab 1: Textbook Upload & Extraction state
-  const [bookFile, setBookFile] = useState<File | null>(null);
-  const [bookTotalPages, setBookTotalPages] = useState<number>(0);
-  const [pageStart, setPageStart] = useState<number>(1);
-  const [pageEnd, setPageEnd] = useState<number>(5);
-  const [bookRunning, setBookRunning] = useState(false);
-  const [bookProgress, setBookProgress] = useState<string>('');
-  const [bookProgressPct, setBookProgressPct] = useState<number>(0);
-  const [bookError, setBookError] = useState<string | null>(null);
-  const [bookSummary, setBookSummary] = useState<{
-    insertedUnits: number;
-    insertedSets: number;
-    insertedExercises: number;
-    insertedChunks: number;
-  } | null>(null);
+  // Add Chapter Modal
+  const [showAddChapter, setShowAddChapter] = useState(false);
+  const [newChapterTitle, setNewChapterTitle] = useState('');
+  const [newChapterCode, setNewChapterCode] = useState('');
+  const [creatingChapter, setCreatingChapter] = useState(false);
 
-  // Tab 2: Solutions Upload & Auto-Match state
-  const [solutionFiles, setSolutionFiles] = useState<File[]>([]);
-  const [solRunning, setSolRunning] = useState(false);
-  const [solProgress, setSolProgress] = useState<string>('');
-  const [solError, setSolError] = useState<string | null>(null);
-  const [solSummary, setSolSummary] = useState<{
-    solutionsExtracted: number;
-    matchedCount: number;
-    createdExtraExercises: number;
-    verifiedCount: number;
-    flaggedCount: number;
-    pendingCount: number;
-  } | null>(null);
-  const [solMatches, setSolMatches] = useState<SolutionIngestMatchItem[]>([]);
+  // Tab 1: Zero-storage PDF slicer & batch runner
+  const openedPdfRef = useRef<OpenedLocalPdf | null>(null);
+  const [localFileName, setLocalFileName] = useState('');
+  const [localFileSize, setLocalFileSize] = useState(0);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
+  const [pageStart, setPageStart] = useState(1);
+  const [pageEnd, setPageEnd] = useState(4);
+  const [batchSize, setBatchSize] = useState<1 | 2>(2);
+  const [fileHint, setFileHint] = useState<'auto' | 'textbook' | 'ministerial'>('auto');
+  const [saveStatus, setSaveStatus] = useState<SmartSaveStatus>('draft');
+  const [telegramUrl, setTelegramUrl] = useState('');
 
-  const applyPreferredSelection = (data: CurriculumCatalogResponse) => {
-    const preferredStage =
-      data.stages.find((s) => s.id === 'stage-preparatory-iq') || data.stages[0];
-    if (!preferredStage) return;
-    setStageId(preferredStage.id);
-    const preferredGrade =
-      preferredStage.grades.find((g) => g.id === 'grade-6th-scientific-iq') ||
-      preferredStage.grades[0];
-    if (!preferredGrade) return;
-    setGradeId(preferredGrade.id);
-    const preferredSubject =
-      preferredGrade.subjects.find(
-        (s) => s.id === 'subject-math-6th-sci-iq' || s.title.includes('الرياضيات')
-      ) || preferredGrade.subjects[0];
-    if (!preferredSubject) return;
-    setSubjectId(preferredSubject.id);
-    const preferredBook =
-      preferredSubject.textbooks.find((tb) => tb.id === 'textbook-math-6th-sci-2025-ed13') ||
-      preferredSubject.textbooks[0];
-    if (preferredBook) {
-      setTextbookId(preferredBook.id);
-    }
+  const [isRunning, setIsRunning] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const pauseRef = useRef(false);
+  const stopRef = useRef(false);
+  const currentJobIdRef = useRef<string | null>(null);
+
+  const [batches, setBatches] = useState<BatchPlanItem[]>([]);
+  const [sessionCounts, setSessionCounts] = useState<SmartIngestCounts>(INITIAL_COUNTS);
+  const [sessionDetectedType, setSessionDetectedType] = useState<SmartFileType | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [lastError, setLastError] = useState<StructuredErrorState | null>(null);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Session thumbnails (zero cloud storage — strictly in browser RAM for side-by-side review)
+  const [pageThumbnails, setPageThumbnails] = useState<Record<number, string>>({});
+
+  // Tab 2: Review & side-by-side edit
+  const [reviewData, setReviewData] = useState<HybridReviewResponse | null>(null);
+  const [loadingReview, setLoadingReview] = useState(false);
+  const [reviewStatusFilter, setReviewStatusFilter] = useState<'all' | 'draft' | 'published'>('all');
+  const [reviewCategoryFilter, setReviewCategoryFilter] = useState<ReviewCategoryFilter>('all');
+  const [reviewLessonFilter, setReviewLessonFilter] = useState<string>('all');
+  const [reanalyzingPage, setReanalyzingPage] = useState<number | null>(null);
+
+  // Editing modal/panel state
+  const [editingKind, setEditingKind] = useState<'chunk' | 'exercise' | 'flashcard' | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<Record<string, any>>({});
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Tab 3: Summary & publish
+  const [generatingSummary, setGeneratingSummary] = useState(false);
+  const [publishingChapter, setPublishingChapter] = useState(false);
+  const [summaryMarkdown, setSummaryMarkdown] = useState('');
+  const [summaryModelUsed, setSummaryModelUsed] = useState<string | null>(null);
+
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => setToast(null), 4500);
   };
 
-  const loadCatalog = async (keepSelection = true) => {
+  // Flatten all textbooks from catalog for clean selector
+  const allTextbooks = useMemo(() => {
+    if (!catalog) return [];
+    const list: Array<{ id: string; title: string; subtitle: string }> = [];
+    for (const stage of catalog.stages || []) {
+      for (const grade of stage.grades || []) {
+        for (const subject of grade.subjects || []) {
+          for (const tb of subject.textbooks || []) {
+            list.push({
+              id: tb.id,
+              title: tb.title,
+              subtitle: `${grade.name} • ${subject.title}`,
+            });
+          }
+        }
+      }
+    }
+    return list;
+  }, [catalog]);
+
+  const chapters = useMemo(
+    () => unitsTree.filter((u) => u.unit_type === 'chapter' || !u.parent_unit_id),
+    [unitsTree]
+  );
+
+  const loadCatalog = async (autoSelect = true) => {
     setLoadingCatalog(true);
     try {
       const data = await fetchCurriculumCatalog();
       setCatalog(data);
-      if (!keepSelection || !stageId || !textbookId) {
-        applyPreferredSelection(data);
+      if (autoSelect && !textbookId) {
+        const flat: string[] = [];
+        let preferred = '';
+        for (const s of data.stages || []) {
+          for (const g of s.grades || []) {
+            for (const subj of g.subjects || []) {
+              for (const tb of subj.textbooks || []) {
+                flat.push(tb.id);
+                if (
+                  tb.id === 'textbook-math-6th-sci-2025-ed13' ||
+                  (!preferred && (tb.title.includes('رياضيات') || subj.title.includes('رياضيات')))
+                ) {
+                  preferred = tb.id;
+                }
+              }
+            }
+          }
+        }
+        const chosen = preferred || flat[0] || '';
+        if (chosen) setTextbookId(chosen);
       }
-    } catch {
-      // Quiet empty state when catalog unavailable
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر تحميل قائمة الكتب الدراسية.');
     } finally {
       setLoadingCatalog(false);
     }
   };
 
-  const handleSeedDefaultCurriculum = async () => {
+  const loadUnits = async (tbId: string) => {
+    if (!tbId) {
+      setUnitsTree([]);
+      return;
+    }
+    try {
+      const tree = await fetchTextbookTree(tbId);
+      setUnitsTree(tree.units || []);
+    } catch {
+      setUnitsTree([]);
+    }
+  };
+
+  const runHealthProbe = async () => {
+    setCheckingHealth(true);
+    try {
+      const result = await probeHybridGeminiHealth();
+      setHealth(result);
+    } catch (err: any) {
+      setHealth({
+        ok: false,
+        activeModel: null,
+        availableModels: [],
+        errorCode: err?.code || 'HEALTH_PROBE_FAILED',
+        detail: err?.detail || err?.message || 'فشل فحص اتصال Gemini',
+      });
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
+  const loadReview = async (chId = chapterUnitId, tbId = textbookId) => {
+    if (!tbId) return;
+    setLoadingReview(true);
+    try {
+      const data = await fetchHybridReview(chId || 'auto', tbId);
+      setReviewData(data);
+      if (data.chapterSummary) setSummaryMarkdown(data.chapterSummary);
+      if (data.telegramUrl && !telegramUrl) setTelegramUrl(data.telegramUrl);
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر تحميل بيانات مراجعة الفصل.');
+    } finally {
+      setLoadingReview(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCatalog(true);
+    runHealthProbe();
+    return () => {
+      openedPdfRef.current?.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (textbookId) {
+      loadUnits(textbookId);
+      setChapterUnitId('auto');
+      setReviewData(null);
+    }
+  }, [textbookId]);
+
+  useEffect(() => {
+    if ((activeTab === 'review' || activeTab === 'publish') && textbookId) {
+      loadReview(chapterUnitId, textbookId);
+    }
+  }, [activeTab, chapterUnitId, textbookId]);
+
+  const handleSeedDefault = async () => {
     setSeedingDefault(true);
-    setSeedFeedback(null);
     try {
       const res = await fetch('/api/curriculum/seed-default', {
         method: 'POST',
         headers: await getAuthHeaders(),
       });
       const data = await parseJsonResponse(res);
-      if (!res.ok) {
-        throw new Error(data?.error || 'تعذر تهيئة المنهج العراقي الافتراضي.');
-      }
-      await loadCatalog(false);
-      if (data?.stage?.id) setStageId(data.stage.id);
-      if (data?.grade?.id) setGradeId(data.grade.id);
-      if (data?.subject?.id) setSubjectId(data.subject.id);
-      if (data?.textbook?.id) setTextbookId(data.textbook.id);
-      setSeedFeedback({
-        type: 'success',
-        text: 'تمت تهيئة واختيار كتاب الرياضيات للصف السادس العلمي العراقي بنجاح.',
-      });
+      if (!res.ok) throw new Error(data?.error || 'تعذر تهيئة المنهج العراقي الافتراضي.');
+      showToast('success', 'تمت تهيئة كتاب الرياضيات (السادس العلمي) بنجاح.');
+      await loadCatalog(true);
     } catch (err: any) {
-      setSeedFeedback({
-        type: 'error',
-        text: err?.message || 'تعذر تهيئة المنهج الافتراضي. تحقق من صلاحيات المدير واتصال Supabase.',
-      });
+      showToast('error', err?.message || 'فشلت التهيئة الافتراضية.');
     } finally {
       setSeedingDefault(false);
     }
   };
 
-  const loadLibraryPdfs = async () => {
-    setLoadingLibrary(true);
+  const handleCreateChapter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!textbookId || !newChapterTitle.trim()) return;
+    setCreatingChapter(true);
     try {
-      const files = await fetchLibraryPdfsForStudio();
-      setLibraryPdfs(files);
+      const res = await createHybridChapter({
+        textbookId,
+        title: newChapterTitle.trim(),
+        unitCode: newChapterCode.trim() || undefined,
+      });
+      await loadUnits(textbookId);
+      setChapterUnitId(res.chapter.id);
+      setNewChapterTitle('');
+      setNewChapterCode('');
+      setShowAddChapter(false);
+      showToast('success', `تم إنشاء الفصل "${res.chapter.title}" بنجاح.`);
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر إنشاء الفصل الجديد.');
     } finally {
-      setLoadingLibrary(false);
+      setCreatingChapter(false);
     }
   };
 
-  useEffect(() => {
-    void loadCatalog(false);
-    void loadLibraryPdfs();
-  }, []);
+  const handleSelectLocalPdf = async (file: File | null) => {
+    if (!file) return;
+    setLastError(null);
+    try {
+      await openedPdfRef.current?.destroy();
+      setStatusMessage('جارٍ قراءة ملف PDF محلياً في المتصفح (بدون رفع سحابي)...');
+      const opened = await openLocalPdfForSlicing(file);
+      openedPdfRef.current = opened;
+      setLocalFileName(opened.fileName);
+      setLocalFileSize(opened.fileSizeBytes);
+      setPdfPageCount(opened.pageCount);
+      setPageStart(1);
+      setPageEnd(Math.min(opened.pageCount, 8));
+      setBatches([]);
+      setPageThumbnails({});
+      currentJobIdRef.current = null;
+      setStatusMessage(`جاهز لتقطيع ${opened.pageCount} صفحة محلياً على جهازك.`);
+    } catch (err: any) {
+      setLastError({
+        code: 'PDF_OPEN_ERROR',
+        message: 'تعذر فتح ملف PDF محلياً. تأكد من أن الملف سليم وغير محمي بكلمة مرور.',
+        detail: err?.message,
+      });
+      setStatusMessage('');
+    }
+  };
 
-  useEffect(() => {
-    if (!textbookId) {
-      setUnits([]);
-      setTargetUnitId('');
+  const buildBatchPlan = (start: number, end: number, size: 1 | 2): BatchPlanItem[] => {
+    const safeStart = Math.max(1, Math.min(start, pdfPageCount));
+    const safeEnd = Math.max(safeStart, Math.min(end, pdfPageCount));
+    const plan: BatchPlanItem[] = [];
+    for (let p = safeStart; p <= safeEnd; p += size) {
+      const pages: number[] = [];
+      for (let i = 0; i < size && p + i <= safeEnd; i++) {
+        pages.push(p + i);
+      }
+      plan.push({
+        id: `b-${pages.join('-')}`,
+        pages,
+        status: 'pending',
+      });
+    }
+    return plan;
+  };
+
+  const executeBatchList = async (plan: BatchPlanItem[], retryFailedOnly = false) => {
+    const opened = openedPdfRef.current;
+    if (!opened || !textbookId) {
+      showToast('error', 'اختر الكتاب الدراسي وملف PDF محلي أولاً.');
       return;
     }
-    fetchTextbookTree(textbookId)
-      .then((res) => setUnits(res.units || []))
-      .catch(() => setUnits([]));
-  }, [textbookId]);
 
-  const stages = catalog?.stages || [];
-  const selectedStage = useMemo(() => stages.find((s) => s.id === stageId) || null, [stages, stageId]);
-  const grades = selectedStage?.grades || [];
-  const selectedGrade = useMemo(() => grades.find((g) => g.id === gradeId) || null, [grades, gradeId]);
-  const subjects = selectedGrade?.subjects || catalog?.unassignedSubjects || [];
-  const selectedSubject = useMemo(() => subjects.find((s) => s.id === subjectId) || null, [subjects, subjectId]);
-  const textbooks = selectedSubject?.textbooks || [];
-  const hasAnyTextbooksInCatalog = useMemo(
-    () =>
-      stages.some((st) =>
-        st.grades.some((g) => g.subjects.some((subj) => (subj.textbooks || []).length > 0))
-      ) || (catalog?.unassignedSubjects || []).some((subj) => (subj.textbooks || []).length > 0),
-    [stages, catalog]
+    stopRef.current = false;
+    pauseRef.current = false;
+    setIsPaused(false);
+    setIsRunning(true);
+    setLastError(null);
+    if (!retryFailedOnly) {
+      setSessionCounts(INITIAL_COUNTS);
+      setSessionDetectedType(null);
+      currentJobIdRef.current = null;
+    }
+
+    let workingPlan = [...plan];
+    setBatches(workingPlan);
+
+    for (let i = 0; i < workingPlan.length; i++) {
+      if (stopRef.current) {
+        setStatusMessage('تم إيقاف المعالجة بناءً على طلبك. العناصر المكتملة محفوظة بأمان.');
+        break;
+      }
+
+      while (pauseRef.current && !stopRef.current) {
+        setStatusMessage('المعالجة متوقفة مؤقتاً... اضغط «استئناف» للمتابعة.');
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      if (stopRef.current) break;
+
+      const batch = workingPlan[i];
+      if (retryFailedOnly && batch.status !== 'failed') continue;
+
+      workingPlan = workingPlan.map((b, idx) =>
+        idx === i ? { ...b, status: 'running', errorMessage: undefined, errorCode: undefined } : b
+      );
+      setBatches(workingPlan);
+
+      try {
+        setStatusMessage(
+          `جارٍ تقطيع وضغط الصفحات [${batch.pages.join(', ')}] محلياً في المتصفح...`
+        );
+        const slicedPages = [];
+        const newThumbs: Record<number, string> = {};
+        let batchBytes = 0;
+
+        for (const pNum of batch.pages) {
+          const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pNum);
+          slicedPages.push(sliced.payload);
+          batchBytes += sliced.estimatedBytes;
+          if (sliced.thumbnailDataUrl) newThumbs[pNum] = sliced.thumbnailDataUrl;
+        }
+        setPageThumbnails((prev) => ({ ...prev, ...newThumbs }));
+
+        setStatusMessage(
+          `جارٍ إرسال الصفحات [${batch.pages.join(', ')}] (${formatBytesCompact(
+            batchBytes
+          )}) إلى Gemini للتصنيف والاستخراج...`
+        );
+
+        const resp = await submitHybridBatch({
+          textbookId,
+          chapterUnitId,
+          fileHint,
+          sourceFileName: opened.fileName,
+          telegramUrl: telegramUrl.trim() || null,
+          saveStatus,
+          jobId: currentJobIdRef.current,
+          pages: slicedPages,
+        });
+
+        currentJobIdRef.current = resp.jobId || currentJobIdRef.current;
+        setSessionDetectedType(resp.detectedFileType);
+        setSessionCounts((prev) => mergeCounts(prev, resp.counts));
+
+        workingPlan = workingPlan.map((b, idx) =>
+          idx === i
+            ? {
+                ...b,
+                status: 'done',
+                modelUsed: resp.modelUsed,
+                detectedFileType: resp.detectedFileType,
+                bytes: batchBytes,
+              }
+            : b
+        );
+        setBatches(workingPlan);
+      } catch (err: any) {
+        const isHybridErr = err instanceof HybridApiError;
+        const diag: StructuredErrorState = {
+          code: isHybridErr ? err.code : 'BATCH_ERROR',
+          message: err?.message || 'فشل تحليل الدفعة.',
+          detail: isHybridErr ? err.detail : undefined,
+          attemptedModels: isHybridErr ? err.attemptedModels : undefined,
+        };
+        setLastError(diag);
+        workingPlan = workingPlan.map((b, idx) =>
+          idx === i
+            ? {
+                ...b,
+                status: 'failed',
+                errorMessage: diag.message,
+                errorCode: diag.code,
+                errorDetail: diag.detail,
+                attemptedModels: diag.attemptedModels,
+              }
+            : b
+        );
+        setBatches(workingPlan);
+      }
+    }
+
+    setIsRunning(false);
+    setIsPaused(false);
+    await loadUnits(textbookId);
+
+    const doneCount = workingPlan.filter((b) => b.status === 'done').length;
+    const failedCount = workingPlan.filter((b) => b.status === 'failed').length;
+    if (!stopRef.current) {
+      setStatusMessage(
+        failedCount === 0
+          ? `اكتملت جميع الدفعات (${doneCount}/${workingPlan.length}) بنجاح دون تخزين ملف PDF سحابياً.`
+          : `انتهت الدفعات: ${doneCount} ناجحة، ${failedCount} فاشلة. يمكنك إعادة محاولة الفاشلة.`
+      );
+      if (doneCount > 0) {
+        showToast('success', `تم تحليل وحفظ ${doneCount} دفعة بنجاح. يمكنك الانتقال للمراجعة.`);
+      }
+    }
+  };
+
+  const handleStartIngestion = () => {
+    const plan = buildBatchPlan(pageStart, pageEnd, batchSize);
+    if (plan.length === 0) {
+      showToast('error', 'تأكد من صحة نطاق الصفحات.');
+      return;
+    }
+    executeBatchList(plan, false);
+  };
+
+  const handleRetryFailed = () => {
+    executeBatchList(batches, true);
+  };
+
+  const handleReanalyzeSinglePage = async (pageNum: number) => {
+    const opened = openedPdfRef.current;
+    if (!opened) {
+      showToast('error', 'افتح نفس ملف PDF في تبويب «الرفع والتحليل» لإعادة تحليل الصفحة.');
+      return;
+    }
+    setReanalyzingPage(pageNum);
+    try {
+      const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pageNum);
+      if (sliced.thumbnailDataUrl) {
+        setPageThumbnails((prev) => ({ ...prev, [pageNum]: sliced.thumbnailDataUrl }));
+      }
+      await submitHybridBatch({
+        textbookId,
+        chapterUnitId,
+        fileHint,
+        sourceFileName: opened.fileName,
+        telegramUrl: telegramUrl.trim() || null,
+        saveStatus: 'draft',
+        replaceExistingForPages: true,
+        pages: [sliced.payload],
+      });
+      showToast('success', `تمت إعادة تحليل الصفحة ${pageNum} واستبدال المسودات السابقة.`);
+      await loadReview(chapterUnitId, textbookId);
+    } catch (err: any) {
+      showToast('error', err?.message || `تعذر إعادة تحليل الصفحة ${pageNum}.`);
+    } finally {
+      setReanalyzingPage(null);
+    }
+  };
+
+  const progressPct = useMemo(() => {
+    if (batches.length === 0) return 0;
+    const finished = batches.filter((b) => b.status === 'done' || b.status === 'failed').length;
+    return Math.round((finished / batches.length) * 100);
+  }, [batches]);
+
+  const failedBatchesCount = useMemo(
+    () => batches.filter((b) => b.status === 'failed').length,
+    [batches]
   );
 
-  const bookMissingReasons = useMemo(() => {
-    const missing: string[] = [];
-    if (!textbookId) missing.push('اختر الكتاب أولاً من الشريط العلوي');
-    if (!bookFile && !selectedBookLibraryFileId) missing.push('اختر ملف PDF من جهازك أو من المكتبة');
-    return missing;
-  }, [textbookId, bookFile, selectedBookLibraryFileId]);
+  // Filtered review lists
+  const filteredReview = useMemo(() => {
+    if (!reviewData) return { chunks: [], exercises: [], flashcards: [] };
+    const statusOk = (s: string) => reviewStatusFilter === 'all' || s === reviewStatusFilter;
+    const lessonOk = (uId?: string | null) =>
+      reviewLessonFilter === 'all' || uId === reviewLessonFilter;
 
-  const solMissingReasons = useMemo(() => {
-    const missing: string[] = [];
-    if (!textbookId) missing.push('اختر الكتاب أولاً من الشريط العلوي');
-    if (!solutionFiles.length && !selectedSolLibraryFileId) {
-      missing.push('اختر ملف PDF أو صوراً للحلول من جهازك أو من المكتبة');
-    }
-    return missing;
-  }, [textbookId, solutionFiles.length, selectedSolLibraryFileId]);
+    const chunks = reviewData.chunks.filter((c) => {
+      if (!statusOk(c.status) || !lessonOk(c.unit_id)) return false;
+      const isMistake = c.metadata?.kind === 'common_mistake';
+      if (reviewCategoryFilter === 'all') return true;
+      if (reviewCategoryFilter === 'chunks') return !isMistake;
+      if (reviewCategoryFilter === 'mistakes') return isMistake;
+      return false;
+    });
 
-  const handleBookFileSelected = async (file: File | null) => {
-    setBookFile(file);
-    if (file) setSelectedBookLibraryFileId('');
-    setBookSummary(null);
-    setBookError(null);
-    if (!file) {
-      setBookTotalPages(0);
-      return;
-    }
-    try {
-      const buf = await file.arrayBuffer();
-      const doc = await pdfjsLib.getDocument({ data: buf, cMapUrl: PDFJS_CMAP_URL, cMapPacked: true }).promise;
-      setBookTotalPages(doc.numPages);
-      setPageStart(1);
-      setPageEnd(Math.min(doc.numPages, 5));
-      await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-    } catch {
-      setBookTotalPages(0);
-    }
+    const exercises = reviewData.exercises.filter((e) => {
+      if (!statusOk(e.status) || !lessonOk(e.unit_id)) return false;
+      if (reviewCategoryFilter === 'all') return true;
+      if (reviewCategoryFilter === 'explanation') return e.track === 'explanation';
+      if (reviewCategoryFilter === 'homework') return e.track === 'homework';
+      if (reviewCategoryFilter === 'exam') return e.track === 'exam';
+      if (reviewCategoryFilter === 'ministerial') return e.is_ministerial;
+      return false;
+    });
+
+    const flashcards = reviewData.flashcards.filter((f) => {
+      if (!statusOk(f.status) || !lessonOk(f.unit_id)) return false;
+      return reviewCategoryFilter === 'all' || reviewCategoryFilter === 'flashcards';
+    });
+
+    return { chunks, exercises, flashcards };
+  }, [reviewData, reviewStatusFilter, reviewCategoryFilter, reviewLessonFilter]);
+
+  const openEditExercise = (ex: QuizletExerciseItem) => {
+    setEditingKind('exercise');
+    setEditingId(ex.id);
+    setEditDraft({
+      title: ex.title || '',
+      statement: ex.statement,
+      unit_id: ex.unit_id,
+      track: ex.track,
+      difficulty: ex.difficulty,
+      origin: ex.origin,
+      status: ex.status,
+      source_label: ex.source_label || '',
+      solutionId: ex.solution?.id || null,
+      method_title: ex.solution?.method_title || 'الحل النموذجي',
+      final_answer: ex.solution?.final_answer || '',
+      common_mistake: ex.solution?.common_mistake || '',
+      stepsJson: JSON.stringify(ex.solution?.steps || [], null, 2),
+    });
   };
 
-  const handleBookLibrarySelected = async (fileId: string) => {
-    setSelectedBookLibraryFileId(fileId);
-    setBookSummary(null);
-    setBookError(null);
-    if (!fileId) {
-      setBookTotalPages(0);
-      return;
-    }
-    setBookFile(null);
-    try {
-      const signed = await fetchSignedPreviewUrlByFileId(fileId);
-      const doc = await pdfjsLib.getDocument({
-        url: signed.url,
-        cMapUrl: PDFJS_CMAP_URL,
-        cMapPacked: true,
-      }).promise;
-      setBookTotalPages(doc.numPages);
-      setPageStart(1);
-      setPageEnd(Math.min(doc.numPages, 5));
-      await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-    } catch (err: any) {
-      setBookTotalPages(0);
-      setBookError(err?.message || 'تعذر معاينة ملف المكتبة المحدد.');
-    }
+  const openEditChunk = (ch: HybridReviewResponse['chunks'][number]) => {
+    setEditingKind('chunk');
+    setEditingId(ch.id);
+    setEditDraft({
+      title: ch.title || '',
+      content_markdown: ch.content_markdown,
+      block_type: ch.block_type,
+      unit_id: ch.unit_id || '',
+      status: ch.status,
+    });
   };
 
-  const handleStartTextbookIngestion = async () => {
-    if (!textbookId) {
-      setBookError('يرجى اختيار الكتاب أولاً من الشريط العلوي.');
-      return;
-    }
-    if (!bookFile && !selectedBookLibraryFileId) {
-      setBookError('يرجى اختيار ملف PDF للكتاب أو تحديد ملف مرفوع مسبقاً من المكتبة.');
-      return;
-    }
+  const openEditFlashcard = (fc: HybridReviewResponse['flashcards'][number]) => {
+    setEditingKind('flashcard');
+    setEditingId(fc.id);
+    setEditDraft({
+      front_prompt: fc.front_prompt,
+      back_content: fc.back_content,
+      back_latex: fc.back_latex || '',
+      example: fc.example || '',
+      unit_id: fc.unit_id || '',
+      status: fc.status,
+    });
+  };
 
-    setBookRunning(true);
-    setBookError(null);
-    setBookSummary(null);
-    setBookProgressPct(2);
-    setBookProgress('جاري تجهيز الكتاب...');
-
+  const handleSaveEdit = async (overrideStatus?: SmartSaveStatus) => {
+    if (!editingKind || !editingId) return;
+    setSavingEdit(true);
     try {
-      let sourceStorageKey: string | null = null;
-      let sourceFileId: string | null = null;
-      let sourceFileName = '';
-      let pdfDoc: any;
-
-      if (bookFile) {
-        const uploaded = await uploadStudioFile({
-          file: bookFile,
-          textbookId,
-          subjectName: selectedSubject?.title || 'الرياضيات (السادس العلمي)',
-          category: 'textbook',
-          onProgress: (prog) => {
-            setBookProgress(prog.stageLabel);
-            setBookProgressPct(Math.round(prog.percent * 0.45));
+      if (editingKind === 'exercise') {
+        let parsedSteps = [];
+        try {
+          parsedSteps = JSON.parse(editDraft.stepsJson || '[]');
+        } catch {
+          showToast('error', 'صيغة JSON لخطوات الحل غير صالحة.');
+          setSavingEdit(false);
+          return;
+        }
+        await updateHybridItem('exercise', editingId, {
+          title: editDraft.title,
+          statement: editDraft.statement,
+          unit_id: editDraft.unit_id,
+          track: editDraft.track as SmartPurposeTrack,
+          difficulty: editDraft.difficulty as SmartDifficulty,
+          origin: editDraft.origin,
+          source_label: editDraft.source_label,
+          status: overrideStatus || editDraft.status,
+          solution: {
+            id: editDraft.solutionId,
+            method_title: editDraft.method_title,
+            final_answer: editDraft.final_answer,
+            common_mistake: editDraft.common_mistake,
+            steps: parsedSteps,
           },
         });
-        sourceStorageKey = uploaded.storageKey;
-        sourceFileId = uploaded.fileId;
-        sourceFileName = bookFile.name;
-        void loadLibraryPdfs();
-
-        const buf = await bookFile.arrayBuffer();
-        pdfDoc = await pdfjsLib.getDocument({
-          data: buf,
-          cMapUrl: PDFJS_CMAP_URL,
-          cMapPacked: true,
-        }).promise;
-      } else {
-        setBookProgress('جاري جلب الملف المرفوع مسبقاً من Supabase Storage...');
-        const signed = await fetchSignedPreviewUrlByFileId(selectedBookLibraryFileId);
-        sourceStorageKey = signed.storageKey || null;
-        sourceFileId = selectedBookLibraryFileId;
-        sourceFileName = signed.fileName || 'library-textbook.pdf';
-        setBookProgressPct(25);
-        pdfDoc = await pdfjsLib.getDocument({
-          url: signed.url,
-          cMapUrl: PDFJS_CMAP_URL,
-          cMapPacked: true,
-        }).promise;
-      }
-
-      const start = Math.max(1, Math.min(pageStart, pdfDoc.numPages));
-      const end = Math.max(start, Math.min(pageEnd, pdfDoc.numPages));
-      const total = end - start + 1;
-
-      const totals = {
-        insertedUnits: 0,
-        insertedSets: 0,
-        insertedExercises: 0,
-        insertedChunks: 0,
-      };
-
-      // Send 2 rendered page images per request to stay safely under Vercel 4.5MB limit & timeout
-      const BATCH_SIZE = 2;
-      for (let p = start; p <= end; p += BATCH_SIZE) {
-        const batchNums: number[] = [];
-        const renderedPages: RenderedPagePayload[] = [];
-        const batchEnd = Math.min(end, p + BATCH_SIZE - 1);
-
-        for (let pageNum = p; pageNum <= batchEnd; pageNum++) {
-          batchNums.push(pageNum);
-          setBookProgress(`جاري تصيير الصفحة ${pageNum} من ${end} بدقة عالية للرؤية...`);
-          const page = await pdfDoc.getPage(pageNum);
-          const img = await renderPdfPageToOptimizedImage(page, {
-            targetScale: 1.5,
-            maxDimensionPx: 1450,
-            jpegQuality: 0.84,
-          });
-          renderedPages.push({
-            pageNumber: pageNum,
-            mimeType: img.mimeType,
-            dataBase64: img.dataUrl,
-          });
-        }
-
-        setBookProgress(`جاري التفكيك البصري الذكي للصفحات ${batchNums.join('–')}...`);
-        const res = await ingestTextbookBatch({
-          textbookId,
-          fileId: sourceFileId,
-          storageKey: sourceStorageKey,
-          sourceStorageKey,
-          sourceFileName,
-          pageStart: batchNums[0],
-          pageEnd: batchNums[batchNums.length - 1],
-          pages: renderedPages,
+      } else if (editingKind === 'chunk') {
+        await updateHybridItem('chunk', editingId, {
+          title: editDraft.title,
+          content_markdown: editDraft.content_markdown,
+          block_type: editDraft.block_type,
+          unit_id: editDraft.unit_id,
+          status: overrideStatus || editDraft.status,
         });
-
-        totals.insertedUnits += res.summary.insertedUnits;
-        totals.insertedSets += res.summary.insertedSets;
-        totals.insertedExercises += res.summary.insertedExercises;
-        totals.insertedChunks += res.summary.insertedChunks;
-
-        const doneCount = batchEnd - start + 1;
-        setBookProgressPct(Math.round(45 + (doneCount / total) * 55));
+      } else if (editingKind === 'flashcard') {
+        await updateHybridItem('flashcard', editingId, {
+          front_prompt: editDraft.front_prompt,
+          back_content: editDraft.back_content,
+          back_latex: editDraft.back_latex,
+          example: editDraft.example,
+          unit_id: editDraft.unit_id,
+          status: overrideStatus || editDraft.status,
+        });
       }
-
-      await (pdfDoc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-      setBookSummary(totals);
-      setBookProgress('اكتمل التفكيك البصري للكتاب! راجع المقاطع والتمارين في تبويب التدقيق.');
-      setBookProgressPct(100);
+      setEditingKind(null);
+      setEditingId(null);
+      showToast('success', overrideStatus === 'published' ? 'تم الحفظ والنشر.' : 'تم حفظ التعديل.');
+      await loadReview(chapterUnitId, textbookId);
     } catch (err: any) {
-      setBookError(err?.message || 'حدث خطأ أثناء تفكيك الكتاب بصرياً.');
+      showToast('error', err?.message || 'تعذر حفظ التعديلات.');
     } finally {
-      setBookRunning(false);
+      setSavingEdit(false);
     }
   };
 
-  const handleStartSolutionsIngestion = async () => {
-    if (!textbookId) {
-      setSolError('يرجى اختيار الكتاب أولاً.');
-      return;
-    }
-    if (!solutionFiles.length && !selectedSolLibraryFileId) {
-      setSolError('يرجى اختيار ملف PDF/صور للحلول أو تحديد ملف مرفوع مسبقاً من المكتبة.');
-      return;
-    }
-
-    setSolRunning(true);
-    setSolError(null);
-    setSolSummary(null);
-    setSolMatches([]);
-    setSolProgress('جاري تجهيز ملف الحلول...');
-
-    const aggSummary = {
-      solutionsExtracted: 0,
-      matchedCount: 0,
-      createdExtraExercises: 0,
-      verifiedCount: 0,
-      flaggedCount: 0,
-      pendingCount: 0,
-    };
-    const allMatches: SolutionIngestMatchItem[] = [];
-
-    const processRenderedPages = async (
-      renderedPages: RenderedPagePayload[],
-      meta: { fileId: string | null; storageKey: string | null; fileName: string }
-    ) => {
-      for (let i = 0; i < renderedPages.length; i += 2) {
-        const slice = renderedPages.slice(i, i + 2);
-        setSolProgress(`جاري تفكيك ومطابقة الحلول (صفحات ${slice.map((p) => p.pageNumber).join('، ')})...`);
-        const res = await ingestSolutionsBatch({
-          textbookId,
-          unitId: targetUnitId || null,
-          fileId: meta.fileId,
-          storageKey: meta.storageKey,
-          sourceStorageKey: meta.storageKey,
-          sourceFileName: meta.fileName,
-          pageStart: slice[0]?.pageNumber,
-          pageEnd: slice[slice.length - 1]?.pageNumber,
-          pages: slice,
-        });
-
-        aggSummary.solutionsExtracted += res.summary.solutionsExtracted;
-        aggSummary.matchedCount += res.summary.matchedCount;
-        aggSummary.createdExtraExercises += res.summary.createdExtraExercises;
-        aggSummary.verifiedCount += res.summary.verifiedCount;
-        aggSummary.flaggedCount += res.summary.flaggedCount;
-        aggSummary.pendingCount += res.summary.pendingCount;
-        allMatches.push(...(res.results || []));
-      }
-    };
-
+  const handleQuickPublishItem = async (
+    kind: 'chunk' | 'exercise' | 'flashcard',
+    id: string
+  ) => {
     try {
-      if (selectedSolLibraryFileId && !solutionFiles.length) {
-        const signed = await fetchSignedPreviewUrlByFileId(selectedSolLibraryFileId);
-        const doc = await pdfjsLib.getDocument({
-          url: signed.url,
-          cMapUrl: PDFJS_CMAP_URL,
-          cMapPacked: true,
-        }).promise;
-        const limit = Math.min(doc.numPages, 12);
-        const renderedPages: RenderedPagePayload[] = [];
-        for (let pageNum = 1; pageNum <= limit; pageNum++) {
-          setSolProgress(`جاري تصيير صفحة الحلول ${pageNum} من ${limit}...`);
-          const page = await doc.getPage(pageNum);
-          const img = await renderPdfPageToOptimizedImage(page, {
-            targetScale: 1.5,
-            maxDimensionPx: 1450,
-            jpegQuality: 0.85,
-          });
-          renderedPages.push({
-            pageNumber: pageNum,
-            mimeType: img.mimeType,
-            dataBase64: img.dataUrl,
-          });
-        }
-        await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-        await processRenderedPages(renderedPages, {
-          fileId: selectedSolLibraryFileId,
-          storageKey: signed.storageKey || null,
-          fileName: signed.fileName || 'library-solutions.pdf',
-        });
-      }
-
-      for (const file of solutionFiles) {
-        const uploaded = await uploadStudioFile({
-          file,
-          textbookId,
-          subjectName: selectedSubject?.title || 'الرياضيات (السادس العلمي)',
-          category: 'solutions',
-          onProgress: (prog) => setSolProgress(`${file.name}: ${prog.stageLabel} (${prog.percent}%)`),
-        });
-        void loadLibraryPdfs();
-
-        const renderedPages: RenderedPagePayload[] = [];
-        if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-          const buf = await file.arrayBuffer();
-          const doc = await pdfjsLib.getDocument({
-            data: buf,
-            cMapUrl: PDFJS_CMAP_URL,
-            cMapPacked: true,
-          }).promise;
-          const limit = Math.min(doc.numPages, 12);
-          for (let pageNum = 1; pageNum <= limit; pageNum++) {
-            setSolProgress(`جاري تصيير صفحة الحلول ${pageNum} من ${limit}...`);
-            const page = await doc.getPage(pageNum);
-            const img = await renderPdfPageToOptimizedImage(page, {
-              targetScale: 1.5,
-              maxDimensionPx: 1450,
-              jpegQuality: 0.85,
-            });
-            renderedPages.push({
-              pageNumber: pageNum,
-              mimeType: img.mimeType,
-              dataBase64: img.dataUrl,
-            });
-          }
-          await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
-        } else {
-          const dataUrl = await fileToDataUrl(file);
-          const mime =
-            file.type === 'image/png' || file.type === 'image/webp' ? file.type : 'image/jpeg';
-          renderedPages.push({
-            pageNumber: renderedPages.length + 1,
-            mimeType: mime,
-            dataBase64: dataUrl,
-          });
-        }
-
-        await processRenderedPages(renderedPages, {
-          fileId: uploaded.fileId,
-          storageKey: uploaded.storageKey,
-          fileName: file.name,
-        });
-      }
-
-      setSolSummary(aggSummary);
-      setSolMatches(allMatches);
-      setSolProgress('اكتملت عملية التفكيك والمطابقة التلقائية والفحص الرمزي.');
+      await updateHybridItem(kind, id, { status: 'published' });
+      showToast('success', 'تم اعتماد العنصر ونشره.');
+      await loadReview(chapterUnitId, textbookId);
     } catch (err: any) {
-      setSolError(err?.message || 'تعذر تفكيك ومطابقة ملف الحلول.');
-    } finally {
-      setSolRunning(false);
+      showToast('error', err?.message || 'تعذر نشر العنصر.');
     }
   };
 
-  const handleEntityCreated = async (kind: AddEntityKind, created: any) => {
-    await loadCatalog(true);
-    const id = created?.id;
-    if (!id) return;
-    if (kind === 'stage') {
-      setStageId(id);
-      setGradeId('');
-      setSubjectId('');
-      setTextbookId('');
-    } else if (kind === 'grade') {
-      setGradeId(id);
-      setSubjectId('');
-      setTextbookId('');
-    } else if (kind === 'subject') {
-      setSubjectId(id);
-      setTextbookId('');
-    } else if (kind === 'textbook') {
-      setTextbookId(id);
+  const handleDeleteItem = async (kind: 'chunk' | 'exercise' | 'flashcard', id: string) => {
+    try {
+      await deleteHybridItem(kind, id);
+      showToast('success', 'تم حذف العنصر بنجاح.');
+      await loadReview(chapterUnitId, textbookId);
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر حذف العنصر.');
     }
   };
+
+  const handleGenerateChapterSummary = async () => {
+    if (!chapterUnitId || chapterUnitId === 'auto') {
+      showToast('error', 'اختر فصلاً محدداً من القائمة العلوية لتوليد ملخصه.');
+      return;
+    }
+    setGeneratingSummary(true);
+    try {
+      const res = await generateHybridChapterSummary(chapterUnitId);
+      setSummaryMarkdown(res.summary);
+      setSummaryModelUsed(res.modelUsed);
+      showToast('success', `تم توليد ملخص الفصل عبر ${res.modelUsed}.`);
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر توليد ملخص الفصل.');
+    } finally {
+      setGeneratingSummary(false);
+    }
+  };
+
+  const handlePublishChapter = async () => {
+    if (!textbookId) return;
+    setPublishingChapter(true);
+    try {
+      const res = await publishHybridChapter({
+        chapterUnitId: chapterUnitId !== 'auto' ? chapterUnitId : undefined,
+        textbookId,
+      });
+      showToast(
+        'success',
+        `تم نشر ${res.publishedUnits} وحدة و${res.publishedExercises || 0} سؤالاً للطلاب.`
+      );
+      await loadReview(chapterUnitId, textbookId);
+      await loadUnits(textbookId);
+    } catch (err: any) {
+      showToast('error', err?.message || 'تعذر نشر الفصل.');
+    } finally {
+      setPublishingChapter(false);
+    }
+  };
+
+  const studySuitePreviewUrl =
+    textbookId && chapterUnitId && chapterUnitId !== 'auto'
+      ? `/curriculum/textbooks/${textbookId}?chapter=${encodeURIComponent(chapterUnitId)}`
+      : textbookId
+      ? `/curriculum/textbooks/${textbookId}`
+      : '/curriculum';
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#F8F7FC] p-4 font-tajawal text-[#1F1B30] sm:p-6 lg:p-8">
-      <div className="mx-auto max-w-[1400px] space-y-6">
-        {/* Header */}
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold text-[#6E63A8]">مِعيار · بوابة الرؤية الحاسوبية والتحقق الرمزي</p>
-            <h1 className="mt-0.5 font-cairo text-2xl font-bold text-[#231B42] sm:text-3xl">
-              استوديو استيعاب المناهج والتدقيق البصري
-            </h1>
-          </div>
+    <div dir="rtl" className="min-h-screen bg-[#F8F7FC] text-[#1E1A2E] pb-16">
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 left-5 z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium flex items-center gap-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
 
-          {textbookId ? (
-            <Link
-              to={`/curriculum/textbooks/${encodeURIComponent(textbookId)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[#E5E3F0] bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#4D3C82] hover:bg-[#FAF9FE]"
-            >
-              <span>معاينة صفحة الكتاب للطالب</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Link>
-          ) : null}
-        </header>
-
-        {/* Cascading Selector Bar: Stage -> Grade -> Subject -> Textbook */}
-        <section className="rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-4 shadow-[0_2px_12px_-4px_rgba(77,60,130,0.05)] sm:p-5 space-y-4">
-          {!loadingCatalog && (stages.length === 0 || !hasAnyTextbooksInCatalog) ? (
-            <div className="flex flex-col gap-3 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-2.5 text-sm text-[#5C3408]">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B9721B]" />
-                <div>
-                  <p className="font-bold">جداول الهيكل المنهجي في Supabase فارغة حالياً</p>
-                  <p className="mt-0.5 text-xs text-[#7A4A12]">
-                    اضغط الزر التالي لتهيئة المرحلة الإعدادية، الصف السادس العلمي، مادة الرياضيات، وكتاب الطبعة الثالثة عشرة تلقائياً.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={seedingDefault}
-                onClick={() => void handleSeedDefaultCurriculum()}
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#4D3C82] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#3E306B] disabled:opacity-60"
-              >
-                {seedingDefault ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4 text-[#F0B775]" />
-                )}
-                <span>تهيئة المنهج العراقي الافتراضي</span>
-              </button>
-            </div>
-          ) : null}
-
-          {seedFeedback ? (
-            <div
-              className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
-                seedFeedback.type === 'success'
-                  ? 'border-[#CFE7DA] bg-[#EFF8F3] text-[#1C5D3B]'
-                  : 'border-[#E8C5BF] bg-[#FDF2F0] text-[#9A3C2E]'
-              }`}
-            >
-              {seedFeedback.type === 'success' ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-              )}
-              <span>{seedFeedback.text}</span>
-            </div>
-          ) : null}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {/* Stage */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-semibold text-[#5E5875]">المرحلة</label>
-                <button
-                  type="button"
-                  onClick={() => setAddModalKind('stage')}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#4D3C82] hover:underline"
-                >
-                  <Plus className="h-3 w-3" /> إضافة
-                </button>
-              </div>
-              <select
-                value={stageId}
-                disabled={loadingCatalog}
-                onChange={(e) => {
-                  setStageId(e.target.value);
-                  setGradeId('');
-                  setSubjectId('');
-                  setTextbookId('');
-                }}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
-              >
-                <option value="">اختر المرحلة</option>
-                {stages.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Grade */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-semibold text-[#5E5875]">الصف</label>
-                <button
-                  type="button"
-                  disabled={!stageId}
-                  onClick={() => setAddModalKind('grade')}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-40"
-                >
-                  <Plus className="h-3 w-3" /> إضافة
-                </button>
-              </div>
-              <select
-                value={gradeId}
-                disabled={!stageId}
-                onChange={(e) => {
-                  setGradeId(e.target.value);
-                  setSubjectId('');
-                  setTextbookId('');
-                }}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none disabled:opacity-50"
-              >
-                <option value="">اختر الصف</option>
-                {grades.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Subject */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-semibold text-[#5E5875]">المادة</label>
-                <button
-                  type="button"
-                  onClick={() => setAddModalKind('subject')}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#4D3C82] hover:underline"
-                >
-                  <Plus className="h-3 w-3" /> إضافة
-                </button>
-              </div>
-              <select
-                value={subjectId}
-                onChange={(e) => {
-                  setSubjectId(e.target.value);
-                  setTextbookId('');
-                }}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
-              >
-                <option value="">اختر المادة</option>
-                {subjects.map((subj) => (
-                  <option key={subj.id} value={subj.id}>
-                    {subj.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Textbook */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-semibold text-[#5E5875]">الكتاب</label>
-                <button
-                  type="button"
-                  disabled={!subjectId}
-                  onClick={() => setAddModalKind('textbook')}
-                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-40"
-                >
-                  <Plus className="h-3 w-3" /> إضافة
-                </button>
-              </div>
-              <select
-                value={textbookId}
-                disabled={!subjectId}
-                onChange={(e) => setTextbookId(e.target.value)}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none disabled:opacity-50"
-              >
-                <option value="">اختر الكتاب</option>
-                {textbooks.map((tb) => (
-                  <option key={tb.id} value={tb.id}>
-                    {tb.title} {tb.edition_year ? `(${tb.edition_year})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </section>
-
-        {/* 3 Main Tabs */}
-        <nav className="flex flex-wrap gap-2 rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-1.5">
-          {[
-            { id: 'textbook' as const, label: 'رفع الكتاب وهيكلة الفهرس', icon: BookOpen },
-            { id: 'solutions' as const, label: 'رفع ملف الحلول والمطابقة التلقائية', icon: FileCheck2 },
-            { id: 'audit' as const, label: 'بوابة التدقيق والاعتماد', icon: ShieldCheck },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex flex-1 min-w-[200px] items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors ${
-                  active
-                    ? 'bg-[#4D3C82] text-white'
-                    : 'text-[#5E5875] hover:bg-[#F8F7FC] hover:text-[#231B42]'
-                }`}
-              >
-                <Icon className={`h-4 w-4 ${active ? 'text-[#F0B775]' : 'text-[#8B85C9]'}`} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Tab 1: Textbook Vision-OCR Extraction */}
-        {activeTab === 'textbook' ? (
-          <section className="rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-6 shadow-[0_2px_12px_-4px_rgba(77,60,130,0.05)]">
-            <div className="mb-5">
-              <h2 className="font-cairo text-lg font-bold text-[#231B42]">
-                استخراج الفهرس والتمارين بصرياً (Vision-OCR)
-              </h2>
-              <p className="mt-1 text-sm text-[#5E5875]">
-                تُصوَّر كل صفحة كصورة عالية الدقة وتُرسل إلى محرك الرؤية Gemini للحفاظ التام على الرموز مثل 27i والكسور والجذور.
-              </p>
-            </div>
-
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#D3CCE6] bg-[#FAF9FE] px-6 py-10 text-center transition-colors hover:border-[#8B85C9] hover:bg-[#F4F1FA]">
-              <FileUp className="mb-2.5 h-8 w-8 text-[#4D3C82]" />
-              <span className="font-cairo text-sm font-bold text-[#231B42]">
-                {bookFile ? bookFile.name : 'اسحب ملف PDF للكتاب هنا أو اضغط للاختيار (حتى 50MB)'}
-              </span>
-              <span className="mt-1 text-xs text-[#6B6682]">
-                {bookTotalPages > 0
-                  ? `تم اكتشاف ${bookTotalPages} صفحة داخل الملف`
-                  : 'يُرفع مباشرةً من الحاسبة إلى Supabase Storage ويُحفظ تلقائياً في المكتبة'}
-              </span>
-              <input
-                type="file"
-                accept="application/pdf"
-                className="sr-only"
-                onChange={(e) => void handleBookFileSelected(e.target.files?.[0] || null)}
-              />
-            </label>
-
-            <div className="mt-4">
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <label className="block text-xs font-semibold text-[#4A4561]">
-                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة (دون إعادة الرفع)
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void loadLibraryPdfs()}
-                  disabled={loadingLibrary}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingLibrary ? 'animate-spin' : ''}`} />
-                  <span>تحديث المكتبة</span>
-                </button>
-              </div>
-              <select
-                value={selectedBookLibraryFileId}
-                onChange={(e) => void handleBookLibrarySelected(e.target.value)}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
-              >
-                <option value="">
-                  {libraryPdfs.length > 0
-                    ? '-- اختر ملف PDF من مكتبة الملفات --'
-                    : '-- لا توجد ملفات PDF مرفوعة في المكتبة بعد --'}
-                </option>
-                {libraryPdfs.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.title} ({f.original_filename})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {!bookRunning && bookMissingReasons.length > 0 ? (
-              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] px-3.5 py-2.5 text-xs font-semibold text-[#5C3408]">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#B9721B]" />
-                <span>لبدء التفكيك البصري: {bookMissingReasons.join(' · ')}</span>
-              </div>
-            ) : null}
-
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">من صفحة</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={bookTotalPages || 999}
-                  value={pageStart}
-                  onChange={(e) => setPageStart(Math.max(1, Number(e.target.value || 1)))}
-                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm tabular-nums"
-                />
+      {/* Top Header & Smart Context Bar */}
+      <div className="bg-white border-b border-[#E7E3F3] sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#4D3C82] text-white flex items-center justify-center shadow-sm">
+                <Sparkles className="w-5 h-5" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#4A4561]">إلى صفحة</label>
-                <input
-                  type="number"
-                  min={pageStart}
-                  max={bookTotalPages || 999}
-                  value={pageEnd}
-                  onChange={(e) => setPageEnd(Math.max(pageStart, Number(e.target.value || pageStart)))}
-                  className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm tabular-nums"
-                />
+                <h1 className="text-lg sm:text-xl font-bold text-[#2D2352]">
+                  استوديو المناهج الذكي — مِعيار
+                </h1>
+                <p className="text-xs text-[#6B628A]">
+                  تقطيع محلي بالمتصفح (صفر تخزين PDF سحابي) • تصنيف تلقائي بالذكاء الاصطناعي • نشر فوري لوضع Quizlet
+                </p>
               </div>
-              <div className="flex items-end">
-                <button
-                  type="button"
-                  disabled={bookRunning || bookMissingReasons.length > 0}
-                  onClick={() => void handleStartTextbookIngestion()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#4D3C82] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3E306B] disabled:opacity-50"
+            </div>
+
+            {/* Gemini Health Probe Badge */}
+            <div className="flex items-center gap-2 flex-wrap">
+              {health ? (
+                <div
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 border ${
+                    health.ok
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                  title={health.detail || ''}
                 >
-                  {bookRunning ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                  {health.ok ? (
+                    <>
+                      <Wifi className="w-3.5 h-3.5" />
+                      <span>متصل: {health.activeModel}</span>
+                    </>
                   ) : (
-                    <ScanText className="h-4 w-4 text-[#F0B775]" />
+                    <>
+                      <WifiOff className="w-3.5 h-3.5" />
+                      <span>{health.errorCode || 'غير متصل'}</span>
+                    </>
                   )}
-                  <span>بدء التفكيك البصري الذكي</span>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={runHealthProbe}
+                disabled={checkingHealth}
+                className="px-3 py-1.5 rounded-lg border border-[#D8D2EB] bg-[#F8F7FC] hover:bg-[#EFEBF9] text-xs font-semibold text-[#4D3C82] flex items-center gap-1.5 transition"
+              >
+                {checkingHealth ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                فحص اتصال Gemini
+              </button>
+              <Link
+                to={studySuitePreviewUrl}
+                className="px-3 py-1.5 rounded-lg bg-[#4D3C82] hover:bg-[#3F306E] text-white text-xs font-semibold flex items-center gap-1.5 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                معاينة الطالب
+              </Link>
+            </div>
+          </div>
+
+          {/* Selectors row */}
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-5">
+              <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                الكتاب الدراسي
+              </label>
+              {loadingCatalog ? (
+                <div className="h-10 rounded-xl bg-[#F3F0FA] animate-pulse" />
+              ) : allTextbooks.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={handleSeedDefault}
+                  disabled={seedingDefault}
+                  className="w-full h-10 rounded-xl bg-[#F0B775] hover:bg-[#e5a862] text-[#2D2352] font-bold text-xs flex items-center justify-center gap-2 transition"
+                >
+                  {seedingDefault ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <BookOpen className="w-4 h-4" />
+                  )}
+                  تهيئة المنهج العراقي الافتراضي (رياضيات السادس العلمي)
                 </button>
-              </div>
+              ) : (
+                <select
+                  value={textbookId}
+                  onChange={(e) => setTextbookId(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-[#D8D2EB] bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B85C9]"
+                >
+                  {allTextbooks.map((tb) => (
+                    <option key={tb.id} value={tb.id}>
+                      {tb.title} — ({tb.subtitle})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
-            {bookRunning || bookProgressPct > 0 ? (
-              <div className="mt-5 space-y-2 rounded-xl border border-[#E5E3F0] bg-[#FAF9FE] p-4">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#4D3C82]">
-                  <span>{bookProgress}</span>
-                  <span className="tabular-nums">{bookProgressPct}%</span>
+            <div className="md:col-span-5">
+              <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                الفصل المستهدف
+              </label>
+              <select
+                value={chapterUnitId}
+                onChange={(e) => setChapterUnitId(e.target.value)}
+                disabled={!textbookId}
+                className="w-full h-10 rounded-xl border border-[#D8D2EB] bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B85C9]"
+              >
+                <option value="auto">✨ توزيع تلقائي على الفصول والمواضيع (AI)</option>
+                {chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.unit_code ? `[${ch.unit_code}] ` : ''}
+                    {ch.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="button"
+                onClick={() => setShowAddChapter(true)}
+                disabled={!textbookId}
+                className="w-full h-10 rounded-xl border border-[#4D3C82] text-[#4D3C82] hover:bg-[#F3F0FA] font-semibold text-xs flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                فصل جديد
+              </button>
+            </div>
+          </div>
+
+          {/* Tabs */}
+          <div className="mt-4 flex gap-2 border-t border-[#F0ECF8] pt-3 overflow-x-auto">
+            {[
+              { id: 'ingest' as StudioTab, label: '1. الرفع والتحليل التلقائي', icon: FileUp },
+              {
+                id: 'review' as StudioTab,
+                label: '2. المراجعة والتعديل جنباً إلى جنب',
+                icon: Edit3,
+              },
+              {
+                id: 'publish' as StudioTab,
+                label: '3. ملخص الفصل والنشر للطلاب',
+                icon: ShieldCheck,
+              },
+              ...(isAdmin
+                ? [
+                    {
+                      id: 'evolution' as StudioTab,
+                      label: '4. مركز التطوير والتعلّم الذاتي (AI)',
+                      icon: Brain,
+                    },
+                  ]
+                : []),
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
+                    active
+                      ? 'bg-[#4D3C82] text-white shadow-sm'
+                      : 'bg-[#F3F0FA] text-[#4D3C82] hover:bg-[#E7E1F6]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 mt-6">
+        {/* ==================== TAB 1: INGEST ==================== */}
+        {activeTab === 'ingest' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Upload Config Card */}
+              <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-[#2D2352]">
+                      محرك التحليل والتصنيف التلقائي (صفر تخزين PDF)
+                    </h2>
+                    <p className="text-xs text-[#6B628A] mt-0.5">
+                      يُقرأ الملف محلياً في متصفحك وتُرسل الصور المضغوطة فقط (1–2 صفحة/دفعة) إلى Gemini لتحليلها وتوزيعها في Supabase.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#FEF5E8] border border-[#F0B775] text-[#945B1A] text-[11px] font-bold shrink-0">
+                    لا يُرفع الـ PDF سحابياً
+                  </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-[#ECEAF4]">
-                  <div
-                    className="h-full rounded-full bg-[#4D3C82] transition-all duration-300"
-                    style={{ width: `${bookProgressPct}%` }}
+
+                {/* File dropzone */}
+                <label className="block border-2 border-dashed border-[#C7BFE3] hover:border-[#4D3C82] bg-[#FAF9FE] rounded-2xl p-6 text-center cursor-pointer transition">
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    className="hidden"
+                    disabled={isRunning}
+                    onChange={(e) => handleSelectLocalPdf(e.target.files?.[0] || null)}
+                  />
+                  <FileUp className="w-8 h-8 text-[#4D3C82] mx-auto mb-2" />
+                  {localFileName ? (
+                    <div>
+                      <p className="text-sm font-bold text-[#2D2352]">{localFileName}</p>
+                      <p className="text-xs text-[#6B628A] mt-1">
+                        {pdfPageCount} صفحة • {formatBytesCompact(localFileSize)} • جاهز للتقطيع المحلي
+                      </p>
+                    </div>
+                  ) : (
+                    <div>
+                      <p className="text-sm font-bold text-[#2D2352]">
+                        اضغط لاختيار أي ملف PDF من جهازك
+                      </p>
+                      <p className="text-xs text-[#6B628A] mt-1">
+                        يدعم الكتب المنهجية، الملازم الوزارية، أو الملفات المختلطة بأي حجم
+                      </p>
+                    </div>
+                  )}
+                </label>
+
+                {/* Options grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                      نوع الملف
+                    </label>
+                    <select
+                      value={fileHint}
+                      onChange={(e) => setFileHint(e.target.value as any)}
+                      disabled={isRunning}
+                      className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm bg-white"
+                    >
+                      <option value="auto">✨ اكتشاف تلقائي (منهجي / وزاري / مختلط)</option>
+                      <option value="textbook">📘 كتاب منهجي / شرح</option>
+                      <option value="ministerial">🏆 أسئلة وحلول وزارية</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                      حالة الحفظ
+                    </label>
+                    <select
+                      value={saveStatus}
+                      onChange={(e) => setSaveStatus(e.target.value as SmartSaveStatus)}
+                      disabled={isRunning}
+                      className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm bg-white"
+                    >
+                      <option value="draft">📝 مسودة للمراجعة قبل النشر (موصى به)</option>
+                      <option value="published">✅ نشر مباشر للطلاب</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                        من صفحة
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={Math.max(1, pdfPageCount)}
+                        value={pageStart}
+                        disabled={isRunning || !pdfPageCount}
+                        onChange={(e) => setPageStart(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                        إلى صفحة
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={Math.max(1, pdfPageCount)}
+                        value={pageEnd}
+                        disabled={isRunning || !pdfPageCount}
+                        onChange={(e) => setPageEnd(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                      عدد الصفحات في الدفعة الواحدة
+                    </label>
+                    <select
+                      value={batchSize}
+                      onChange={(e) => setBatchSize(Number(e.target.value) === 1 ? 1 : 2)}
+                      disabled={isRunning}
+                      className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm bg-white"
+                    >
+                      <option value={2}>صفحتان في الدفعة (متوازن وسريع)</option>
+                      <option value={1}>صفحة واحدة في الدفعة (الأكثر أماناً للدقة القصوى)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                    رابط تحميل الملف الأصلي من Telegram (اختياري)
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    placeholder="https://t.me/your_channel/123"
+                    value={telegramUrl}
+                    onChange={(e) => setTelegramUrl(e.target.value)}
+                    disabled={isRunning}
+                    className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm text-left"
+                  />
+                </div>
+
+                {/* Controls */}
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  {!isRunning ? (
+                    <button
+                      type="button"
+                      onClick={handleStartIngestion}
+                      disabled={!pdfPageCount || !textbookId}
+                      className="px-5 py-2.5 rounded-xl bg-[#4D3C82] hover:bg-[#3F306E] text-white font-bold text-sm flex items-center gap-2 shadow-sm transition disabled:opacity-50"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      بدء التحليل والتصنيف التلقائي
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !pauseRef.current;
+                          pauseRef.current = next;
+                          setIsPaused(next);
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-[#F0B775] text-[#2D2352] font-bold text-sm flex items-center gap-2"
+                      >
+                        {isPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                        {isPaused ? 'استئناف' : 'إيقاف مؤقت'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopRef.current = true;
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-sm flex items-center gap-2"
+                      >
+                        <Square className="w-4 h-4" />
+                        إيقاف نهائي
+                      </button>
+                    </>
+                  )}
+                  {failedBatchesCount > 0 && !isRunning && (
+                    <button
+                      type="button"
+                      onClick={handleRetryFailed}
+                      className="px-4 py-2.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 font-bold text-sm flex items-center gap-2"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      إعادة محاولة الفاشلة ({failedBatchesCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Live 6-category Counters & Progress */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-bold text-[#2D2352]">إحصائيات الاستخراج المباشرة</h3>
+                    {sessionDetectedType && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#EFEBF9] text-[#4D3C82] text-[11px] font-bold">
+                        {sessionDetectedType === 'ministerial'
+                          ? 'ملف وزاري'
+                          : sessionDetectedType === 'textbook'
+                          ? 'كتاب منهجي'
+                          : 'ملف مختلط'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {[
+                      { label: 'كتل الشرح والمفاهيم', value: sessionCounts.explanationBlocks, tone: 'bg-[#F3F0FA] text-[#4D3C82]' },
+                      { label: 'أمثلة الشرح المتدرّج', value: sessionCounts.explanationQuestions, tone: 'bg-indigo-50 text-indigo-700' },
+                      { label: 'أسئلة الواجبات', value: sessionCounts.homeworkQuestions, tone: 'bg-sky-50 text-sky-700' },
+                      { label: 'اختبارات ووزاريات', value: sessionCounts.examQuestions + sessionCounts.ministerialQuestions, tone: 'bg-amber-50 text-amber-800' },
+                      { label: 'أخطاء شائعة', value: sessionCounts.commonMistakesExtracted, tone: 'bg-orange-50 text-orange-700' },
+                      { label: 'بطاقات Quizlet', value: sessionCounts.flashcardsCreated, tone: 'bg-emerald-50 text-emerald-700' },
+                    ].map((stat) => (
+                      <div key={stat.label} className={`rounded-xl p-3 ${stat.tone}`}>
+                        <div className="text-2xl font-extrabold">{stat.value}</div>
+                        <div className="text-[11px] font-semibold opacity-85 mt-0.5">{stat.label}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 text-xs text-[#6B628A] flex items-center justify-between">
+                    <span>فصول جديدة: {sessionCounts.chaptersCreated}</span>
+                    <span>دروس جديدة: {sessionCounts.lessonsCreated}</span>
+                    <span>حلول موثّقة: {sessionCounts.solutionsCreated}</span>
+                  </div>
+                </div>
+
+                {/* Progress Bar */}
+                {(batches.length > 0 || statusMessage) && (
+                  <div className="bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#2D2352]">
+                      <span>تقدّم الدفعات</span>
+                      <span>{progressPct}%</span>
+                    </div>
+                    <div className="w-full h-2.5 bg-[#EFEBF9] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#4D3C82] transition-all duration-300"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    {statusMessage && (
+                      <p className="text-xs text-[#59507A] flex items-center gap-1.5">
+                        {isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                        <span>{statusMessage}</span>
+                      </p>
+                    )}
+
+                    {/* Per-batch status pills */}
+                    {batches.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 max-h-40 overflow-y-auto">
+                        {batches.map((b) => (
+                          <span
+                            key={b.id}
+                            title={b.errorMessage || b.modelUsed || ''}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 ${
+                              b.status === 'done'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                : b.status === 'running'
+                                ? 'bg-[#EFEBF9] border-[#8B85C9] text-[#4D3C82]'
+                                : b.status === 'failed'
+                                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                : 'bg-gray-50 border-gray-200 text-gray-500'
+                            }`}
+                          >
+                            {b.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>ص {b.pages.join('-')}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Structured Error Diagnostic Banner (Never Swallowed) */}
+                {lastError && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs text-rose-900 space-y-2">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        {lastError.code ? `[${lastError.code}] ` : ''}
+                        {lastError.message}
+                      </span>
+                    </div>
+                    {lastError.detail && (
+                      <p dir="ltr" className="text-[11px] bg-white/70 rounded-lg p-2 font-mono break-all text-left">
+                        {lastError.detail}
+                      </p>
+                    )}
+                    {lastError.attemptedModels && lastError.attemptedModels.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-semibold text-[11px]">النماذج التي تمت تجربتها:</div>
+                        {lastError.attemptedModels.map((am, idx) => (
+                          <div
+                            key={`${am.model}-${idx}`}
+                            dir="ltr"
+                            className="text-[10px] font-mono bg-white/60 px-2 py-1 rounded text-left"
+                          >
+                            {am.model} → {am.status ?? am.code ?? 'ERR'}: {am.message}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 2: REVIEW SIDE-BY-SIDE ==================== */}
+        {activeTab === 'review' && (
+          <div className="space-y-5">
+            {/* Filters */}
+            <div className="bg-white rounded-2xl border border-[#E7E3F3] p-4 shadow-sm flex flex-wrap items-center gap-3 justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={reviewStatusFilter}
+                  onChange={(e) => setReviewStatusFilter(e.target.value as any)}
+                  className="h-9 rounded-lg border border-[#D8D2EB] px-3 text-xs font-semibold"
+                >
+                  <option value="all">كل الحالات</option>
+                  <option value="draft">مسودة فقط</option>
+                  <option value="published">منشور فقط</option>
+                </select>
+                <select
+                  value={reviewCategoryFilter}
+                  onChange={(e) => setReviewCategoryFilter(e.target.value as ReviewCategoryFilter)}
+                  className="h-9 rounded-lg border border-[#D8D2EB] px-3 text-xs font-semibold"
+                >
+                  <option value="all">كل الفئات</option>
+                  <option value="chunks">كتل الشرح والمفاهيم</option>
+                  <option value="explanation">أسئلة الشرح المتدرّج</option>
+                  <option value="homework">واجبات وتدريبات</option>
+                  <option value="exam">بنك الاختبارات</option>
+                  <option value="ministerial">وزاريات فقط</option>
+                  <option value="mistakes">أخطاء شائعة</option>
+                  <option value="flashcards">بطاقات Quizlet</option>
+                </select>
+                <select
+                  value={reviewLessonFilter}
+                  onChange={(e) => setReviewLessonFilter(e.target.value)}
+                  className="h-9 rounded-lg border border-[#D8D2EB] px-3 text-xs font-semibold"
+                >
+                  <option value="all">كل الدروس</option>
+                  {(reviewData?.units || [])
+                    .filter((u) => u.unit_type !== 'chapter')
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.title}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadReview(chapterUnitId, textbookId)}
+                disabled={loadingReview}
+                className="h-9 px-3 rounded-lg bg-[#F3F0FA] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5"
+              >
+                {loadingReview ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                تحديث
+              </button>
+            </div>
+
+            {loadingReview && !reviewData ? (
+              <div className="bg-white rounded-2xl p-12 text-center text-[#6B628A]">
+                <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                جارٍ تحميل العناصر المستخرجة...
+              </div>
+            ) : !reviewData ||
+              (filteredReview.chunks.length === 0 &&
+                filteredReview.exercises.length === 0 &&
+                filteredReview.flashcards.length === 0) ? (
+              <div className="bg-white rounded-2xl border border-[#E7E3F3] p-12 text-center text-[#6B628A]">
+                لا توجد عناصر مطابقة للفلتر الحالي في هذا الفصل.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Exercises */}
+                {filteredReview.exercises.map((ex) => {
+                  const thumb = ex.source_page_number
+                    ? pageThumbnails[ex.source_page_number]
+                    : undefined;
+                  return (
+                    <div
+                      key={ex.id}
+                      className="bg-white rounded-2xl border border-[#E7E3F3] p-4 shadow-sm grid grid-cols-1 lg:grid-cols-12 gap-4"
+                    >
+                      <div className={thumb ? 'lg:col-span-8 space-y-3' : 'lg:col-span-12 space-y-3'}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                            <span
+                              className={`px-2 py-0.5 rounded-full ${
+                                ex.status === 'published'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {ex.status === 'published' ? 'منشور' : 'مسودة'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#EFEBF9] text-[#4D3C82]">
+                              {ex.track === 'explanation'
+                                ? 'شرح متدرّج'
+                                : ex.track === 'exam'
+                                ? 'اختبار'
+                                : 'واجب'}
+                            </span>
+                            {ex.is_ministerial && (
+                              <span className="px-2 py-0.5 rounded-full bg-[#FEF5E8] text-[#945B1A] border border-[#F0B775]">
+                                وزاري {ex.source_year || ''}
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">
+                              {ex.lesson_title} • ص {ex.source_page_number || '-'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditExercise(ex)}
+                              className="px-2.5 py-1 rounded-lg bg-[#F3F0FA] hover:bg-[#E7E1F6] text-[#4D3C82] text-xs font-bold flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              تعديل
+                            </button>
+                            {ex.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickPublishItem('exercise', ex.id)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                              >
+                                نشر
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem('exercise', ex.id)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="text-sm text-[#1E1A2E] leading-relaxed">
+                          <MathMarkdown content={ex.statement} />
+                        </div>
+                        {ex.solution && (
+                          <div className="bg-[#FAF9FE] border border-[#E7E3F3] rounded-xl p-3 space-y-2">
+                            <div className="text-xs font-bold text-[#4D3C82]">
+                              {ex.solution.method_title}
+                              {ex.solution.final_answer ? ` — الجواب: ` : ''}
+                            </div>
+                            {ex.solution.final_answer && (
+                              <div className="text-sm font-semibold text-emerald-800">
+                                <MathMarkdown content={ex.solution.final_answer} />
+                              </div>
+                            )}
+                            {ex.solution.common_mistake && (
+                              <div className="text-xs bg-orange-50 border border-orange-200 text-orange-800 rounded-lg p-2">
+                                <strong>خطأ شائع: </strong>
+                                <MathMarkdown content={ex.solution.common_mistake} />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {thumb && (
+                        <div className="lg:col-span-4 border-r border-[#F0ECF8] pr-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-[#6B628A]">
+                              الصورة الأصلية — ص {ex.source_page_number}
+                            </span>
+                            {ex.source_page_number && (
+                              <button
+                                type="button"
+                                onClick={() => handleReanalyzeSinglePage(ex.source_page_number!)}
+                                disabled={reanalyzingPage === ex.source_page_number}
+                                className="text-[11px] font-bold text-[#4D3C82] hover:underline flex items-center gap-1"
+                              >
+                                {reanalyzingPage === ex.source_page_number ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3 h-3" />
+                                )}
+                                إعادة تحليل الصفحة
+                              </button>
+                            )}
+                          </div>
+                          <img
+                            src={thumb}
+                            alt={`صفحة ${ex.source_page_number}`}
+                            className="w-full rounded-xl border border-[#E7E3F3] object-contain max-h-72 bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Source Chunks & Common Mistakes */}
+                {filteredReview.chunks.map((ch) => {
+                  const thumb = ch.page_number ? pageThumbnails[ch.page_number] : undefined;
+                  const isMistake = ch.metadata?.kind === 'common_mistake';
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`rounded-2xl border p-4 shadow-sm grid grid-cols-1 lg:grid-cols-12 gap-4 ${
+                        isMistake ? 'bg-orange-50/50 border-orange-200' : 'bg-white border-[#E7E3F3]'
+                      }`}
+                    >
+                      <div className={thumb ? 'lg:col-span-8 space-y-2' : 'lg:col-span-12 space-y-2'}>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 text-[11px] font-bold">
+                            <span
+                              className={`px-2 py-0.5 rounded-full ${
+                                ch.status === 'published'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {ch.status === 'published' ? 'منشور' : 'مسودة'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#EFEBF9] text-[#4D3C82]">
+                              {isMistake ? 'خطأ شائع' : ch.block_type}
+                            </span>
+                            <span className="text-[#6B628A]">ص {ch.page_number || '-'}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditChunk(ch)}
+                              className="px-2.5 py-1 rounded-lg bg-[#F3F0FA] text-[#4D3C82] text-xs font-bold"
+                            >
+                              تعديل
+                            </button>
+                            {ch.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickPublishItem('chunk', ch.id)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                              >
+                                نشر
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem('chunk', ch.id)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {ch.title && <h4 className="text-sm font-bold text-[#2D2352]">{ch.title}</h4>}
+                        <div className="text-sm">
+                          <MathMarkdown content={ch.content_markdown} />
+                        </div>
+                      </div>
+                      {thumb && (
+                        <div className="lg:col-span-4 border-r border-[#F0ECF8] pr-3 space-y-2">
+                          <img
+                            src={thumb}
+                            alt={`صفحة ${ch.page_number}`}
+                            className="w-full rounded-xl border border-[#E7E3F3] max-h-60 object-contain bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Flashcards */}
+                {filteredReview.flashcards.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredReview.flashcards.map((fc) => (
+                      <div
+                        key={fc.id}
+                        className="bg-white rounded-2xl border border-[#E7E3F3] p-4 shadow-sm space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                            بطاقة Quizlet • {fc.status === 'published' ? 'منشورة' : 'مسودة'}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditFlashcard(fc)}
+                              className="px-2 py-0.5 rounded bg-[#F3F0FA] text-[#4D3C82]"
+                            >
+                              تعديل
+                            </button>
+                            {fc.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickPublishItem('flashcard', fc.id)}
+                                className="px-2 py-0.5 rounded bg-emerald-600 text-white"
+                              >
+                                نشر
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem('flashcard', fc.id)}
+                              className="p-1 text-rose-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="text-sm font-bold text-[#2D2352]">
+                          <MathMarkdown content={fc.front_prompt} />
+                        </div>
+                        <div className="text-xs text-[#59507A] border-t border-[#F0ECF8] pt-2">
+                          <MathMarkdown content={fc.back_content} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== TAB 3: SUMMARY & PUBLISH ==================== */}
+        {activeTab === 'publish' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm space-y-4">
+                <h2 className="text-base font-bold text-[#2D2352]">جاهزية الفصل للنشر للطلاب</h2>
+                {reviewData ? (
+                  <div className="space-y-2 text-xs">
+                    {[
+                      { label: 'الدروس والمواضيع', count: reviewData.counts.lessons },
+                      { label: 'كتل الشرح والمفاهيم', count: reviewData.counts.chunks },
+                      { label: 'الشرح المتدرّج والأمثلة', count: reviewData.counts.explanationQuestions },
+                      { label: 'واجبات وتدريبات الطالب', count: reviewData.counts.homeworkQuestions },
+                      { label: 'بنك الاختبارات والوزاريات', count: reviewData.counts.examQuestions + reviewData.counts.ministerialQuestions },
+                      { label: 'الأخطاء الشائعة (الرادار)', count: reviewData.counts.commonMistakes },
+                      { label: 'بطاقات Quizlet التفاعلية', count: reviewData.counts.flashcards },
+                    ].map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAF9FE] border border-[#EFEBF9]"
+                      >
+                        <span className="font-semibold text-[#2D2352]">{row.label}</span>
+                        <span
+                          className={`font-bold px-2 py-0.5 rounded-full ${
+                            row.count > 0
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-gray-100 text-gray-500'
+                          }`}
+                        >
+                          {row.count}
+                        </span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between pt-2 text-[11px] font-bold">
+                      <span className="text-amber-700">مسودات بانتظار النشر: {reviewData.counts.drafts}</span>
+                      <span className="text-emerald-700">منشور حالياً: {reviewData.counts.published}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-6 text-center text-xs text-[#6B628A]">
+                    {loadingReview ? 'جارٍ فحص الجاهزية...' : 'اختر كتاباً وفصلاً لعرض الجاهزية.'}
+                  </div>
+                )}
+
+                <div className="space-y-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleGenerateChapterSummary}
+                    disabled={generatingSummary || !chapterUnitId || chapterUnitId === 'auto'}
+                    className="w-full py-2.5 rounded-xl bg-[#F0B775] hover:bg-[#e5a862] text-[#2D2352] font-bold text-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
+                  >
+                    {generatingSummary ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    توليد ملخص الفصل وخريطة الوزاريات
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePublishChapter}
+                    disabled={publishingChapter || !textbookId}
+                    className="w-full py-2.5 rounded-xl bg-[#4D3C82] hover:bg-[#3F306E] text-white font-bold text-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
+                  >
+                    {publishingChapter ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    اعتماد ونشر الفصل كاملاً للطلاب
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold text-[#2D2352]">ملخص الفصل وخريطة الوزاريات</h2>
+                  {summaryModelUsed && (
+                    <span className="text-[11px] font-semibold text-[#6B628A]">
+                      {summaryModelUsed}
+                    </span>
+                  )}
+                </div>
+                {summaryMarkdown ? (
+                  <div className="bg-[#FAF9FE] border border-[#E7E3F3] rounded-xl p-4 text-sm leading-relaxed">
+                    <MathMarkdown content={summaryMarkdown} />
+                  </div>
+                ) : (
+                  <div className="bg-[#FAF9FE] border border-dashed border-[#D8D2EB] rounded-xl p-10 text-center text-xs text-[#6B628A]">
+                    اختر فصلاً محدداً واضغط «توليد ملخص الفصل وخريطة الوزاريات» لإنشاء خلاصة مركّزة تظهر تلقائياً في صفحة الطالب.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 4: AI EVOLUTION (ADMIN ONLY) ==================== */}
+        {isAdmin && activeTab === 'evolution' && (
+          <StudioEvolutionTab textbookId={textbookId} />
+        )}
+      </div>
+
+      {/* Add Chapter Modal */}
+      {showAddChapter && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateChapter}
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#2D2352]">إضافة فصل جديد</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddChapter(false)}
+                className="p-1 rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#4D3C82] mb-1">اسم الفصل</label>
+              <input
+                required
+                value={newChapterTitle}
+                onChange={(e) => setNewChapterTitle(e.target.value)}
+                placeholder="مثال: الفصل الثاني — القطوع المخروطية"
+                className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#4D3C82] mb-1">
+                رمز الفصل (اختياري)
+              </label>
+              <input
+                value={newChapterCode}
+                onChange={(e) => setNewChapterCode(e.target.value)}
+                placeholder="CH2"
+                className="w-full h-10 rounded-xl border border-[#D8D2EB] px-3 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddChapter(false)}
+                className="px-4 py-2 rounded-xl border border-[#D8D2EB] text-xs font-semibold"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={creatingChapter}
+                className="px-4 py-2 rounded-xl bg-[#4D3C82] text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                {creatingChapter && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                إنشاء الفصل
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Inline Edit Modal */}
+      {editingKind && editingId && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl space-y-4 my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#F0ECF8] pb-3">
+              <h3 className="text-base font-bold text-[#2D2352]">
+                تعديل {editingKind === 'exercise' ? 'السؤال والحل' : editingKind === 'flashcard' ? 'البطاقة التعليمية' : 'كتلة الشرح'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingKind(null)}
+                className="p-1 rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {editingKind === 'exercise' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="font-semibold text-[#4D3C82] block mb-1">المسار</label>
+                    <select
+                      value={editDraft.track}
+                      onChange={(e) => setEditDraft({ ...editDraft, track: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2"
+                    >
+                      <option value="explanation">شرح متدرّج</option>
+                      <option value="homework">واجب منزلي</option>
+                      <option value="exam">اختبار</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#4D3C82] block mb-1">الصعوبة</label>
+                    <select
+                      value={editDraft.difficulty}
+                      onChange={(e) => setEditDraft({ ...editDraft, difficulty: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2"
+                    >
+                      <option value="easy">سهل</option>
+                      <option value="medium">متوسط</option>
+                      <option value="hard">صعب</option>
+                      <option value="very_hard">متقدم جداً</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#4D3C82] block mb-1">المصدر</label>
+                    <select
+                      value={editDraft.origin}
+                      onChange={(e) => setEditDraft({ ...editDraft, origin: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2"
+                    >
+                      <option value="textbook">منهجي</option>
+                      <option value="ministerial">وزاري</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">نص السؤال (Markdown + LaTeX)</label>
+                  <textarea
+                    rows={3}
+                    value={editDraft.statement}
+                    onChange={(e) => setEditDraft({ ...editDraft, statement: e.target.value })}
+                    className="w-full rounded-xl border border-[#D8D2EB] p-2.5 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-semibold text-[#4D3C82] block mb-1">الجواب النهائي</label>
+                    <input
+                      value={editDraft.final_answer}
+                      onChange={(e) => setEditDraft({ ...editDraft, final_answer: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#4D3C82] block mb-1">الخطأ الشائع</label>
+                    <input
+                      value={editDraft.common_mistake}
+                      onChange={(e) => setEditDraft({ ...editDraft, common_mistake: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2.5"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">خطوات الحل (JSON)</label>
+                  <textarea
+                    dir="ltr"
+                    rows={6}
+                    value={editDraft.stepsJson}
+                    onChange={(e) => setEditDraft({ ...editDraft, stepsJson: e.target.value })}
+                    className="w-full rounded-xl border border-[#D8D2EB] p-2.5 font-mono text-[11px] text-left"
                   />
                 </div>
               </div>
-            ) : null}
+            )}
 
-            {bookError ? (
-              <p className="mt-4 rounded-xl border border-[#E8C5BF] bg-[#FDF2F0] px-4 py-3 text-sm text-[#9A3C2E]">
-                {bookError}
-              </p>
-            ) : null}
-
-            {bookSummary ? (
-              <div className="mt-5 rounded-2xl border border-[#CFE7DA] bg-[#EFF8F3] p-5">
-                <div className="mb-3 flex items-center gap-2 text-sm font-bold text-[#1C5D3B]">
-                  <CheckCircle2 className="h-5 w-5" />
-                  <span>تمت هيكلة الكتاب بنجاح</span>
+            {editingKind === 'chunk' && (
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">العنوان</label>
+                  <input
+                    value={editDraft.title}
+                    onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2.5"
+                  />
                 </div>
-                <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-4 tabular-nums">
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-xl font-bold text-[#231B42]">
-                      {bookSummary.insertedUnits}
-                    </span>
-                    <span className="text-xs text-[#6B6682]">فصول / دروس</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-xl font-bold text-[#231B42]">
-                      {bookSummary.insertedSets}
-                    </span>
-                    <span className="text-xs text-[#6B6682]">مجموعات تمارين</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-xl font-bold text-[#231B42]">
-                      {bookSummary.insertedExercises}
-                    </span>
-                    <span className="text-xs text-[#6B6682]">تمارين</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-xl font-bold text-[#231B42]">
-                      {bookSummary.insertedChunks}
-                    </span>
-                    <span className="text-xs text-[#6B6682]">مقاطع للمراجعة</span>
-                  </div>
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">المحتوى (Markdown + LaTeX)</label>
+                  <textarea
+                    rows={7}
+                    value={editDraft.content_markdown}
+                    onChange={(e) => setEditDraft({ ...editDraft, content_markdown: e.target.value })}
+                    className="w-full rounded-xl border border-[#D8D2EB] p-2.5 text-sm"
+                  />
                 </div>
               </div>
-            ) : null}
-          </section>
-        ) : null}
+            )}
 
-        {/* Tab 2: Solutions Upload & Auto-Matcher */}
-        {activeTab === 'solutions' ? (
-          <section className="rounded-2xl border border-[#E5E3F0] bg-[#FFFFFF] p-6 shadow-[0_2px_12px_-4px_rgba(77,60,130,0.05)]">
-            <div className="mb-5">
-              <h2 className="font-cairo text-lg font-bold text-[#231B42]">
-                رفع ملف الحلول والملازم والمطابقة التلقائية مع CAS
-              </h2>
-              <p className="mt-1 text-sm text-[#5E5875]">
-                يفكّك النظام كل حل إلى خطوات ويطابقه تلقائياً مع تمارين الكتاب ثم يفحصه عبر محرك SymPy الرمزي.
-              </p>
-            </div>
-
-            <div className="mb-4 max-w-md">
-              <label className="mb-1 block text-xs font-semibold text-[#4A4561]">
-                الفصل المستهدف (اختياري لتحسين دقة المطابقة)
-              </label>
-              <select
-                value={targetUnitId}
-                onChange={(e) => setTargetUnitId(e.target.value)}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm"
-              >
-                <option value="">جميع فصول الكتاب</option>
-                {units.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.unit_code ? `[${u.unit_code}] ` : ''}
-                    {u.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#D3CCE6] bg-[#FAF9FE] px-6 py-10 text-center transition-colors hover:border-[#8B85C9] hover:bg-[#F4F1FA]">
-              <Upload className="mb-2.5 h-8 w-8 text-[#4D3C82]" />
-              <span className="font-cairo text-sm font-bold text-[#231B42]">
-                {solutionFiles.length > 0
-                  ? `تم اختيار ${solutionFiles.length} ملف(ات)`
-                  : 'اسحب ملف PDF للحلول أو صوراً (JPEG / PNG / WebP)'}
-              </span>
-              <span className="mt-1 text-xs text-[#6B6682]">
-                يمكنك رفع أجوبة وزارية مصورة أو ملازم مدرسين كاملة
-              </span>
-              <input
-                type="file"
-                multiple
-                accept="application/pdf,image/jpeg,image/png,image/webp"
-                className="sr-only"
-                onChange={(e) => {
-                  const files = Array.from(e.target.files || []);
-                  setSolutionFiles(files);
-                  if (files.length) setSelectedSolLibraryFileId('');
-                }}
-              />
-            </label>
-
-            <div className="mt-4">
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <label className="block text-xs font-semibold text-[#4A4561]">
-                  أو اختر ملفاً مرفوعاً مسبقاً من المكتبة (دون إعادة الرفع)
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void loadLibraryPdfs()}
-                  disabled={loadingLibrary}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4D3C82] hover:underline disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingLibrary ? 'animate-spin' : ''}`} />
-                  <span>تحديث المكتبة</span>
-                </button>
+            {editingKind === 'flashcard' && (
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">الوجه الأمامي (السؤال)</label>
+                  <textarea
+                    rows={2}
+                    value={editDraft.front_prompt}
+                    onChange={(e) => setEditDraft({ ...editDraft, front_prompt: e.target.value })}
+                    className="w-full rounded-xl border border-[#D8D2EB] p-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">الوجه الخلفي (الجواب)</label>
+                  <textarea
+                    rows={3}
+                    value={editDraft.back_content}
+                    onChange={(e) => setEditDraft({ ...editDraft, back_content: e.target.value })}
+                    className="w-full rounded-xl border border-[#D8D2EB] p-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-[#4D3C82] block mb-1">معادلة LaTeX (اختياري)</label>
+                  <input
+                    dir="ltr"
+                    value={editDraft.back_latex}
+                    onChange={(e) => setEditDraft({ ...editDraft, back_latex: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-[#D8D2EB] px-2.5 font-mono text-left"
+                  />
+                </div>
               </div>
-              <select
-                value={selectedSolLibraryFileId}
-                onChange={(e) => {
-                  setSelectedSolLibraryFileId(e.target.value);
-                  if (e.target.value) setSolutionFiles([]);
-                }}
-                className="w-full rounded-xl border border-[#E5E3F0] bg-[#F8F7FC] px-3 py-2 text-sm text-[#1F1B30] focus:border-[#8B85C9] focus:bg-[#FFFFFF] focus:outline-none"
-              >
-                <option value="">
-                  {libraryPdfs.length > 0
-                    ? '-- اختر ملف PDF من مكتبة الملفات --'
-                    : '-- لا توجد ملفات PDF مرفوعة في المكتبة بعد --'}
-                </option>
-                {libraryPdfs.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.title} ({f.original_filename})
-                  </option>
-                ))}
-              </select>
-            </div>
+            )}
 
-            {!solRunning && solMissingReasons.length > 0 ? (
-              <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#EED3A7] bg-[#FDF6EB] px-3.5 py-2.5 text-xs font-semibold text-[#5C3408]">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#B9721B]" />
-                <span>لبدء مطابقة الحلول: {solMissingReasons.join(' · ')}</span>
-              </div>
-            ) : null}
-
-            <div className="mt-4 flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#F0ECF8]">
               <button
                 type="button"
-                disabled={solRunning || solMissingReasons.length > 0}
-                onClick={() => void handleStartSolutionsIngestion()}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#4D3C82] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#3E306B] disabled:opacity-50"
+                onClick={() => setEditingKind(null)}
+                className="px-4 py-2 rounded-xl border border-[#D8D2EB] text-xs font-semibold"
               >
-                {solRunning ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4 text-[#F0B775]" />
-                )}
-                <span>تفكيك ومطابقة الحلول تلقائياً</span>
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveEdit()}
+                disabled={savingEdit}
+                className="px-4 py-2 rounded-xl bg-[#F3F0FA] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                حفظ التعديلات
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveEdit('published')}
+                disabled={savingEdit}
+                className="px-4 py-2 rounded-xl bg-[#4D3C82] text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                حفظ ونشر للطلاب
               </button>
             </div>
-
-            {solRunning ? (
-              <p className="mt-4 rounded-xl border border-[#E5E3F0] bg-[#FAF9FE] px-4 py-3 text-xs font-semibold text-[#4D3C82]">
-                {solProgress}
-              </p>
-            ) : null}
-
-            {solError ? (
-              <p className="mt-4 rounded-xl border border-[#E8C5BF] bg-[#FDF2F0] px-4 py-3 text-sm text-[#9A3C2E]">
-                {solError}
-              </p>
-            ) : null}
-
-            {solSummary ? (
-              <div className="mt-5 space-y-4 rounded-2xl border border-[#E5E3F0] bg-[#FAF9FE] p-5">
-                <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-5 tabular-nums">
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-lg font-bold text-[#231B42]">
-                      {solSummary.solutionsExtracted}
-                    </span>
-                    <span className="text-[11px] text-[#6B6682]">حلول مفكّكة</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-lg font-bold text-[#4D3C82]">
-                      {solSummary.matchedCount}
-                    </span>
-                    <span className="text-[11px] text-[#6B6682]">مطابق لتمرين</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-lg font-bold text-[#5C3408]">
-                      {solSummary.createdExtraExercises}
-                    </span>
-                    <span className="text-[11px] text-[#6B6682]">أسئلة وزارية مضافة</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-lg font-bold text-[#1C5D3B]">
-                      {solSummary.verifiedCount}
-                    </span>
-                    <span className="text-[11px] text-[#6B6682]">اجتاز CAS</span>
-                  </div>
-                  <div className="rounded-xl bg-[#FFFFFF] p-3">
-                    <span className="block font-cairo text-lg font-bold text-[#9A3C2E]">
-                      {solSummary.flaggedCount}
-                    </span>
-                    <span className="text-[11px] text-[#6B6682]">مُعلّم للمراجعة</span>
-                  </div>
-                </div>
-
-                {solMatches.length > 0 ? (
-                  <ul className="space-y-2 text-xs">
-                    {solMatches.map((m) => (
-                      <li
-                        key={m.solutionId}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5E3F0] bg-[#FFFFFF] px-3.5 py-2.5"
-                      >
-                        <div>
-                          <span className="font-semibold text-[#231B42]">{m.methodTitleAr}</span>
-                          <span className="mx-2 text-[#B5AECB]">·</span>
-                          <span className="text-[#5E5875]">{m.matchReason}</span>
-                        </div>
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                            m.verificationStatus === 'flagged'
-                              ? 'bg-[#FDF2F0] text-[#9A3C2E]'
-                              : m.verificationStatus === 'verified'
-                                ? 'bg-[#EFF8F3] text-[#1C5D3B]'
-                                : 'bg-[#FDF6EB] text-[#5C3408]'
-                          }`}
-                        >
-                          {m.verificationStatus === 'flagged'
-                            ? 'مُعلّم للمراجعة'
-                            : m.verificationStatus === 'verified'
-                              ? 'اجتاز CAS ✓'
-                              : 'بانتظار الاعتماد'}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('audit')}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#4D3C82] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3E306B]"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>فتح بوابة التدقيق والاعتماد الآن</span>
-                </button>
-              </div>
-            ) : null}
-          </section>
-        ) : null}
-
-        {/* Tab 3: Side-by-Side Audit Queue */}
-        {activeTab === 'audit' ? <StudioAuditTab textbookId={textbookId} /> : null}
-      </div>
-
-      {/* Inline "+ إضافة" Modal */}
-      {addModalKind ? (
-        <StudioAddEntityModal
-          kind={addModalKind}
-          stageId={stageId}
-          gradeId={gradeId}
-          gradeName={selectedGrade?.name}
-          subjectId={subjectId}
-          onClose={() => setAddModalKind(null)}
-          onCreated={(k, created) => void handleEntityCreated(k, created)}
-        />
-      ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+export default AdminCurriculumStudio;

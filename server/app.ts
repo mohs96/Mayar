@@ -22,6 +22,9 @@ import { cortexRouter } from './routes/cortex';
 import { cortexIngestionRouter } from './routes/cortexIngestion';
 import { cortexReasonRouter, miyarStudioRouter } from './routes/miyarStudio';
 import { subscriptionsRouter } from './routes/subscriptions';
+import { hybridIngestionRouter } from './routes/hybridIngestion';
+import { aiEvolutionRouter } from './routes/aiEvolution';
+import { recordPlatformIncident } from './lib/errorTelemetry';
 import {
   getLiveTranslateWsUrl,
   isLiveTranslateConfigured,
@@ -118,7 +121,13 @@ export function createApp(): express.Express {
   app.post('/api/cortex/analyze', aiEndpointLimiter);
   app.post('/api/cortex/proposals/generate', aiEndpointLimiter);
   app.post('/api/studio/generate', aiEndpointLimiter);
+  app.post('/api/admin/hybrid-ingestion/batch', aiEndpointLimiter);
+  app.post('/api/admin/hybrid-ingestion/chapter-summary', aiEndpointLimiter);
+  app.get('/api/admin/hybrid-ingestion/health', aiEndpointLimiter);
+  app.post('/api/admin/ai-evolution/analyze-and-heal', aiEndpointLimiter);
 
+  app.use('/api/admin/ai-evolution', aiEvolutionRouter);
+  app.use('/api/admin/hybrid-ingestion', hybridIngestionRouter);
   app.use('/api/studio', miyarStudioRouter);
   app.use('/api/cortex', cortexReasonRouter);
   app.use('/api/cortex', cortexIngestionRouter);
@@ -231,6 +240,14 @@ export function createApp(): express.Express {
         typeof err?.status === 'number' && err.status >= 400 && err.status < 600
           ? err.status
           : 500;
+      if (status >= 500) {
+        recordPlatformIncident({
+          code: err?.code || 'INTERNAL_SERVER_ERROR',
+          route: `${req.method} ${req.originalUrl.split('?')[0]}`,
+          status,
+          message: err?.message || 'Internal server error',
+        });
+      }
       const isJsonSyntaxError =
         err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400);
       if (isJsonSyntaxError) {

@@ -1,12 +1,19 @@
 import express, { NextFunction, Response } from 'express';
 import crypto from 'crypto';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type, type Schema } from '@google/genai';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import { INTERNAL_MEMORY_TITLE, isSystemMemoryRow } from '../lib/learningMemory';
 import {
   authenticatePlatformUser,
   PlatformAuthenticatedRequest,
 } from '../middleware/platformAuth';
 import { getGeminiClient, isGeminiConfigured } from '../services/aiEngine/geminiClient';
+import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  GeminiChainError,
+  generateContentWithFallback,
+  runWithModelFallback,
+} from '../lib/aiModels';
 import { generateChunkEmbedding768 } from '../lib/visionIngestion';
 import {
   listPublicVerifiedFaqs,
@@ -21,8 +28,7 @@ import type { DomainProfile } from '../../shared/curriculumTypes';
 export const miyarStudioRouter = express.Router();
 export const cortexReasonRouter = express.Router();
 
-const STUDIO_MODEL = 'gemini-helium';
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_MODEL = process.env.GEMINI_TTS_MODEL?.trim() || DEFAULT_GEMINI_TTS_MODEL;
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
 const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -152,9 +158,10 @@ async function retrieveScopedGroundedSources(
   if (includeTextbook || includeSolutions || includeMinisterial) {
     let query = supabase
       .from('source_chunks')
-      .select('id, page_number, block_type, title, content_markdown, source_storage_key, unit_id')
+      .select('id, page_number, block_type, title, content_markdown, source_storage_key, unit_id, metadata')
       .eq('textbook_id', params.textbookId)
       .eq('status', 'published')
+      .neq('title', INTERNAL_MEMORY_TITLE)
       .order('page_number', { ascending: true })
       .limit(limit * 2);
 
@@ -166,7 +173,7 @@ async function retrieveScopedGroundedSources(
     }
 
     const { data: chunkRows } = await query;
-    const rows = (chunkRows || []) as any[];
+    const rows = ((chunkRows || []) as any[]).filter((r) => !isSystemMemoryRow(r));
 
     const qTokens = params.question
       .toLowerCase()
@@ -428,20 +435,25 @@ cortexReasonRouter.post(
       const userPrompt = `${currentStep ? `الخطوة الحالية التي يقف عندها الطالب: ${currentStep}\n\n` : ''}المصادر المفعّلة فقط:\n${sourceBlock}\n\nسؤال الطالب:\n${question}`;
 
       const ai = getGeminiClient();
-      const stream = await ai.interactions.create({
-        model: STUDIO_MODEL,
-        system_instruction: systemInstruction,
-        input: userPrompt,
-        stream: true,
-        store: false,
-      });
+      const { result: stream } = await runWithModelFallback(
+        (model) =>
+          ai.models.generateContentStream({
+            model,
+            contents: userPrompt,
+            config: {
+              systemInstruction,
+            },
+          }),
+        { contextLabel: 'MiyarStudio:stream' }
+      );
 
       let fullAnswer = '';
-      for await (const event of stream) {
+      for await (const chunk of stream) {
         if (closed) break;
-        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-          fullAnswer += event.delta.text;
-          writeSse(res, 'delta', { text: event.delta.text });
+        const deltaText = chunk?.text;
+        if (deltaText) {
+          fullAnswer += deltaText;
+          writeSse(res, 'delta', { text: deltaText });
         }
       }
 
@@ -459,13 +471,17 @@ cortexReasonRouter.post(
           .join('\n- ');
 
         try {
-          const retry = await ai.interactions.create({
-            model: STUDIO_MODEL,
-            system_instruction: `${systemInstruction}\n\nتنبيه تدقيق رمزي (CAS): أظهرت إجابتك السابقة الأخطاء التالية:\n- ${failedReasons}\nأعد صياغة الإجابة مع تصحيح الحسابات تماماً والحفاظ على الاستشهادات.`,
-            input: userPrompt,
-            store: false,
-          });
-          const corrected = retry.output_text?.trim();
+          const { response: retry } = await generateContentWithFallback(
+            ai,
+            () => ({
+              contents: userPrompt,
+              config: {
+                systemInstruction: `${systemInstruction}\n\nتنبيه تدقيق رمزي (CAS): أظهرت إجابتك السابقة الأخطاء التالية:\n- ${failedReasons}\nأعد صياغة الإجابة مع تصحيح الحسابات تماماً والحفاظ على الاستشهادات.`,
+              },
+            }),
+            { contextLabel: 'MiyarStudio:casRetry' }
+          );
+          const corrected = retry.text?.trim();
           if (corrected) {
             const retryCas = await runCasGateForAnswer({ domainProfile, answerMarkdown: corrected });
             if (retryCas.overallStatus !== 'flagged') {
@@ -506,7 +522,11 @@ cortexReasonRouter.post(
       res.end();
     } catch (err: any) {
       if (!closed) {
-        writeSse(res, 'error', { error: err?.message || 'تعذر توليد الإجابة المستندة للمصادر.' });
+        if (err instanceof GeminiChainError) {
+          writeSse(res, 'error', err.toJSONPayload());
+        } else {
+          writeSse(res, 'error', { error: err?.message || 'تعذر توليد الإجابة المستندة للمصادر.' });
+        }
         res.end();
       }
     }
@@ -537,9 +557,10 @@ miyarStudioRouter.get(
       const [chunksRes, solsRes, notesRes] = await Promise.all([
         supabase
           .from('source_chunks')
-          .select('id, block_type, title, content_markdown, status')
+          .select('id, block_type, title, content_markdown, status, metadata')
           .eq('textbook_id', textbookId)
-          .eq('status', 'published'),
+          .eq('status', 'published')
+          .neq('title', INTERNAL_MEMORY_TITLE),
         supabase
           .from('exercise_solutions')
           .select('id, exercises!inner(textbook_id)')
@@ -556,7 +577,7 @@ miyarStudioRouter.get(
           : Promise.resolve({ data: [] as any[], error: null }),
       ]);
 
-      const chunkRows = (chunksRes.data || []) as any[];
+      const chunkRows = ((chunksRes.data || []) as any[]).filter((c) => !isSystemMemoryRow(c));
       const textbookCount = chunkRows.filter((c) => c.block_type !== 'solution').length;
       const ministerialCount = chunkRows.filter((c) =>
         /وزار/i.test(`${c.title || ''} ${c.content_markdown || ''}`)
@@ -809,23 +830,23 @@ miyarStudioRouter.post(
       let payload: any = {};
 
       if (artifactType === 'audio_overview') {
-        const schema = {
-          type: 'object',
+        const schema: Schema = {
+          type: Type.OBJECT,
           properties: {
-            title: { type: 'string' },
-            durationLabel: { type: 'string' },
+            title: { type: Type.STRING },
+            durationLabel: { type: Type.STRING },
             segments: {
-              type: 'array',
+              type: Type.ARRAY,
               items: {
-                type: 'object',
+                type: Type.OBJECT,
                 properties: {
-                  index: { type: 'integer' },
-                  timestamp: { type: 'string' },
-                  speaker: { type: 'string', enum: ['teacher', 'student'] },
-                  speakerName: { type: 'string' },
-                  text: { type: 'string' },
-                  chapterTitle: { type: 'string' },
-                  citationIndex: { type: 'integer' },
+                  index: { type: Type.INTEGER },
+                  timestamp: { type: Type.STRING },
+                  speaker: { type: Type.STRING, enum: ['teacher', 'student'] },
+                  speakerName: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                  chapterTitle: { type: Type.STRING },
+                  citationIndex: { type: Type.INTEGER },
                 },
                 required: ['index', 'timestamp', 'speaker', 'speakerName', 'text'],
               },
@@ -834,16 +855,21 @@ miyarStudioRouter.post(
           required: ['title', 'segments'],
         };
 
-        const interaction = await ai.interactions.create({
-          model: STUDIO_MODEL,
-          system_instruction:
-            'أنت منتج بودكاست تعليمي عربي بأسلوب NotebookLM. اكتب حواراً شيقاً بين "الأستاذ رامي" (معلم خبير، speaker=teacher) و"نور" (طالبة فضولية، speaker=student) يبسط محتوى المصادر المرفقة بدقة دون اختلاق. أدرج citationIndex لكل مقطع.',
-          input: `الكتاب: ${bookTitle}\nالمصادر المفعّلة:\n${contextText || 'مراجعة مفاهيم الكتاب الأساسية'}\n\nولّد 6 إلى 8 مقاطع حوارية مركزة.`,
-          store: false,
-          response_format: { type: 'text', mime_type: 'application/json', schema },
-        });
+        const { response: genRes } = await generateContentWithFallback(
+          ai,
+          () => ({
+            contents: `الكتاب: ${bookTitle}\nالمصادر المفعّلة:\n${contextText || 'مراجعة مفاهيم الكتاب الأساسية'}\n\nولّد 6 إلى 8 مقاطع حوارية مركزة.`,
+            config: {
+              systemInstruction:
+                'أنت منتج بودكاست تعليمي عربي بأسلوب NotebookLM. اكتب حواراً شيقاً بين "الأستاذ رامي" (معلم خبير، speaker=teacher) و"نور" (طالبة فضولية، speaker=student) يبسط محتوى المصادر المرفقة بدقة دون اختلاق. أدرج citationIndex لكل مقطع.',
+              responseMimeType: 'application/json',
+              responseSchema: schema,
+            },
+          }),
+          { contextLabel: 'MiyarStudio:audioOverview' }
+        );
 
-        const parsed = parseJsonSafe<any>(interaction.output_text, { title: bookTitle, segments: [] });
+        const parsed = parseJsonSafe<any>(genRes.text, { title: bookTitle, segments: [] });
         const segments = Array.isArray(parsed.segments) ? parsed.segments : [];
 
         // Attach chunkId reference for "قاطعني واسأل" Interrupt & Ask
@@ -899,18 +925,18 @@ miyarStudioRouter.post(
           ...(audioWavBase64 ? { audioWavBase64 } : {}),
         };
       } else if (artifactType === 'flashcards') {
-        const schema = {
-          type: 'object',
+        const schema: Schema = {
+          type: Type.OBJECT,
           properties: {
             cards: {
-              type: 'array',
+              type: Type.ARRAY,
               items: {
-                type: 'object',
+                type: Type.OBJECT,
                 properties: {
-                  id: { type: 'string' },
-                  front: { type: 'string' },
-                  back: { type: 'string' },
-                  hint: { type: 'string' },
+                  id: { type: Type.STRING },
+                  front: { type: Type.STRING },
+                  back: { type: Type.STRING },
+                  hint: { type: Type.STRING },
                 },
                 required: ['front', 'back'],
               },
@@ -919,15 +945,20 @@ miyarStudioRouter.post(
           required: ['cards'],
         };
 
-        const interaction = await ai.interactions.create({
-          model: STUDIO_MODEL,
-          system_instruction:
-            'أنشئ بطاقات مراجعة سريعة (Quizlet SRS) باللغة العربية مع صيغ LaTeX داخل $...$ مستندة فقط للمصادر المرفقة.',
-          input: `الكتاب: ${bookTitle}\nالمصادر:\n${contextText || 'مفاهيم الدرس الأساسية'}\n\nأنشئ 6 إلى 8 بطاقات مركّزة.`,
-          store: false,
-          response_format: { type: 'text', mime_type: 'application/json', schema },
-        });
-        const parsed = parseJsonSafe<any>(interaction.output_text, { cards: [] });
+        const { response: genRes } = await generateContentWithFallback(
+          ai,
+          () => ({
+            contents: `الكتاب: ${bookTitle}\nالمصادر:\n${contextText || 'مفاهيم الدرس الأساسية'}\n\nأنشئ 6 إلى 8 بطاقات مركّزة.`,
+            config: {
+              systemInstruction:
+                'أنشئ بطاقات مراجعة سريعة (Quizlet SRS) باللغة العربية مع صيغ LaTeX داخل $...$ مستندة فقط للمصادر المرفقة.',
+              responseMimeType: 'application/json',
+              responseSchema: schema,
+            },
+          }),
+          { contextLabel: 'MiyarStudio:flashcards' }
+        );
+        const parsed = parseJsonSafe<any>(genRes.text, { cards: [] });
         payload = {
           cards: (Array.isArray(parsed.cards) ? parsed.cards : []).map((c: any, idx: number) => ({
             id: c.id || `card_${idx + 1}`,
@@ -937,15 +968,19 @@ miyarStudioRouter.post(
           })),
         };
       } else if (artifactType === 'study_guide') {
-        const interaction = await ai.interactions.create({
-          model: STUDIO_MODEL,
-          system_instruction:
-            'اكتب دليل مذاكرة امتحاني مركز باللغة العربية بصيغة Markdown + LaTeX مستنداً للمصادر المرفقة، يشمل: أهم القوانين، خطوات الحل النموذجية، والأخطاء الشائعة التي يجب تجنبها.',
-          input: `الكتاب: ${bookTitle}\nالمصادر:\n${contextText || 'ملخص الفصل الأساسي'}`,
-          store: false,
-        });
+        const { response: genRes } = await generateContentWithFallback(
+          ai,
+          () => ({
+            contents: `الكتاب: ${bookTitle}\nالمصادر:\n${contextText || 'ملخص الفصل الأساسي'}`,
+            config: {
+              systemInstruction:
+                'اكتب دليل مذاكرة امتحاني مركز باللغة العربية بصيغة Markdown + LaTeX مستنداً للمصادر المرفقة، يشمل: أهم القوانين، خطوات الحل النموذجية، والأخطاء الشائعة التي يجب تجنبها.',
+            },
+          }),
+          { contextLabel: 'MiyarStudio:studyGuide' }
+        );
         payload = {
-          markdown: interaction.output_text?.trim() || 'لم تتوفر مقاطع كافية لتوليد دليل المذاكرة.',
+          markdown: genRes.text?.trim() || 'لم تتوفر مقاطع كافية لتوليد دليل المذاكرة.',
         };
       }
 
@@ -973,6 +1008,10 @@ miyarStudioRouter.post(
 
       return res.json({ cached: false, artifactType, payload: responsePayload });
     } catch (err: any) {
+      if (err instanceof GeminiChainError) {
+        console.error(`[MiyarStudio:generate:${artifactType}] ${err.code}:`, err.detail);
+        return res.status(err.status).json(err.toJSONPayload());
+      }
       console.error(`[MiyarStudio:generate:${artifactType}]`, err?.message);
       return res.status(500).json({ error: err?.message || 'تعذر توليد الأداة المطلوبة حالياً.' });
     }

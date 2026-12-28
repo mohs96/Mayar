@@ -1,5 +1,12 @@
 export * from './types';
-export { AiEngineError, isGeminiConfigured, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL } from './geminiClient';
+export {
+  AiEngineError,
+  isGeminiConfigured,
+  PRIMARY_GEMINI_MODEL,
+  SECONDARY_GEMINI_MODEL,
+  FALLBACK_GEMINI_MODEL,
+  getGeminiModelChain,
+} from './geminiClient';
 export {
   sanitizeTextForLlm,
   buildAnonymizedStudentMetrics,

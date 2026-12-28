@@ -442,7 +442,7 @@ export const aiLearningService = {
     }
   },
 
-  // 7. Analyze & Plot Complex Textbook Equations Step-by-Step (Free gemini-4-hydrogen)
+  // 7. Analyze & Plot Complex Textbook Equations Step-by-Step (gemini-3.8-flash chain)
   async analyzeAndPlotTextbookEquation(params: {
     equation?: string;
     pageText?: string;
@@ -477,7 +477,7 @@ export const aiLearningService = {
     }
   },
 
-  // 8. Free AI Charts, Plots & Conceptual Diagrams Studio (gemini-4-hydrogen)
+  // 8. AI Charts, Plots & Conceptual Diagrams Studio (gemini-3.8-flash chain)
   async generateChartOrDiagram(params: {
     prompt: string;
     preferredMode?: 'auto' | 'math_function' | 'statistical' | 'flowchart' | 'mindmap';

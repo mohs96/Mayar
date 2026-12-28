@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Bookmark,
@@ -22,6 +22,7 @@ import type {
 } from '../../../shared/curriculumTypes';
 import { TextbookPortalLayout } from '../../components/curriculum/TextbookPortalLayout';
 import { TextbookCoverArt } from '../../components/curriculum/TextbookCoverArt';
+import { QuizletStudySuite } from '../../components/curriculum/QuizletStudySuite';
 import {
   CurriculumApiError,
   fetchTextbookTree,
@@ -96,6 +97,7 @@ function collectAllUnitIds(nodes: TextbookUnitTreeNode[]): string[] {
 
 export function TextbookHubPage() {
   const { textbookId } = useParams<{ textbookId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [data, setData] = useState<TextbookTreeResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,6 +106,9 @@ export function TextbookHubPage() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [saved, setSaved] = useState<boolean>(() =>
     textbookId ? isTextbookSaved(textbookId) : false
+  );
+  const [activeStudyChapterId, setActiveStudyChapterId] = useState<string>(
+    () => searchParams.get('chapter') || ''
   );
 
   const loadTextbook = () => {
@@ -123,6 +128,12 @@ export function TextbookHubPage() {
           }
         }
         setExpandedIds(initial);
+        const queryCh = searchParams.get('chapter');
+        if (queryCh && res.units.some((u) => u.id === queryCh)) {
+          setActiveStudyChapterId(queryCh);
+        } else if (res.units[0]) {
+          setActiveStudyChapterId(res.units[0].id);
+        }
         setLoading(false);
       })
       .catch((err) => {
@@ -557,6 +568,39 @@ export function TextbookHubPage() {
               </div>
             </div>
           </header>
+
+          {/* Quizlet-Grade Interactive Chapter Study Suite */}
+          {data.units.length > 0 && activeStudyChapterId && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-[#4D3C82]">
+                  اختر الفصل للدراسة التفاعلية (بطاقات • تعلّم • اختبار • مطابقة):
+                </label>
+                <select
+                  value={activeStudyChapterId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setActiveStudyChapterId(nextId);
+                    const nextParams = new URLSearchParams(searchParams);
+                    nextParams.set('chapter', nextId);
+                    setSearchParams(nextParams, { replace: true });
+                  }}
+                  className="h-9 rounded-xl border border-[#D8D2EB] bg-white px-3 text-xs font-semibold text-[#2B224C] focus:outline-none focus:ring-2 focus:ring-[#8B85C9]"
+                >
+                  {data.units.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.unit_code ? `[${ch.unit_code}] ` : ''}
+                      {ch.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <QuizletStudySuite
+                chapterId={activeStudyChapterId}
+                chapterTitle={data.units.find((u) => u.id === activeStudyChapterId)?.title}
+              />
+            </div>
+          )}
 
           {/* In-Book Search & Accordion Controls */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

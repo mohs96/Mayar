@@ -2,7 +2,7 @@ import express from 'express';
 import { GoogleGenAI, Type, Schema } from '@google/genai';
 import { adminDb, adminAuth, getAdminInitError } from '../lib/firebaseAdmin';
 import { isSuperAdminEmail } from '../lib/superAdmin';
-import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
+import { generateContentWithFallback } from '../lib/aiModels';
 import { authenticateFirebaseUser as authenticate, requireRoles } from '../middleware/auth';
 import { notifyExamResultPublished, notifyPaperGradingCompleted } from '../lib/smartNotifications';
 
@@ -1039,33 +1039,20 @@ gradingRouter.post('/exams/:attemptId/ai-suggest', authenticate, requireRoles(['
 البيانات:
 ${JSON.stringify(payload)}`;
 
-        const aiPromise = (async () => {
-          try {
-            return await ai.models.generateContent({
-              model: PRIMARY_GEMINI_MODEL,
-              contents: prompt,
-              config: {
-                responseMimeType: 'application/json',
-                responseSchema: aiGradeSchema,
-              },
-            });
-          } catch {
-            return await ai.models.generateContent({
-              model: FALLBACK_GEMINI_MODEL,
-              contents: prompt,
-              config: {
-                responseMimeType: 'application/json',
-                responseSchema: aiGradeSchema,
-              },
-            });
+        const { response: aiResp } = await generateContentWithFallback(
+          ai,
+          () => ({
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: aiGradeSchema,
+            },
+          }),
+          {
+            timeoutMs: 12000,
+            contextLabel: 'Grading:suggest',
           }
-        })();
-
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('AI timeout')), 12000)
         );
-
-        const aiResp: any = await Promise.race([aiPromise, timeoutPromise]);
         const parsed = JSON.parse(aiResp.text?.trim() || '{"suggestions":[]}');
         if (Array.isArray(parsed.suggestions)) {
           suggestions = parsed.suggestions;

@@ -1,4 +1,6 @@
 import { adminDb } from './firebaseAdmin';
+import { getSupabaseAdminClient } from './supabaseAdmin';
+import { INTERNAL_MEMORY_TITLE, isSystemMemoryRow } from './learningMemory';
 
 export interface EducationalContextInput {
   countryId?: string;
@@ -102,6 +104,117 @@ function scoreMatch(haystack: string, keywords: string[]): number {
   return hits;
 }
 
+async function fetchPublishedSupabaseSources(
+  queryText: string,
+  ctx: EducationalContextInput
+): Promise<RetrievedSource[]> {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) return [];
+  const results: RetrievedSource[] = [];
+  const keywords = extractKeywords([queryText, ctx.lessonTitle || '', ctx.chapterTitle || ''].join(' '));
+  const unitFilterId = ctx.lessonId || ctx.unitId || ctx.chapterId || '';
+  const textbookId = ctx.textbookId || '';
+
+  try {
+    let scopedUnitIds: string[] = [];
+    if (unitFilterId) {
+      const { data: allUnits } = await supabase
+        .from('textbook_units')
+        .select('id, parent_unit_id')
+        .eq('status', 'published');
+      const set = new Set<string>([unitFilterId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const u of allUnits || []) {
+          if (u.parent_unit_id && set.has(u.parent_unit_id) && !set.has(u.id)) {
+            set.add(u.id);
+            added = true;
+          }
+        }
+      }
+      scopedUnitIds = Array.from(set);
+    }
+
+    let chunksQ = supabase
+      .from('source_chunks')
+      .select('id, textbook_id, unit_id, page_number, block_type, title, content_markdown, metadata')
+      .eq('status', 'published')
+      .neq('title', INTERNAL_MEMORY_TITLE)
+      .limit(24);
+    if (scopedUnitIds.length > 0) chunksQ = chunksQ.in('unit_id', scopedUnitIds);
+    else if (textbookId) chunksQ = chunksQ.eq('textbook_id', textbookId);
+
+    let exQ = supabase
+      .from('exercises')
+      .select('id, textbook_id, unit_id, source_page_number, title, statement, is_ministerial, source_label, source_year, difficulty')
+      .eq('status', 'published')
+      .limit(20);
+    if (scopedUnitIds.length > 0) exQ = exQ.in('unit_id', scopedUnitIds);
+    else if (textbookId) exQ = exQ.eq('textbook_id', textbookId);
+
+    const [{ data: chunks }, { data: exercises }] = await Promise.all([chunksQ, exQ]);
+
+    for (const c of chunks || []) {
+      if (isSystemMemoryRow(c)) continue;
+      const isMistake = c.metadata?.kind === 'common_mistake';
+      const kwScore = scoreMatch(`${c.title || ''} ${c.content_markdown || ''}`, keywords);
+      if (kwScore > 0 || scopedUnitIds.length > 0) {
+        results.push({
+          sourceId: `sb_chunk_${c.id}`,
+          sourceType: isMistake ? 'learning_objective' : 'textbook_page',
+          title: isMistake ? `خطأ شائع: ${c.title || 'تنبيه'}` : String(c.title || 'شرح منهجي معتمد'),
+          textbookId: c.textbook_id,
+          pageNumber: c.page_number || undefined,
+          excerpt: String(c.content_markdown || '').slice(0, 1200),
+          verifiedOfficial: true,
+          score: (isMistake ? 88 : 92) + kwScore * 12,
+          meta: { source: 'supabase_published', blockType: c.block_type, isCommonMistake: isMistake },
+        });
+      }
+    }
+
+    const exList = exercises || [];
+    const exIds = exList.map((e: any) => e.id);
+    const solByEx = new Map<string, any>();
+    if (exIds.length > 0) {
+      const { data: sols } = await supabase
+        .from('exercise_solutions')
+        .select('exercise_id, final_answer, common_mistake, steps')
+        .eq('status', 'published')
+        .in('exercise_id', exIds);
+      for (const s of sols || []) {
+        if (!solByEx.has(s.exercise_id)) solByEx.set(s.exercise_id, s);
+      }
+    }
+
+    for (const e of exList) {
+      const kwScore = scoreMatch(`${e.title || ''} ${e.statement || ''}`, keywords);
+      if (kwScore > 0 || scopedUnitIds.length > 0) {
+        const sol = solByEx.get(e.id);
+        const mistakeLine = sol?.common_mistake ? `\nخطأ شائع: ${sol.common_mistake}` : '';
+        const answerLine = sol?.final_answer ? `\nالجواب النهائي: ${sol.final_answer}` : '';
+        results.push({
+          sourceId: `sb_ex_${e.id}`,
+          sourceType: e.is_ministerial ? 'ministerial_question' : 'question_bank',
+          title: e.is_ministerial
+            ? `سؤال وزاري (${e.source_label || e.source_year || 'معتمد'})`
+            : String(e.title || 'تمرين منهجي معتمد'),
+          textbookId: e.textbook_id,
+          pageNumber: e.source_page_number || undefined,
+          excerpt: `${String(e.statement || '').slice(0, 700)}${answerLine}${mistakeLine}`.slice(0, 1200),
+          verifiedOfficial: true,
+          score: (e.is_ministerial ? 90 : 75) + kwScore * 11,
+          meta: { source: 'supabase_published', difficulty: e.difficulty },
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[curriculumRag] Supabase enrichment skipped:', err);
+  }
+  return results;
+}
+
 const KNOWN_MATH_CHAPTER_IDS = new Set([
   'ch-complex-numbers',
   'ch-conic-sections',
@@ -135,8 +248,13 @@ export async function retrieveCurriculumSources(
   availableMinisterialQuestions: any[];
 }> {
   const resolvedContext: EducationalContextInput = { ...ctx };
+  const supabaseSources = await fetchPublishedSupabaseSources(queryText, ctx);
   if (!adminDb) {
-    return { sources: [], resolvedContext, availableMinisterialQuestions: [] };
+    return {
+      sources: supabaseSources.sort((a, b) => b.score - a.score).slice(0, 10),
+      resolvedContext,
+      availableMinisterialQuestions: [],
+    };
   }
 
   const allowUnpublished = Boolean(ctx.allowUnpublishedForStaff);
@@ -511,10 +629,11 @@ export async function retrieveCurriculumSources(
     }
   }
 
-  // Sort by highest official relevance score first and cap to top 8 chunks
-  sources.sort((a, b) => b.score - a.score);
+  // Sort by highest official relevance score first and cap to top 10 chunks (includes published Supabase curriculum)
+  const mergedSources = [...supabaseSources, ...sources];
+  mergedSources.sort((a, b) => b.score - a.score);
   return {
-    sources: sources.slice(0, 8),
+    sources: mergedSources.slice(0, 10),
     resolvedContext,
     availableMinisterialQuestions: availableMinisterialQuestions.slice(0, 10),
   };

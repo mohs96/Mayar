@@ -7,6 +7,7 @@ import {
   AiActorContext,
   AiEngineError,
   FALLBACK_GEMINI_MODEL,
+  getGeminiModelChain,
   getSystemQuotaConfig,
   isGeminiConfigured,
   PRIMARY_GEMINI_MODEL,
@@ -18,6 +19,7 @@ import {
   runMistakeDetectorAssistant,
   runRevisionPlanAssistant,
   runStudentLevelAnalyzerAssistant,
+  SECONDARY_GEMINI_MODEL,
 } from '../services/aiEngine';
 import { resolveRequestLanguage } from '../services/aiEngine/prompts';
 
@@ -46,6 +48,8 @@ function handleAiError(res: Response, err: any) {
     return res.status(err.status).json({
       error: err.message,
       code: err.code,
+      ...(err.detail ? { detail: err.detail } : {}),
+      ...(err.attemptedModels ? { attemptedModels: err.attemptedModels } : {}),
     });
   }
   console.error('[AI Engine Route Error]:', err);
@@ -67,7 +71,9 @@ aiEngineRouter.get('/status', async (req: PlatformAuthenticatedRequest, res) => 
       configured: isGeminiConfigured(),
       enabled: cfg.enabled,
       primaryModel: PRIMARY_GEMINI_MODEL,
+      secondaryModel: SECONDARY_GEMINI_MODEL,
       fallbackModel: FALLBACK_GEMINI_MODEL,
+      modelChain: getGeminiModelChain(),
       assistants: [
         'math_tutor',
         'lecture_summarizer',

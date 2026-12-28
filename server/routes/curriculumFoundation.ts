@@ -1,12 +1,12 @@
 import express from 'express';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
   SUPABASE_STORAGE_BUCKET,
   resolveSupabaseObjectPath,
 } from '../lib/supabaseStorage';
-import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from '../services/aiEngine/geminiClient';
+import { GeminiChainError, generateContentWithFallback } from '../lib/aiModels';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { cleanupCompletedUploadIfTransient, getCompletedUploadFile } from './uploads';
 
@@ -46,40 +46,21 @@ async function generateCurriculumJsonWithFallback(
   ai: GoogleGenAI,
   request: { contents: any; config?: any }
 ): Promise<{ text: string; modelUsed: string }> {
-  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-  let lastError: any;
-  for (let i = 0; i < models.length; i++) {
-    try {
-      const response = await ai.models.generateContent({
-        model: models[i],
-        contents: request.contents,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          ...(request.config || {}),
-        },
-      });
-      return {
-        text: response.text || '{}',
-        modelUsed: models[i],
-      };
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || '').toLowerCase();
-      const canFallback =
-        err?.status === 429 ||
-        err?.status === 404 ||
-        err?.status === 503 ||
-        err?.status === 504 ||
-        msg.includes('quota') ||
-        msg.includes('not_found') ||
-        msg.includes('not found') ||
-        msg.includes('unavailable') ||
-        msg.includes('timeout');
-      if (canFallback && i < models.length - 1) continue;
-      throw err;
+  const { response, modelUsed } = await generateContentWithFallback(
+    ai,
+    () => ({
+      contents: request.contents,
+      config: request.config,
+    }),
+    {
+      timeoutMs: 75000,
+      contextLabel: 'CurriculumFoundation:extract',
     }
-  }
-  throw lastError;
+  );
+  return {
+    text: response.text || '{}',
+    modelUsed,
+  };
 }
 
 function classifyFoundationAiError(err: any): {
@@ -1375,6 +1356,17 @@ ${textSummaries.join('\n\n')}
         },
       });
     } catch (error: any) {
+      if (error instanceof GeminiChainError) {
+        console.error(
+          `[extract-pdf-structure] ${error.code} (${error.status}):`,
+          error.detail
+        );
+        return res.status(error.status).json({
+          ...error.toJSONPayload(),
+          errorCode: error.code,
+          statusDetail: error.detail,
+        });
+      }
       const classified = classifyFoundationAiError(error);
       console.error(
         `[extract-pdf-structure] ${classified.errorCode} (${classified.statusDetail}):`,

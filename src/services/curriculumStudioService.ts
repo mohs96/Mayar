@@ -134,12 +134,47 @@ export interface AuditQueueResponse {
   counts: { solutions: number; chunks: number };
 }
 
+export interface AttemptedModelDiagnosticClient {
+  model: string;
+  status: number | null;
+  code?: string;
+  message: string;
+}
+
+export class StudioApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+  public readonly detail?: string;
+  public readonly attemptedModels?: AttemptedModelDiagnosticClient[];
+
+  constructor(params: {
+    message: string;
+    status: number;
+    code?: string;
+    detail?: string;
+    attemptedModels?: AttemptedModelDiagnosticClient[];
+  }) {
+    super(params.message);
+    this.name = 'StudioApiError';
+    this.status = params.status;
+    this.code = params.code;
+    this.detail = params.detail;
+    this.attemptedModels = params.attemptedModels;
+  }
+}
+
 async function studioFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = await getAuthHeaders(init.headers as Record<string, string> | undefined);
   const res = await fetch(url, { ...init, headers });
   const data = await parseJsonResponse<any>(res);
   if (!res.ok) {
-    throw new Error(data?.error || 'حدث خطأ أثناء تنفيذ العملية.');
+    throw new StudioApiError({
+      message: data?.error || 'حدث خطأ أثناء تنفيذ العملية.',
+      status: res.status,
+      code: typeof data?.code === 'string' ? data.code : undefined,
+      detail: typeof data?.detail === 'string' ? data.detail : undefined,
+      attemptedModels: Array.isArray(data?.attemptedModels) ? data.attemptedModels : undefined,
+    });
   }
   return data as T;
 }

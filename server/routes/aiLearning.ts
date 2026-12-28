@@ -8,6 +8,7 @@ import {
   FALLBACK_GEMINI_MODEL,
   PRIMARY_GEMINI_MODEL,
 } from '../services/aiEngine/geminiClient';
+import { generateContentWithFallback } from '../lib/aiModels';
 import {
   AiLanguage,
   IRAQI_MASTER_TEACHER_PEDAGOGY,
@@ -66,73 +67,47 @@ async function generateLearningAiWithFallback(
     language?: AiLanguage;
   }
 ) {
-  const models = options?.models || [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-  let lastError: any;
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    let activeThinking: ThinkingLevel | undefined =
-      model === FALLBACK_GEMINI_MODEL
-        ? options?.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL
-        : options?.thinkingLevel ?? ThinkingLevel.LOW;
-    const timeoutMs =
-      typeof options?.perModelTimeoutMs === 'number'
-        ? options.perModelTimeoutMs
-        : options?.perModelTimeoutMs?.[model] ?? LEARNING_AI_TIMEOUT_MS;
+  const numericTimeout =
+    typeof options?.perModelTimeoutMs === 'number'
+      ? options.perModelTimeoutMs
+      : LEARNING_AI_TIMEOUT_MS;
+  const perModelMap =
+    options?.perModelTimeoutMs && typeof options.perModelTimeoutMs === 'object'
+      ? options.perModelTimeoutMs
+      : undefined;
 
-    // Allow one automatic thinkingLevel downgrade if a model rejects the requested level
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const effectiveConfig: Record<string, any> = {
-          ...(request.config || {}),
-        };
-        if (options?.language) {
-          effectiveConfig.systemInstruction = appendLanguageInstruction(
-            effectiveConfig.systemInstruction,
-            options.language
-          );
-        }
-        if (activeThinking) {
-          effectiveConfig.thinkingConfig = { thinkingLevel: activeThinking };
-        }
-        return await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: request.contents,
-            config: effectiveConfig,
-          }),
-          timeoutMs
+  const { response } = await generateContentWithFallback(
+    ai,
+    (model) => {
+      const effectiveConfig: Record<string, any> = {
+        ...(request.config || {}),
+      };
+      if (options?.language) {
+        effectiveConfig.systemInstruction = appendLanguageInstruction(
+          effectiveConfig.systemInstruction,
+          options.language
         );
-      } catch (err: any) {
-        lastError = err;
-        const msg = String(err?.message || '').toLowerCase();
-        if (
-          attempt === 0 &&
-          err?.status === 400 &&
-          (msg.includes('thinking') || msg.includes('thinkinglevel')) &&
-          activeThinking
-        ) {
-          activeThinking =
-            activeThinking === ThinkingLevel.MEDIUM ? ThinkingLevel.LOW : undefined;
-          continue;
-        }
-        const canFallback =
-          err?.status === 429 ||
-          err?.status === 404 ||
-          err?.status === 503 ||
-          err?.status === 504 ||
-          msg.includes('quota') ||
-          msg.includes('not_found') ||
-          msg.includes('not found') ||
-          msg.includes('unavailable') ||
-          msg.includes('timeout');
-        if (canFallback && i < models.length - 1) {
-          break;
-        }
-        throw err;
       }
+      const activeThinking =
+        model === FALLBACK_GEMINI_MODEL
+          ? options?.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL
+          : options?.thinkingLevel ?? ThinkingLevel.LOW;
+      if (activeThinking) {
+        effectiveConfig.thinkingConfig = { thinkingLevel: activeThinking };
+      }
+      return {
+        contents: request.contents,
+        config: effectiveConfig,
+      };
+    },
+    {
+      preferredModels: options?.models,
+      timeoutMs: numericTimeout,
+      perModelTimeoutMs: perModelMap,
+      contextLabel: 'AiLearning',
     }
-  }
-  throw lastError;
+  );
+  return response;
 }
 
 function isPrivateOrBlockedIp(ip: string): boolean {
@@ -2103,7 +2078,7 @@ ${lessonsRef || 'غير محددة'}
 });
 
 // =========================================================================
-// 15. AI Complex Equation Analyzer & Interactive Graph Spec (Free gemini-4-hydrogen)
+// 15. AI Complex Equation Analyzer & Interactive Graph Spec (gemini-3.8-flash chain)
 // =========================================================================
 
 const equationAnalysisSchema: Schema = {
@@ -2352,7 +2327,7 @@ ${MATH_LATEX_FORMATTING_RULES}`;
 });
 
 // =========================================================================
-// 16. Free AI Charts, Plots & Conceptual Diagrams Generator (gemini-4-hydrogen)
+// 16. AI Charts, Plots & Conceptual Diagrams Generator (gemini-3.8-flash chain)
 // =========================================================================
 
 const chartDiagramSchema: Schema = {

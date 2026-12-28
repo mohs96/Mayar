@@ -197,24 +197,22 @@ export const curriculumPdfService = {
             topic: 'تحليل هيكل المنهج',
             sourceType: 'textbook',
             sourceName: 'الكتاب الرسمي',
-            visibility: 'staff_only',
+            visibility: 'private',
           },
-          {
-            signal: params.signal,
-            onProgress: (p) => {
-              params.onUploadProgress?.({
-                phase: p.phase === 'completed' ? 'completed' : 'uploading',
-                percent: p.percent,
-                uploadedBytes: p.uploadedBytes,
-                totalBytes: p.totalBytes,
-                speedBytesPerSec: p.speedBytesPerSec,
-                etaSeconds: p.etaSeconds,
-                currentChunk: 1,
-                totalChunks: 1,
-                stageLabel: p.stageLabel,
-              } as ChunkedUploadProgress);
-            },
-          }
+          (p) => {
+            params.onUploadProgress?.({
+              phase: p.phase === 'completed' ? 'completed' : 'uploading',
+              percent: p.percent,
+              uploadedBytes: p.uploadedBytes,
+              totalBytes: p.totalBytes,
+              speedBytesPerSec: p.speedBytesPerSec,
+              etaSeconds: p.etaSeconds,
+              currentChunk: 1,
+              totalChunks: 1,
+              stageLabel: p.stageLabel,
+            } as ChunkedUploadProgress);
+          },
+          { signal: params.signal }
         );
         preparedPayload.push({
           fileName: file.name,

@@ -1,18 +1,24 @@
+import { Type, type Schema } from '@google/genai';
 import { getGeminiClient, isGeminiConfigured } from '../services/aiEngine/geminiClient';
+import {
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
+  DEFAULT_GEMINI_PRIMARY_MODEL,
+  generateContentWithFallback,
+} from './aiModels';
 import { extractMathSignature, normalizeArabicQuestion } from './mathSafeNormalizer';
 import type { DomainProfile } from '../../shared/curriculumTypes';
 
 /**
  * Multimodal Vision-OCR Ingestion Service for Miyar (مِعيار)
  *
- * Strictly uses Gemini Multimodal Interactions API (`ai.interactions.create`)
+ * Uses Gemini 3.x multimodal `generateContent` with automatic fallback chain
  * on rendered page images (never naive `pdf-parse` text scraping) so Arabic RTL
  * prose and mathematical symbols like `27i`, radicals, fractions, and polar forms
  * are preserved accurately.
  */
 
-export const VISION_OCR_MODEL = 'gemini-helium';
-export const EMBEDDING_MODEL = 'gemini-embedding-2';
+export const VISION_OCR_MODEL = DEFAULT_GEMINI_PRIMARY_MODEL;
+export const EMBEDDING_MODEL = DEFAULT_GEMINI_EMBEDDING_MODEL;
 export const EMBEDDING_DIMENSIONS = 768;
 
 export interface VisionPageInput {
@@ -140,23 +146,23 @@ function parseJsonSafe<T>(rawText: string | undefined, fallback: T): T {
   }
 }
 
-const TEXTBOOK_EXTRACTION_SCHEMA = {
-  type: 'object',
+const TEXTBOOK_EXTRACTION_SCHEMA: Schema = {
+  type: Type.OBJECT,
   properties: {
     units: {
-      type: 'array',
+      type: Type.ARRAY,
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
-          code: { type: 'string', description: 'Optional unit code like 1, 1-1, 1-2' },
-          title: { type: 'string' },
-          unitType: { type: 'string', enum: ['chapter', 'section', 'lesson', 'topic'] },
-          parentCode: { type: 'string' },
-          pageStart: { type: 'integer' },
-          pageEnd: { type: 'integer' },
-          summary: { type: 'string' },
+          code: { type: Type.STRING, description: 'Optional unit code like 1, 1-1, 1-2' },
+          title: { type: Type.STRING },
+          unitType: { type: Type.STRING, enum: ['chapter', 'section', 'lesson', 'topic'] },
+          parentCode: { type: Type.STRING },
+          pageStart: { type: Type.INTEGER },
+          pageEnd: { type: Type.INTEGER },
+          summary: { type: Type.STRING },
           isEnrichmentOnly: {
-            type: 'boolean',
+            type: Type.BOOLEAN,
             description: 'True whenever the page marks this section as للاطلاع فقط or إثرائي',
           },
         },
@@ -164,57 +170,57 @@ const TEXTBOOK_EXTRACTION_SCHEMA = {
       },
     },
     problemSets: {
-      type: 'array',
+      type: Type.ARRAY,
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
-          unitCode: { type: 'string' },
-          unitTitle: { type: 'string' },
-          title: { type: 'string' },
+          unitCode: { type: Type.STRING },
+          unitTitle: { type: Type.STRING },
+          title: { type: Type.STRING },
           setType: {
-            type: 'string',
+            type: Type.STRING,
             enum: ['exercises', 'examples', 'ministerial', 'review', 'quiz'],
           },
-          pageNumber: { type: 'integer' },
+          pageNumber: { type: Type.INTEGER },
         },
         required: ['title', 'setType'],
       },
     },
     exercises: {
-      type: 'array',
+      type: Type.ARRAY,
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
-          problemSetTitle: { type: 'string' },
-          unitCode: { type: 'string' },
-          number: { type: 'string', description: 'Exercise number e.g. 1, 2, 3' },
-          subPart: { type: 'string', description: 'Optional sub-part like a, b, c, أ, ب' },
-          title: { type: 'string' },
+          problemSetTitle: { type: Type.STRING },
+          unitCode: { type: Type.STRING },
+          number: { type: Type.STRING, description: 'Exercise number e.g. 1, 2, 3' },
+          subPart: { type: Type.STRING, description: 'Optional sub-part like a, b, c, أ, ب' },
+          title: { type: Type.STRING },
           statementLatex: {
-            type: 'string',
+            type: Type.STRING,
             description: 'Exact Arabic problem statement with clean KaTeX math ($...$ / $$...$$)',
           },
           difficulty: {
-            type: 'string',
+            type: Type.STRING,
             enum: ['easy', 'medium', 'hard', 'very_hard'],
           },
-          isMinisterial: { type: 'boolean' },
-          sourceYear: { type: 'integer' },
-          sourceRound: { type: 'string' },
-          pageNumber: { type: 'integer' },
+          isMinisterial: { type: Type.BOOLEAN },
+          sourceYear: { type: Type.INTEGER },
+          sourceRound: { type: Type.STRING },
+          pageNumber: { type: Type.INTEGER },
         },
         required: ['number', 'statementLatex', 'difficulty', 'isMinisterial'],
       },
     },
     sourceChunks: {
-      type: 'array',
+      type: Type.ARRAY,
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
-          unitCode: { type: 'string' },
-          title: { type: 'string' },
+          unitCode: { type: Type.STRING },
+          title: { type: Type.STRING },
           blockType: {
-            type: 'string',
+            type: Type.STRING,
             enum: [
               'explanation',
               'definition',
@@ -229,10 +235,10 @@ const TEXTBOOK_EXTRACTION_SCHEMA = {
             ],
           },
           contentMarkdown: {
-            type: 'string',
+            type: Type.STRING,
             description: 'Clean grounded Markdown + LaTeX transcription of this block.',
           },
-          pageNumber: { type: 'integer' },
+          pageNumber: { type: Type.INTEGER },
         },
         required: ['blockType', 'contentMarkdown', 'pageNumber'],
       },
@@ -241,69 +247,69 @@ const TEXTBOOK_EXTRACTION_SCHEMA = {
   required: ['units', 'problemSets', 'exercises', 'sourceChunks'],
 };
 
-const SOLUTIONS_EXTRACTION_SCHEMA = {
-  type: 'object',
+const SOLUTIONS_EXTRACTION_SCHEMA: Schema = {
+  type: Type.OBJECT,
   properties: {
     solutions: {
-      type: 'array',
+      type: Type.ARRAY,
       items: {
-        type: 'object',
+        type: Type.OBJECT,
         properties: {
           matchedExerciseHint: {
-            type: 'string',
+            type: Type.STRING,
             description: 'Hint describing which textbook exercise this solves, e.g. تمارين (1-1) ص26 س3 فرع a',
           },
-          matchedPageNumber: { type: 'integer' },
-          matchedNumber: { type: 'string' },
-          matchedSubPart: { type: 'string' },
+          matchedPageNumber: { type: Type.INTEGER },
+          matchedNumber: { type: Type.STRING },
+          matchedSubPart: { type: Type.STRING },
           methodTitleAr: {
-            type: 'string',
+            type: Type.STRING,
             description: 'Arabic name of the method, e.g. طريقة الفرضية الجبرية or نتيجة مبرهنة ديموافر',
           },
           steps: {
-            type: 'array',
+            type: Type.ARRAY,
             items: {
-              type: 'object',
+              type: Type.OBJECT,
               properties: {
-                stepNo: { type: 'integer' },
-                titleAr: { type: 'string' },
-                contentMarkdown: { type: 'string' },
-                mathLatex: { type: 'string' },
+                stepNo: { type: Type.INTEGER },
+                titleAr: { type: Type.STRING },
+                contentMarkdown: { type: Type.STRING },
+                mathLatex: { type: Type.STRING },
                 whyAr: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'Concise pedagogical Arabic explanation of WHY this step is performed.',
                 },
                 sympyExpr: {
-                  type: 'string',
+                  type: Type.STRING,
                   description: 'Pure ASCII SymPy-parseable equality if applicable, e.g. (1+i)^2 = 2*i. Empty if prose only.',
                 },
               },
               required: ['stepNo', 'titleAr', 'contentMarkdown'],
             },
           },
-          finalResultMarkdown: { type: 'string' },
-          commonMistakeAr: { type: 'string' },
-          sourcePageNumber: { type: 'integer' },
+          finalResultMarkdown: { type: Type.STRING },
+          commonMistakeAr: { type: Type.STRING },
+          sourcePageNumber: { type: Type.INTEGER },
           rootsChecks: {
-            type: 'array',
+            type: Type.ARRAY,
             items: {
-              type: 'object',
+              type: Type.OBJECT,
               properties: {
-                equation: { type: 'string', description: 'e.g. z^2 + 4 = 0' },
-                variable: { type: 'string', description: 'e.g. z' },
-                roots: { type: 'array', items: { type: 'string' } },
+                equation: { type: Type.STRING, description: 'e.g. z^2 + 4 = 0' },
+                variable: { type: Type.STRING, description: 'e.g. z' },
+                roots: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
               required: ['equation', 'roots'],
             },
           },
           polarChecks: {
-            type: 'array',
+            type: Type.ARRAY,
             items: {
-              type: 'object',
+              type: Type.OBJECT,
               properties: {
-                x: { type: 'string' },
-                y: { type: 'string' },
-                arg: { type: 'string', description: 'Expected principal argument in radians, e.g. 5*pi/6' },
+                x: { type: Type.STRING },
+                y: { type: Type.STRING },
+                arg: { type: Type.STRING, description: 'Expected principal argument in radians, e.g. 5*pi/6' },
               },
               required: ['x', 'y', 'arg'],
             },
@@ -344,43 +350,46 @@ export async function extractTextbookPagesWithVision(params: {
 5. استخرج مقاطع sourceChunks نظيفة ومقسّمة منطقياً (تعريف، مبرهنة، مثال، شرح، تمرين، ملاحظة) لاسترجاعها لاحقاً في المعلم الذكي دون هلوسة.
 6. أعد البيانات حصراً بصيغة JSON المطابقة للـ schema.`;
 
-  const inputBlocks: any[] = [];
+  const parts: any[] = [];
   for (const page of params.pages) {
-    inputBlocks.push({
-      type: 'text',
+    parts.push({
       text: `--- صفحة الكتاب رقم ${page.pageNumber} (الكتاب: ${params.textbookTitle} | النمط: ${params.domainProfile || 'stem_math'}) ---`,
     });
-    inputBlocks.push({
-      type: 'image',
-      mime_type: page.mimeType,
-      data: stripDataUrlPrefix(page.dataBase64),
+    parts.push({
+      inlineData: {
+        mimeType: page.mimeType,
+        data: stripDataUrlPrefix(page.dataBase64),
+      },
     });
   }
-  inputBlocks.push({
-    type: 'text',
+  parts.push({
     text: `حلل الصفحات [${pageLabels}] بصرياً واستخرج: units و problemSets و exercises و sourceChunks بدقة عالية مع المحافظة على جميع الرموز الرياضية العربية والإنكليزية.`,
   });
 
-  const interaction = await ai.interactions.create({
-    model: VISION_OCR_MODEL,
-    system_instruction: systemInstruction,
-    input: inputBlocks,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: TEXTBOOK_EXTRACTION_SCHEMA,
-    },
-  });
+  const { response, modelUsed } = await generateContentWithFallback(
+    ai,
+    () => ({
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: TEXTBOOK_EXTRACTION_SCHEMA,
+      },
+    }),
+    {
+      timeoutMs: 75000,
+      contextLabel: 'VisionOCR:textbook',
+    }
+  );
 
-  const parsed = parseJsonSafe<Partial<TextbookVisionExtractionResult>>(interaction.output_text, {});
+  const parsed = parseJsonSafe<Partial<TextbookVisionExtractionResult>>(response.text, {});
 
   return {
     units: Array.isArray(parsed.units) ? parsed.units : [],
     problemSets: Array.isArray(parsed.problemSets) ? parsed.problemSets : [],
     exercises: Array.isArray(parsed.exercises) ? parsed.exercises : [],
     sourceChunks: Array.isArray(parsed.sourceChunks) ? parsed.sourceChunks : [],
-    modelUsed: VISION_OCR_MODEL,
+    modelUsed,
   };
 }
 
@@ -414,39 +423,42 @@ export async function extractSolutionsPagesWithVision(params: {
 5. للمعادلات التربيعية/المركّبة/الجذور أضف rootsChecks (المعادلة والجذور الناتجة) وللصيغة القطبية أضف polarChecks (x, y, arg بالراديان) ليفحصها محرك SymPy.
 6. أضف commonMistakeAr إن وُجد خطأ شائع مهم ينتبه إليه الطالب.`;
 
-  const inputBlocks: any[] = [];
+  const parts: any[] = [];
   for (const page of params.pages) {
-    inputBlocks.push({
-      type: 'text',
+    parts.push({
       text: `--- صفحة ملف الحلول رقم ${page.pageNumber} (الكتاب: ${params.textbookTitle}${params.unitTitle ? ` | الفصل: ${params.unitTitle}` : ''} | النمط: ${params.domainProfile || 'stem_math'}) ---`,
     });
-    inputBlocks.push({
-      type: 'image',
-      mime_type: page.mimeType,
-      data: stripDataUrlPrefix(page.dataBase64),
+    parts.push({
+      inlineData: {
+        mimeType: page.mimeType,
+        data: stripDataUrlPrefix(page.dataBase64),
+      },
     });
   }
-  inputBlocks.push({
-    type: 'text',
+  parts.push({
     text: `فكّك جميع الحلول الموجودة في الصفحات [${pageLabels}] بدقة تامة إلى JSON مطابق للـ schema.`,
   });
 
-  const interaction = await ai.interactions.create({
-    model: VISION_OCR_MODEL,
-    system_instruction: systemInstruction,
-    input: inputBlocks,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: SOLUTIONS_EXTRACTION_SCHEMA,
-    },
-  });
+  const { response, modelUsed } = await generateContentWithFallback(
+    ai,
+    () => ({
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: SOLUTIONS_EXTRACTION_SCHEMA,
+      },
+    }),
+    {
+      timeoutMs: 75000,
+      contextLabel: 'VisionOCR:solutions',
+    }
+  );
 
-  const parsed = parseJsonSafe<Partial<SolutionsVisionExtractionResult>>(interaction.output_text, {});
+  const parsed = parseJsonSafe<Partial<SolutionsVisionExtractionResult>>(response.text, {});
   return {
     solutions: Array.isArray(parsed.solutions) ? parsed.solutions : [],
-    modelUsed: VISION_OCR_MODEL,
+    modelUsed,
   };
 }
 

@@ -6,13 +6,12 @@ import {
   authenticateFirebaseUser,
   requireRoles,
 } from '../middleware/auth';
-import { ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import {
-  FALLBACK_GEMINI_MODEL,
-  PRIMARY_GEMINI_MODEL,
   getGeminiClient,
   isGeminiConfigured,
 } from '../services/aiEngine/geminiClient';
+import { GeminiChainError, generateContentWithFallback } from '../lib/aiModels';
 import {
   IRAQI_MATH_CHAPTERS,
   type AiExtractedTopicDraft,
@@ -664,66 +663,22 @@ curriculumStructurerRouter.post(
       const systemInstruction =
         'أنت خبير تربوي متخصص في هيكلة مناهج الرياضيات للصف السادس العلمي العراقي بأسلوب بطاقات تعليمية واضحة ومنظمة (Course Hero / Photomath / Quizlet). التزم تماماً بالصيغة المطلوبة (JSON) ولا تختلق مسائل غير مستندة إلى المادة المعطاة، واستخدم LaTeX نظيفاً داخل $...$ أو $$...$$.';
 
-      const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-      let textOut = '';
-      let modelUsed = PRIMARY_GEMINI_MODEL;
-      let lastErr: any = null;
-
-      for (let i = 0; i < models.length; i++) {
-        const candidateModel = models[i];
-        try {
-          const response = await ai.models.generateContent({
-            model: candidateModel,
-            contents: [{ role: 'user', parts }],
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: AI_EXTRACTION_SCHEMA,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-          textOut = String(response.text || '').trim();
-          modelUsed = candidateModel;
-          if (textOut) break;
-        } catch (modelErr: any) {
-          lastErr = modelErr;
-          const status = Number(modelErr?.status || 0);
-          const msgLower = String(modelErr?.message || '').toLowerCase();
-          const shouldTryFallback =
-            i < models.length - 1 &&
-            (status === 404 ||
-              status === 429 ||
-              status === 503 ||
-              status === 504 ||
-              msgLower.includes('not found') ||
-              msgLower.includes('quota') ||
-              msgLower.includes('unavailable') ||
-              msgLower.includes('thinking'));
-          if (shouldTryFallback) {
-            continue;
-          }
-          // Retry once without thinkingConfig if model rejects it
-          if (msgLower.includes('thinking')) {
-            const retryResponse = await ai.models.generateContent({
-              model: candidateModel,
-              contents: [{ role: 'user', parts }],
-              config: {
-                systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema: AI_EXTRACTION_SCHEMA,
-              },
-            });
-            textOut = String(retryResponse.text || '').trim();
-            modelUsed = candidateModel;
-            if (textOut) break;
-          }
-          throw modelErr;
+      const { response, modelUsed } = await generateContentWithFallback(
+        ai,
+        () => ({
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: AI_EXTRACTION_SCHEMA,
+          },
+        }),
+        {
+          timeoutMs: 65000,
+          contextLabel: 'CurriculumStructurer:ai-extract',
         }
-      }
-
-      if (!textOut && lastErr) {
-        throw lastErr;
-      }
+      );
+      const textOut = String(response.text || '').trim();
 
       if (!textOut) {
         return res.status(502).json({
@@ -750,6 +705,17 @@ curriculumStructurerRouter.post(
         topics,
       });
     } catch (err: any) {
+      if (err instanceof GeminiChainError) {
+        console.error(
+          `[CurriculumStructurer POST /ai-extract] ${err.code} (${err.status}):`,
+          err.detail
+        );
+        return res.status(err.status).json({
+          ...err.toJSONPayload(),
+          errorCode: err.code,
+          statusDetail: err.detail,
+        });
+      }
       const classified = classifyAiExtractError(err);
       console.error(
         `[CurriculumStructurer POST /ai-extract] ${classified.errorCode} (${classified.statusDetail}):`,

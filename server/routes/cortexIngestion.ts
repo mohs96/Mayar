@@ -1,6 +1,7 @@
 import express, { Response } from 'express';
 import crypto from 'crypto';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import { INTERNAL_MEMORY_TITLE, isSystemMemoryRow } from '../lib/learningMemory';
 import {
   authenticatePlatformUser,
   PlatformAuthenticatedRequest,
@@ -24,6 +25,7 @@ import {
   type ExistingExerciseCandidate,
   type VisionPageInput,
 } from '../lib/visionIngestion';
+import { GeminiChainError } from '../lib/aiModels';
 import type { DomainProfile } from '../../shared/curriculumTypes';
 
 export const cortexIngestionRouter = express.Router();
@@ -45,6 +47,13 @@ function requireSupabase(res: Response) {
 }
 
 function sendIngestionError(res: Response, err: any, fallback: string, ctx: string) {
+  if (err instanceof GeminiChainError) {
+    console.error(`[CortexIngestion:${ctx}] ${err.code} (${err.status}):`, err.detail);
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      debugCode: err.code,
+    });
+  }
   const code = String(err?.code || '');
   const msg = String(err?.message || '');
   if (
@@ -900,6 +909,7 @@ cortexIngestionRouter.get(
         .from('source_chunks')
         .select('id, textbook_id, unit_id, source_storage_key, page_number, block_type, title, content_markdown, verification_status, verification_log, status, embedding_model, created_at')
         .neq('status', 'archived')
+        .neq('title', INTERNAL_MEMORY_TITLE)
         .order('created_at', { ascending: false })
         .limit(80);
 
@@ -1101,12 +1111,18 @@ cortexIngestionRouter.post(
     try {
       const { data: existing, error: fetchErr } = await supabase
         .from('source_chunks')
-        .select('id, title, content_markdown')
+        .select('id, title, content_markdown, metadata')
         .eq('id', chunkId)
         .maybeSingle();
 
       if (fetchErr || !existing) {
         return res.status(404).json({ error: 'المقطع المطلوب غير موجود.' });
+      }
+      if (isSystemMemoryRow(existing)) {
+        return res.status(403).json({
+          code: 'PROTECTED_SYSTEM_MEMORY',
+          error: 'لا يمكن اعتماد أو نشر سجل الذاكرة الداخلية.',
+        });
       }
 
       const nextTitle =

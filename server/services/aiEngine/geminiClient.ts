@@ -1,27 +1,60 @@
 import { GoogleGenAI, Schema, ThinkingLevel } from '@google/genai';
 import type { AiEngineUsageTokens } from './types';
+import {
+  DEFAULT_GEMINI_LITE_MODEL,
+  DEFAULT_GEMINI_PRIMARY_MODEL,
+  DEFAULT_GEMINI_SECONDARY_MODEL,
+  DEFAULT_GEMINI_TRANSCRIBE_MODEL,
+  DEFAULT_GEMINI_TTS_MODEL,
+  GeminiChainError,
+  generateContentWithFallback,
+  getGeminiModelChain,
+  type AttemptedModelDiagnostic,
+} from '../../lib/aiModels';
 
-export const PRIMARY_GEMINI_MODEL =
-  String(process.env.GEMINI_PRIMARY_MODEL || '').trim() || 'gemini-4-hydrogen';
+export {
+  DEFAULT_GEMINI_LITE_MODEL,
+  DEFAULT_GEMINI_PRIMARY_MODEL,
+  DEFAULT_GEMINI_SECONDARY_MODEL,
+  DEFAULT_GEMINI_TRANSCRIBE_MODEL,
+  DEFAULT_GEMINI_TTS_MODEL,
+  GeminiChainError,
+  generateContentWithFallback,
+  getGeminiModelChain,
+};
+
+export const TEXT_MODEL_FALLBACKS = getGeminiModelChain();
+export const PRIMARY_GEMINI_MODEL = TEXT_MODEL_FALLBACKS[0] || DEFAULT_GEMINI_PRIMARY_MODEL;
+export const SECONDARY_GEMINI_MODEL = TEXT_MODEL_FALLBACKS[1] || DEFAULT_GEMINI_SECONDARY_MODEL;
 export const FALLBACK_GEMINI_MODEL =
-  String(process.env.GEMINI_FALLBACK_MODEL || '').trim() || 'gemini-3.5-flash-lite';
+  TEXT_MODEL_FALLBACKS[TEXT_MODEL_FALLBACKS.length - 1] || DEFAULT_GEMINI_LITE_MODEL;
 export const TTS_GEMINI_MODEL =
-  String(process.env.GEMINI_TTS_MODEL || '').trim() || 'gemini-3.8-flash-lite-tts';
+  String(process.env.GEMINI_TTS_MODEL || '').trim() || DEFAULT_GEMINI_TTS_MODEL;
 export const TRANSCRIBE_GEMINI_MODEL =
-  String(process.env.GEMINI_TRANSCRIBE_MODEL || '').trim() || 'gemini-3.5-transcribe';
-export const TEXT_MODEL_FALLBACKS = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
+  String(process.env.GEMINI_TRANSCRIBE_MODEL || '').trim() || DEFAULT_GEMINI_TRANSCRIBE_MODEL;
 
 export class AiEngineError extends Error {
   public readonly code: string;
   public readonly status: number;
   public readonly isTransient: boolean;
+  public readonly detail?: string;
+  public readonly attemptedModels?: AttemptedModelDiagnostic[];
 
-  constructor(code: string, status: number, message: string, isTransient = false) {
+  constructor(
+    code: string,
+    status: number,
+    message: string,
+    isTransient = false,
+    detail?: string,
+    attemptedModels?: AttemptedModelDiagnostic[]
+  ) {
     super(message);
     this.name = 'AiEngineError';
     this.code = code;
     this.status = status;
     this.isTransient = isTransient;
+    this.detail = detail;
+    this.attemptedModels = attemptedModels;
   }
 }
 
@@ -141,18 +174,13 @@ export async function generateStructuredWithGemini<T>(
   const timeoutMs = options.timeoutMs ?? 55000;
   const primaryThinking = options.thinkingLevel ?? ThinkingLevel.LOW;
   const fallbackThinking = options.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL;
-  const modelsToTry = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
 
-  let lastError: any = null;
-
-  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
-    const modelName = modelsToTry[mIdx];
-    const maxAttemptsForModel = mIdx === 0 ? 2 : 1;
-    let activeThinking: ThinkingLevel | undefined =
-      modelName === FALLBACK_GEMINI_MODEL ? fallbackThinking : primaryThinking;
-
-    for (let attempt = 1; attempt <= maxAttemptsForModel; attempt++) {
-      try {
+  try {
+    const { response, modelUsed } = await generateContentWithFallback(
+      ai,
+      (modelName) => {
+        const activeThinking: ThinkingLevel | undefined =
+          modelName === FALLBACK_GEMINI_MODEL ? fallbackThinking : primaryThinking;
         const config: Record<string, any> = {
           systemInstruction: options.systemInstruction,
           responseMimeType: 'application/json',
@@ -162,75 +190,50 @@ export async function generateStructuredWithGemini<T>(
         if (activeThinking) {
           config.thinkingConfig = { thinkingLevel: activeThinking };
         }
-
-        const response = await runWithTimeout(
-          ai.models.generateContent({
-            model: modelName,
-            contents: options.contents,
-            config,
-          }),
-          timeoutMs
-        );
-
-        const rawText = response.text || '';
-        const jsonText = extractBalancedJson(rawText);
-        const parsed = JSON.parse(jsonText) as T;
-        const usage = response.usageMetadata;
-
         return {
-          data: parsed,
-          modelUsed: modelName,
-          tokensUsed: {
-            promptTokens: usage?.promptTokenCount,
-            outputTokens: usage?.candidatesTokenCount,
-            totalTokens: usage?.totalTokenCount,
-          },
+          contents: options.contents,
+          config,
         };
-      } catch (err: any) {
-        lastError = err;
-        const transient = err instanceof AiEngineError ? err.isTransient : isTransientError(err);
-        const statusNum = Number(err?.status || err?.code || 0);
-        const errMsg = String(err?.message || '').toLowerCase();
-
-        // Automatically downgrade unsupported thinkingLevel before failing
-        if (
-          statusNum === 400 &&
-          (errMsg.includes('thinking') || errMsg.includes('thinkinglevel')) &&
-          activeThinking &&
-          attempt < maxAttemptsForModel
-        ) {
-          activeThinking =
-            activeThinking === ThinkingLevel.MEDIUM ? ThinkingLevel.LOW : undefined;
-          continue;
-        }
-
-        // If client error (4xx validation/schema/bad image), fail immediately without retry
-        if (statusNum >= 400 && statusNum < 500 && statusNum !== 429) {
-          throw new AiEngineError(
-            'GEMINI_BAD_REQUEST',
-            400,
-            'تعذر معالجة المدخلات بواسطة نموذج الذكاء الاصطناعي. يرجى مراجعة النص أو الصورة المرسلة.',
-            false
-          );
-        }
-
-        if (attempt < maxAttemptsForModel && transient) {
-          const delayMs = 600 * attempt;
-          await new Promise((r) => setTimeout(r, delayMs));
-          continue;
-        }
-        break;
+      },
+      {
+        timeoutMs,
+        contextLabel: 'AiEngine:structured',
       }
-    }
-  }
+    );
 
-  const isRate = Number(lastError?.status || 0) === 429;
-  throw new AiEngineError(
-    isRate ? 'GEMINI_UPSTREAM_RATE_LIMIT' : 'GEMINI_UNAVAILABLE',
-    isRate ? 429 : 503,
-    isRate
-      ? 'الضغط مرتفع حالياً على خدمة الذكاء الاصطناعي، يرجى المحاولة بعد قليل.'
-      : 'تعذر إتمام الطلب عبر محرك الذكاء الاصطناعي حالياً. يرجى المحاولة مجدداً.',
-    true
-  );
+    const rawText = response.text || '';
+    const jsonText = extractBalancedJson(rawText);
+    const parsed = JSON.parse(jsonText) as T;
+    const usage = response.usageMetadata;
+
+    return {
+      data: parsed,
+      modelUsed,
+      tokensUsed: {
+        promptTokens: usage?.promptTokenCount,
+        outputTokens: usage?.candidatesTokenCount,
+        totalTokens: usage?.totalTokenCount,
+      },
+    };
+  } catch (err: any) {
+    if (err instanceof GeminiChainError) {
+      throw new AiEngineError(
+        err.code,
+        err.status,
+        err.message,
+        err.isTransient,
+        err.detail,
+        err.attemptedModels
+      );
+    }
+    if (err instanceof AiEngineError) {
+      throw err;
+    }
+    throw new AiEngineError(
+      'GEMINI_UNAVAILABLE',
+      503,
+      err?.message || 'تعذر إتمام الطلب عبر محرك الذكاء الاصطناعي حالياً. يرجى المحاولة مجدداً.',
+      true
+    );
+  }
 }

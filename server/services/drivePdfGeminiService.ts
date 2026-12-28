@@ -1,9 +1,10 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import { FieldValue } from 'firebase-admin/firestore';
-import { GoogleGenAI, Schema, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Schema, Type } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
-import { FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL } from './aiEngine/geminiClient';
+import { PRIMARY_GEMINI_MODEL } from './aiEngine/geminiClient';
+import { generateContentWithFallback } from '../lib/aiModels';
 import {
   DriveApiClientError,
   DriveFileMeta,
@@ -859,56 +860,28 @@ async function generatePdfExtractionWithFallback(
   ai: GoogleGenAI,
   parts: any[]
 ): Promise<{ text: string; modelUsed: string }> {
-  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-  let lastError: any;
-
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const thinkingLevel =
-      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.MEDIUM;
-    const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
-
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts }],
-          config: {
-            thinkingConfig: { thinkingLevel },
-            systemInstruction:
-              'أنت محرك خبير لاستخلاص المعادلات الرياضية المعقدة والأسئلة الرياضية من ملفات PDF لمنصة تعليمية. التزم بالأمانة العلمية المطلقة وعدم اختراع أي بيانات خارج الملف، واكتب جميع المعادلات بصيغة LaTeX المتوافقة مع KaTeX ($...$ و $$...$$) وأعد JSON مطابقاً للمخطط فقط.',
-            responseMimeType: 'application/json',
-            responseSchema: drivePdfExtractionSchema,
-          },
-        }),
-        timeoutMs
-      );
-
-      return {
-        text: response.text?.trim() || '{}',
-        modelUsed: model,
-      };
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || '').toLowerCase();
-      const canFallback =
-        err?.status === 429 ||
-        err?.status === 404 ||
-        err?.status === 503 ||
-        err?.status === 504 ||
-        msg.includes('quota') ||
-        msg.includes('not_found') ||
-        msg.includes('not found') ||
-        msg.includes('unavailable') ||
-        msg.includes('timeout');
-      if (canFallback && i < models.length - 1) {
-        continue;
-      }
-      throw err;
+  const { response, modelUsed } = await generateContentWithFallback(
+    ai,
+    () => ({
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction:
+          'أنت محرك خبير لاستخلاص المعادلات الرياضية المعقدة والأسئلة الرياضية من ملفات PDF لمنصة تعليمية. التزم بالأمانة العلمية المطلقة وعدم اختراع أي بيانات خارج الملف، واكتب جميع المعادلات بصيغة LaTeX المتوافقة مع KaTeX ($...$ و $$...$$) وأعد JSON مطابقاً للمخطط فقط.',
+        responseMimeType: 'application/json',
+        responseSchema: drivePdfExtractionSchema,
+      },
+    }),
+    {
+      timeoutMs: PRIMARY_TIMEOUT_MS,
+      perModelTimeoutMs: { [PRIMARY_GEMINI_MODEL]: PRIMARY_TIMEOUT_MS },
+      contextLabel: 'DrivePdf:extract',
     }
-  }
+  );
 
-  throw lastError;
+  return {
+    text: response.text?.trim() || '{}',
+    modelUsed,
+  };
 }
 
 async function commitBatchedWrites(
@@ -2097,40 +2070,24 @@ ${input.focusNote ? `- تركيز إضافي من الأستاذ: ${input.focusN
 - استخدم حصراً $...$ و $$...$$ للمعادلات الرياضية، ولا تستخدم \\(...\\) أو \\[...\\].`;
 
   const ai = getGeminiClient();
-  const models = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL];
-  let rawText = '{}';
-  let modelUsed = models[0];
-  let lastError: any;
-
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const thinkingLevel =
-      model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-    const timeoutMs = i === 0 ? PRIMARY_TIMEOUT_MS : FALLBACK_TIMEOUT_MS;
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          config: {
-            thinkingConfig: { thinkingLevel },
-            systemInstruction:
-              'أنت أستاذ خبير ومؤلف أسئلة وزارية في الرياضيات للصف السادس الإعدادي العلمي. التزم بالدقة الرياضية المطلقة وبصياغة KaTeX الصحيحة ($...$ و $$...$$) وأعد JSON مطابقاً للمخطط فقط.',
-            responseMimeType: 'application/json',
-            responseSchema: generatedExamQuestionsSchema,
-          },
-        }),
-        timeoutMs
-      );
-      rawText = response.text?.trim() || '{}';
-      modelUsed = model;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      if (i < models.length - 1) continue;
-      throw lastError;
+  const { response: genResponse, modelUsed } = await generateContentWithFallback(
+    ai,
+    () => ({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: {
+        systemInstruction:
+          'أنت أستاذ خبير ومؤلف أسئلة وزارية في الرياضيات للصف السادس الإعدادي العلمي. التزم بالدقة الرياضية المطلقة وبصياغة KaTeX الصحيحة ($...$ و $$...$$) وأعد JSON مطابقاً للمخطط فقط.',
+        responseMimeType: 'application/json',
+        responseSchema: generatedExamQuestionsSchema,
+      },
+    }),
+    {
+      timeoutMs: PRIMARY_TIMEOUT_MS,
+      perModelTimeoutMs: { [PRIMARY_GEMINI_MODEL]: PRIMARY_TIMEOUT_MS },
+      contextLabel: 'DrivePdf:generateQuestions',
     }
-  }
+  );
+  const rawText = genResponse.text?.trim() || '{}';
 
   let parsed: any = {};
   try {

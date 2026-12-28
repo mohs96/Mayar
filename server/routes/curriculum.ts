@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express, { Response } from 'express';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import { INTERNAL_MEMORY_TITLE, isSystemMemoryRow } from '../lib/learningMemory';
 import {
   authenticatePlatformUser,
   PlatformAuthenticatedRequest,
@@ -37,6 +38,16 @@ import {
   type TextbookUnit,
   type TextbookUnitTreeNode,
 } from '../../shared/curriculumTypes';
+import type {
+  QuizletCommonMistakeItem,
+  QuizletExerciseItem,
+  QuizletFlashcardItem,
+  QuizletSolutionRecord,
+  QuizletStudyPayload,
+  SmartDifficulty,
+  SmartPurposeTrack,
+  SmartQuestionOrigin,
+} from '../../shared/smartCurriculumTypes';
 
 export const curriculumRouter = express.Router();
 
@@ -1965,5 +1976,286 @@ curriculumRouter.post('/seed-default', ...adminOnly, async (_req, res: Response)
     });
   } catch (err) {
     return sendSupabaseError(res, err, 'تعذر تنفيذ التهيئة الافتراضية للمنهج.', 'seed-default');
+  }
+});
+
+/**
+ * GET /api/curriculum/chapters/:chapterId/study-suite
+ * Public / student endpoint returning strictly `status = 'published'` content
+ * organized for the 6-tab Quizlet Study Suite.
+ */
+curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return res.status(503).json({
+      code: 'SUPABASE_NOT_CONFIGURED',
+      error: 'قاعدة بيانات Supabase غير مهيأة على الخادم.',
+    });
+  }
+
+  const chapterId = String(req.params.chapterId || '').trim();
+  if (!SAFE_ENTITY_ID_RE.test(chapterId)) {
+    return res.status(400).json({ code: 'INVALID_CHAPTER_ID', error: 'معرف الفصل غير صالح.' });
+  }
+
+  try {
+    const { data: chapterRow, error: chErr } = await supabase
+      .from('textbook_units')
+      .select('id, textbook_id, unit_code, title, summary, page_start, page_end, status')
+      .eq('id', chapterId)
+      .eq('status', 'published')
+      .maybeSingle();
+
+    if (chErr) return sendSupabaseError(res, chErr, 'تعذر جلب بيانات الفصل.', 'study-suite.chapter');
+    if (!chapterRow) {
+      return res.status(404).json({
+        code: 'CHAPTER_NOT_FOUND',
+        error: 'الفصل غير موجود أو لم يتم نشره بعد للطلاب.',
+      });
+    }
+
+    const { data: allUnitsRaw } = await supabase
+      .from('textbook_units')
+      .select('id, parent_unit_id, unit_code, unit_type, title, summary, page_start, page_end, order_index, status')
+      .eq('textbook_id', chapterRow.textbook_id)
+      .eq('status', 'published')
+      .order('order_index', { ascending: true });
+
+    const allUnits: any[] = allUnitsRaw || [];
+    const scopeIds = new Set<string>([chapterRow.id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const u of allUnits) {
+        if (u.parent_unit_id && scopeIds.has(u.parent_unit_id) && !scopeIds.has(u.id)) {
+          scopeIds.add(u.id);
+          added = true;
+        }
+      }
+    }
+
+    const scopeIdArr = Array.from(scopeIds);
+    const unitTitleMap = new Map<string, string>(allUnits.map((u) => [u.id, u.title]));
+    const lessons = allUnits
+      .filter((u) => scopeIds.has(u.id) && u.id !== chapterRow.id)
+      .map((u) => ({
+        id: u.id,
+        unit_code: u.unit_code || null,
+        title: u.title,
+        summary: u.summary || null,
+        page_start: u.page_start ?? null,
+        page_end: u.page_end ?? null,
+        order_index: Number(u.order_index) || 0,
+      }));
+
+    const [chunksRes, exercisesRes, flashcardsRes, jobsRes] = await Promise.all([
+      supabase
+        .from('source_chunks')
+        .select('id, unit_id, page_number, block_type, title, content_markdown, metadata, status')
+        .eq('textbook_id', chapterRow.textbook_id)
+        .eq('status', 'published')
+        .neq('title', INTERNAL_MEMORY_TITLE)
+        .in('unit_id', scopeIdArr)
+        .order('page_number', { ascending: true }),
+      supabase
+        .from('exercises')
+        .select('*')
+        .eq('textbook_id', chapterRow.textbook_id)
+        .eq('status', 'published')
+        .in('unit_id', scopeIdArr)
+        .order('order_index', { ascending: true }),
+      supabase
+        .from('study_flashcards')
+        .select('*')
+        .eq('textbook_id', chapterRow.textbook_id)
+        .eq('status', 'published')
+        .in('unit_id', scopeIdArr)
+        .order('order_index', { ascending: true }),
+      supabase
+        .from('ingestion_jobs')
+        .select('unit_id, summary')
+        .eq('textbook_id', chapterRow.textbook_id)
+        .order('created_at', { ascending: false })
+        .limit(10),
+    ]);
+
+    const chunksRaw: any[] = chunksRes.data || [];
+    const exercisesRaw: any[] = exercisesRes.data || [];
+    const flashcardsRaw: any[] = flashcardsRes.data || [];
+    const jobsRaw: any[] = jobsRes.data || [];
+
+    const exIds = exercisesRaw.map((e) => e.id);
+    const solByEx = new Map<string, QuizletSolutionRecord>();
+    if (exIds.length > 0) {
+      const { data: sols } = await supabase
+        .from('exercise_solutions')
+        .select('*')
+        .eq('status', 'published')
+        .in('exercise_id', exIds)
+        .order('is_primary', { ascending: false });
+      for (const s of sols || []) {
+        if (!solByEx.has(s.exercise_id)) {
+          solByEx.set(s.exercise_id, {
+            id: s.id,
+            exercise_id: s.exercise_id,
+            author_label: s.author_label || null,
+            method_title: s.method_title || 'الحل النموذجي',
+            steps: Array.isArray(s.steps) ? s.steps : [],
+            final_answer: s.final_answer || null,
+            common_mistake: s.common_mistake || null,
+            is_primary: Boolean(s.is_primary),
+            is_verified: Boolean(s.is_verified),
+            verification_status: s.verification_status || null,
+            source_page_number: s.source_page_number ?? null,
+            status: s.status,
+          });
+        }
+      }
+    }
+
+    const parseDiff = (raw: string): SmartDifficulty =>
+      raw === 'easy' || raw === 'medium' || raw === 'hard' || raw === 'very_hard' ? raw : 'medium';
+
+    const parseTrack = (tags: string[], isMin: boolean): SmartPurposeTrack => {
+      if (tags.includes('track:explanation')) return 'explanation';
+      if (tags.includes('track:exam')) return 'exam';
+      if (tags.includes('track:homework')) return 'homework';
+      return isMin ? 'exam' : 'homework';
+    };
+
+    const parseOrigin = (tags: string[], isMin: boolean): SmartQuestionOrigin =>
+      isMin || tags.includes('origin:ministerial') ? 'ministerial' : 'textbook';
+
+    const parseLevel = (tags: string[], d: SmartDifficulty): number => {
+      for (const t of tags) {
+        const m = /^level:([1-4])$/.exec(String(t));
+        if (m) return Number(m[1]);
+      }
+      return d === 'easy' ? 1 : d === 'medium' ? 2 : d === 'hard' ? 3 : 4;
+    };
+
+    const exercises: QuizletExerciseItem[] = exercisesRaw.map((e) => {
+      const tags = Array.isArray(e.tags) ? e.tags : [];
+      const isMin = Boolean(e.is_ministerial);
+      const diff = parseDiff(String(e.difficulty || 'medium'));
+      return {
+        id: e.id,
+        problem_set_id: e.problem_set_id,
+        unit_id: e.unit_id,
+        textbook_id: e.textbook_id,
+        lesson_title: unitTitleMap.get(e.unit_id) || chapterRow.title,
+        exercise_code: e.exercise_code || null,
+        sub_part: e.sub_part || null,
+        source_page_number: e.source_page_number ?? null,
+        title: e.title || null,
+        statement: e.statement,
+        difficulty: diff,
+        marks: e.marks !== null && e.marks !== undefined ? Number(e.marks) : null,
+        is_ministerial: isMin,
+        source_label: e.source_label || null,
+        source_year: e.source_year ?? null,
+        source_round: e.source_round || null,
+        tags,
+        order_index: Number(e.order_index) || 0,
+        status: e.status,
+        track: parseTrack(tags, isMin),
+        origin: parseOrigin(tags, isMin),
+        level: parseLevel(tags, diff),
+        solution: solByEx.get(e.id) || null,
+      };
+    });
+
+    const commonMistakes: QuizletCommonMistakeItem[] = [];
+    const regularChunks = [];
+    for (const c of chunksRaw) {
+      if (isSystemMemoryRow(c)) continue;
+      if (c.metadata?.kind === 'common_mistake') {
+        commonMistakes.push({
+          id: c.id,
+          unitId: c.unit_id || chapterRow.id,
+          lessonTitle: unitTitleMap.get(c.unit_id) || chapterRow.title,
+          title: c.title || 'خطأ شائع',
+          mistake: String(c.metadata?.mistake || c.content_markdown || ''),
+          howToAvoid: c.metadata?.howToAvoid || undefined,
+          exampleLatex: c.metadata?.exampleLatex || undefined,
+          pageNumber: c.page_number ?? null,
+        });
+      } else {
+        regularChunks.push({
+          id: c.id,
+          unit_id: c.unit_id || null,
+          lesson_title: unitTitleMap.get(c.unit_id) || chapterRow.title,
+          page_number: c.page_number ?? null,
+          block_type: c.block_type,
+          title: c.title || null,
+          content_markdown: c.content_markdown,
+          metadata: c.metadata || {},
+          status: c.status,
+        });
+      }
+    }
+
+    for (const ex of exercises) {
+      if (ex.solution?.common_mistake) {
+        commonMistakes.push({
+          id: `sol_cm_${ex.id}`,
+          unitId: ex.unit_id,
+          lessonTitle: ex.lesson_title,
+          title: ex.title || ex.exercise_code || 'تنبيه أثناء الحل',
+          mistake: ex.solution.common_mistake,
+          pageNumber: ex.source_page_number,
+          relatedExerciseId: ex.id,
+        });
+      }
+    }
+
+    const flashcards: QuizletFlashcardItem[] = flashcardsRaw.map((f) => ({
+      id: f.id,
+      unit_id: f.unit_id || null,
+      exercise_id: f.exercise_id || null,
+      textbook_id: f.textbook_id || null,
+      lesson_title: f.unit_id ? unitTitleMap.get(f.unit_id) || chapterRow.title : chapterRow.title,
+      front_prompt: f.front_prompt,
+      back_content: f.back_content,
+      back_latex: f.back_latex || null,
+      example: f.example || null,
+      tags: Array.isArray(f.tags) ? f.tags : [],
+      order_index: Number(f.order_index) || 0,
+      status: f.status,
+    }));
+
+    const telegramUrl =
+      jobsRaw.find(
+        (j) => (!j.unit_id || j.unit_id === chapterRow.id) && typeof j.summary?.telegramUrl === 'string'
+      )?.summary?.telegramUrl ||
+      chunksRaw.find((c) => typeof c.metadata?.telegramUrl === 'string')?.metadata?.telegramUrl ||
+      null;
+
+    const payload: QuizletStudyPayload = {
+      chapter: {
+        id: chapterRow.id,
+        textbook_id: chapterRow.textbook_id,
+        unit_code: chapterRow.unit_code || null,
+        title: chapterRow.title,
+        summary: chapterRow.summary || null,
+        page_start: chapterRow.page_start ?? null,
+        page_end: chapterRow.page_end ?? null,
+      },
+      lessons,
+      telegramUrl,
+      chunks: regularChunks,
+      explanationLadder: exercises
+        .filter((e) => e.track === 'explanation')
+        .sort((a, b) => a.level - b.level || a.order_index - b.order_index),
+      homeworkBank: exercises.filter((e) => e.track === 'homework'),
+      examBank: exercises.filter((e) => e.track === 'exam'),
+      ministerialBank: exercises.filter((e) => e.is_ministerial),
+      commonMistakes,
+      flashcards,
+    };
+
+    return res.json(payload);
+  } catch (err) {
+    return sendSupabaseError(res, err, 'تعذر تحميل جناح الدراسة الذكي للفصل.', 'study-suite');
   }
 });
