@@ -51,9 +51,7 @@ const StudentEducationalFiles = lazy(() => import('./pages/student/StudentEducat
 const StudentChartsStudio = lazy(() => import('./pages/student/StudentChartsStudio').then((m) => ({ default: m.StudentChartsStudio })));
 const StudentProfile = lazy(() => import('./pages/student/StudentProfile').then((m) => ({ default: m.StudentProfile })));
 const StudentSubscriptionPage = lazy(() => import('./pages/student/StudentSubscriptionPage').then((m) => ({ default: m.StudentSubscriptionPage })));
-
-// Lazy-loaded Shared pages
-const LiveTranslatePage = lazy(() => import('./pages/shared/LiveTranslatePage').then((m) => ({ default: m.LiveTranslatePage })));
+const InstantPaperGraderPage = lazy(() => import('./pages/student/InstantPaperGraderPage').then((m) => ({ default: m.InstantPaperGraderPage })));
 
 // Lazy-loaded Universal Textbook Solutions Portal (Phase 2)
 const CurriculumLibraryPage = lazy(() => import('./pages/curriculum/CurriculumLibraryPage').then((m) => ({ default: m.CurriculumLibraryPage })));
@@ -180,7 +178,7 @@ export default function App() {
                 <Route path="textbooks/:id" element={<StudentTextbookReader />} />
                 <Route path="files" element={<StudentEducationalFiles />} />
                 <Route path="charts-studio" element={<StudentChartsStudio />} />
-                <Route path="live-translate" element={<LiveTranslatePage />} />
+                <Route path="paper-grader" element={<InstantPaperGraderPage />} />
                 <Route path="search" element={<StudentSearch />} />
                 <Route path="profile" element={<StudentProfile />} />
                 <Route path="subscription" element={<StudentSubscriptionPage />} />
@@ -229,7 +227,6 @@ export default function App() {
                 <Route path="files" element={<AdminEducationalFiles />} />
                 <Route path="educational-files" element={<AdminEducationalFiles />} />
                 <Route path="charts-studio" element={<StudentChartsStudio />} />
-                <Route path="live-translate" element={<LiveTranslatePage />} />
                 <Route path="analytics/students" element={<AdminStudentAnalytics />} />
                 <Route path="analytics/academic" element={<AdminAcademicAnalytics />} />
                 <Route path="questions/analytics" element={<AdminQuestionAnalytics />} />

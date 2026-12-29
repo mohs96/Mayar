@@ -24,7 +24,7 @@ import {
   BookMarked,
   BarChart3,
   FolderOpen,
-  Languages,
+  ScanLine,
   TrendingUp,
   ClipboardList,
   Compass,
@@ -136,7 +136,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { icon: Bot, labelKey: 'nav.aiTutor', path: '/student/ai-tutor' },
       { icon: BarChart3, labelKey: 'nav.chartsStudio', path: '/student/charts-studio' },
-      { icon: Languages, labelKey: 'nav.liveTranslate', path: '/student/live-translate' },
+      { icon: ScanLine, labelKey: 'nav.paperGrader', path: '/student/paper-grader' },
     ],
   },
 ];

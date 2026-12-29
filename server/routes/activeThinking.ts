@@ -79,6 +79,7 @@ function sendAiError(res: Response, err: any, fallbackMessage: string, fallbackC
   const code = String(err?.code || extractGeminiErrorCode(err) || fallbackCode);
   const detail = sanitizeGeminiErrorMessage(err?.detail || err?.message || err);
   return res.status(status).json({
+    ok: false,
     code,
     error: err?.name === 'GeminiAutoDiscoveryError' ? err.message : fallbackMessage,
     detail,
@@ -86,10 +87,137 @@ function sendAiError(res: Response, err: any, fallbackMessage: string, fallbackC
   });
 }
 
-function estimateBase64Bytes(base64: string): number {
+export function estimateBase64Bytes(base64: string): number {
   const clean = base64.replace(/\s+/g, '');
   const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
   return Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+}
+
+export function validatePaperImageInput(input: {
+  mimeType?: unknown;
+  imageBase64?: unknown;
+}):
+  | { ok: true; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; base64Clean: string; byteSize: number }
+  | { ok: false; status: number; code: string; error: string } {
+  const mimeType = String(input.mimeType || '').trim().toLowerCase();
+  const rawBase64 = String(input.imageBase64 || '').trim();
+
+  if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IMAGE_MIME',
+      error: 'صيغة الصورة غير مدعومة. يرجى إرسال صورة JPEG أو PNG أو WEBP.',
+    };
+  }
+  if (!rawBase64) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'MISSING_IMAGE',
+      error: 'لم تصل صورة الحل. يرجى التقاط صورة أو اختيارها من الجهاز.',
+    };
+  }
+
+  const base64Clean = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+  const byteSize = estimateBase64Bytes(base64Clean);
+  if (byteSize > MAX_BASE64_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      code: 'IMAGE_TOO_LARGE',
+      error: 'حجم الصورة يتجاوز الحد المسموح (2.6 MB). يرجى تقليل الدقة أو قص الحواف.',
+    };
+  }
+
+  return {
+    ok: true,
+    mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp',
+    base64Clean,
+    byteSize,
+  };
+}
+
+export function normalizePaperRubricBreakdown(
+  rawBreakdown: unknown,
+  maxMarks: number,
+  imageReadability: PaperGradeResponse['imageReadability']
+): {
+  rubricBreakdown: PaperRubricCriterion[];
+  totalScore: number;
+  percentage: number;
+  verdict: PaperGradeResponse['verdict'];
+} {
+  if (imageReadability === 'unreadable') {
+    return {
+      rubricBreakdown: [],
+      totalScore: 0,
+      percentage: 0,
+      verdict: 'needs_retry',
+    };
+  }
+
+  const safeMaxMarks = Math.max(1, Math.min(20, Math.round(Number(maxMarks) || 10)));
+  const rubricBreakdown: PaperRubricCriterion[] = (Array.isArray(rawBreakdown) ? rawBreakdown : [])
+    .filter((r) => r && typeof r === 'object')
+    .map((r: any) => {
+      const mMax = Math.max(0.5, Math.min(safeMaxMarks, Number(r?.maxMarks) || 1));
+      const mAward = Math.max(0, Math.min(mMax, Number(r?.awardedMarks) || 0));
+      const st = String(r?.status || '');
+      const status: PaperRubricCriterion['status'] =
+        st === 'correct' || st === 'partial' || st === 'missing' || st === 'wrong'
+          ? st
+          : mAward >= mMax
+          ? 'correct'
+          : mAward > 0
+          ? 'partial'
+          : 'wrong';
+      return {
+        criterionAr: String(r?.criterionAr || 'معيار تصحيح').trim(),
+        awardedMarks: Number(mAward.toFixed(1)),
+        maxMarks: Number(mMax.toFixed(1)),
+        status,
+        noteAr: String(r?.noteAr || '').trim(),
+      };
+    });
+
+  const rubricMaxSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
+  if (rubricBreakdown.length > 0 && rubricMaxSum > 0 && Math.abs(rubricMaxSum - safeMaxMarks) > 0.05) {
+    const ratio = safeMaxMarks / rubricMaxSum;
+    for (const r of rubricBreakdown) {
+      r.maxMarks = Number(Math.max(0.5, r.maxMarks * ratio).toFixed(1));
+      r.awardedMarks = Number(Math.max(0, Math.min(r.maxMarks, r.awardedMarks * ratio)).toFixed(1));
+    }
+    // Absorb rounding drift on the largest-weight criterion so maxMarks sum equals safeMaxMarks cleanly
+    const driftedSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
+    const drift = Number((safeMaxMarks - driftedSum).toFixed(1));
+    if (drift !== 0) {
+      let targetIdx = 0;
+      for (let i = 1; i < rubricBreakdown.length; i += 1) {
+        if (rubricBreakdown[i].maxMarks > rubricBreakdown[targetIdx].maxMarks) targetIdx = i;
+      }
+      const wasFull = rubricBreakdown[targetIdx].awardedMarks >= rubricBreakdown[targetIdx].maxMarks;
+      const nextMax = Number(Math.max(0.5, rubricBreakdown[targetIdx].maxMarks + drift).toFixed(1));
+      rubricBreakdown[targetIdx].maxMarks = nextMax;
+      rubricBreakdown[targetIdx].awardedMarks = wasFull
+        ? nextMax
+        : Number(Math.min(nextMax, rubricBreakdown[targetIdx].awardedMarks).toFixed(1));
+    }
+  }
+
+  const rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
+  const totalScore = Math.max(0, Math.min(safeMaxMarks, Number(rawTotal.toFixed(1))));
+  const percentage = clampPct((totalScore / safeMaxMarks) * 100);
+  const verdict: PaperGradeResponse['verdict'] =
+    percentage >= 95
+      ? 'full_mark'
+      : percentage >= 70
+      ? 'good_with_deductions'
+      : percentage >= 40
+      ? 'partial'
+      : 'needs_retry';
+
+  return { rubricBreakdown, totalScore, percentage, verdict };
 }
 
 function summarizeMistakes(mistakes: PersonalMistakeRecord[], todayIso: string): MistakeJournalSummary {
@@ -489,58 +617,92 @@ activeThinkingRouter.post('/twin-question', async (req: PlatformAuthenticatedReq
 /**
  * POST /api/student/active-thinking/grade-paper
  * Zero-storage handwritten notebook grader using Iraqi Ministerial Committee Rubric (/10).
+ * Supports both `mode: 'exercise'` (linked to curriculum/customProblem) and `mode: 'freeform'`
+ * (standalone photo of any Iraqi 6th Scientific math problem + handwritten solution).
  */
 activeThinkingRouter.post('/grade-paper', async (req: PlatformAuthenticatedRequest, res: Response) => {
   const user = req.platformUser!;
   try {
-    const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
-    const rawBase64 = String(req.body?.imageBase64 || '').trim();
+    const validatedImage = validatePaperImageInput({
+      mimeType: req.body?.mimeType,
+      imageBase64: req.body?.imageBase64,
+    });
+    if (validatedImage.ok === false) {
+      return res.status(validatedImage.status).json({
+        ok: false,
+        code: validatedImage.code,
+        error: validatedImage.error,
+      });
+    }
+
+    const { mimeType, base64Clean } = validatedImage;
+    const mode: 'exercise' | 'freeform' =
+      req.body?.mode === 'freeform' ? 'freeform' : 'exercise';
+    const subjectTopicAr = String(req.body?.subjectTopicAr || '').trim().slice(0, 80);
+    const questionHintText = String(req.body?.questionHintText || '').trim().slice(0, 1000);
     const exerciseId = req.body?.exerciseId ? String(req.body.exerciseId).trim() : null;
     const customProblem = req.body?.customProblem;
 
-    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
-      return res.status(400).json({
-        code: 'INVALID_IMAGE_MIME',
-        error: 'صيغة الصورة غير مدعومة. يرجى إرسال صورة JPEG أو PNG أو WEBP.',
-      });
-    }
-    if (!rawBase64) {
-      return res.status(400).json({
-        code: 'MISSING_IMAGE',
-        error: 'لم تصل صورة الحل. يرجى التقاط صورة أو اختيارها من المعرض.',
-      });
-    }
-
-    const base64Clean = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
-    const byteSize = estimateBase64Bytes(base64Clean);
-    if (byteSize > MAX_BASE64_BYTES) {
-      return res.status(413).json({
-        code: 'IMAGE_TOO_LARGE',
-        error: 'حجم الصورة يتجاوز الحد المسموح (2.6 MB). يرجى تقليل الدقة أو قص الحواف.',
-      });
-    }
-
-    const ref = exerciseId ? await fetchPublishedExerciseRef(exerciseId) : null;
-    const refStatement = ref?.statement || String(customProblem?.statement || '').trim();
-    const refFinalAnswer = ref?.solution.finalAnswer || String(customProblem?.finalAnswer || '').trim();
-    const refSteps = ref?.solution.steps?.length
+    const isFreeform = mode === 'freeform';
+    const ref = !isFreeform && exerciseId ? await fetchPublishedExerciseRef(exerciseId) : null;
+    const refStatement = isFreeform
+      ? questionHintText
+      : ref?.statement || String(customProblem?.statement || '').trim();
+    const refFinalAnswer = isFreeform
+      ? ''
+      : ref?.solution.finalAnswer || String(customProblem?.finalAnswer || '').trim();
+    const refSteps = isFreeform
+      ? []
+      : ref?.solution.steps?.length
       ? ref.solution.steps
       : Array.isArray(customProblem?.steps)
       ? customProblem.steps
       : [];
-    const maxMarks = Math.max(1, Math.min(20, Math.round(Number(ref?.marks || customProblem?.marks || 10))));
-    const unitId = ref?.unitId || String(customProblem?.unitId || '').trim();
-    const chapterId = ref?.chapterId || String(customProblem?.chapterId || unitId).trim();
-    const lessonTitle = ref?.lessonTitle || 'تمرين محلول في الدفتر';
+    const maxMarks = isFreeform
+      ? 10
+      : Math.max(1, Math.min(20, Math.round(Number(ref?.marks || customProblem?.marks || 10))));
+    const unitId = isFreeform
+      ? 'freeform'
+      : ref?.unitId || String(customProblem?.unitId || '').trim();
+    const chapterId = isFreeform
+      ? 'freeform'
+      : ref?.chapterId || String(customProblem?.chapterId || unitId).trim();
+    const lessonTitle = isFreeform
+      ? subjectTopicAr || 'تصحيح دفتر فوري'
+      : ref?.lessonTitle || 'تمرين محلول في الدفتر';
 
-    if (!refStatement) {
+    if (!isFreeform && !refStatement) {
       return res.status(400).json({
+        ok: false,
         code: 'MISSING_REFERENCE_PROBLEM',
         error: 'تعذر تحديد نص السؤال المرجعي لتصحيح الورقة.',
       });
     }
 
-    const rubricPrompt = `أنت عضو في لجنة التصحيح الوزاري لمادة الرياضيات (السادس العلمي العراقي).
+    const rubricPrompt = isFreeform
+      ? `أنت عضو في لجنة التصحيح الوزاري لمادة الرياضيات (السادس العلمي العراقي).
+وصلتك صورة من دفتر طالب تحتوي على سؤال رياضيات وحلّه بخط اليد (بدون نص مرجعي مسبق). نفّذ التالي بأمانة رياضية صارمة:
+
+الخطوة 1 — قراءة الصورة والتحقق من الوضوح (OCR أمين بدون تخمين):
+- استخرج نص السؤال الظاهر في الورقة إلى detectedProblemLatex بصيغة LaTeX واضحة (مع تضمين ملاحظة الطالب النصية إن وُجدت فقط كمساعدة لتوضيح الرموز غير الواضحة).
+- انقل كل ما كتبه الطالب فعلياً بخط اليد إلى transcribedStudentWorkLatex بصيغة LaTeX واضحة.
+- إذا كانت الصورة ضبابية أو مظلمة أو فارغة أو مقطوعة أو لا تحتوي على خط رياضيات مقروء: اضبط imageReadability = "unreadable"، واكتب توجيهاً عربياً واضحاً في readabilityWarningAr يطلب إعادة التصوير بإضاءة جيدة وزاوية عمودية، واجعل rubricBreakdown = [] و extractedMistakes = [] و correctedContinuationLatex = "" وممنوع تماماً تخمين أو اختلاق حل غير موجود في الصورة!
+- إذا كانت بعض الرموز أو الخطوات غير واضحة جزئياً اضبط imageReadability = "partially_unclear" ونبّه الطالب في readabilityWarningAr.
+
+الخطوة 2 — الحل المستقل والتحقق قبل التصحيح:
+- حلّ السؤال بنفسك خطوة بخطوة وتحقق من الجواب النهائي رياضياً قبل إعطاء أي درجة.
+- اقبل أي طريقة حل رياضية صحيحة معتمدة في المنهج العراقي (مثلاً: الدستور أو إكمال المربع أو التحليل، طريقة الفرضية أو القانون).
+
+الخطوة 3 — التصحيح بسُلّم اللجنة الوزارية (من 10 درجات):
+- قسّم الـ 10 درجات في rubricBreakdown إلى معايير وزارية واضحة بحيث مجموع maxMarks = 10 بالضبط.
+- حدّد firstErrorStepAr بدقة (أين وقع أول خطأ فعلي؟ أو اجعله "" إذا كان الحل صحيحاً بالكامل).
+- اكتب correctedContinuationLatex يوضّح التكملة الصحيحة والنهائية للحل ابتداءً من نقطة الخطأ (بصيغة LaTeX منظمة وواضحة داخل $...$ أو $$...$$؛ وإذا كان الحل كاملاً وصحيحاً اتركه "").
+- اذكر تنبيهات تنقيص الدرجة الوزارية الحقيقية في ministerialDeductionWarnings (مثل: نسيان عبارة «يُهمل»، نسيان إشارة ± عند الجذر التربيعي، خطأ إشارة الربع، عدم كتابة الصيغة الجبرية a+bi، تخطّي خطوة التعويض أو التحقق).
+- استخرج الأخطاء الحقيقية فقط في extractedMistakes مستخدماً أحد التصنيفات حصراً: sign_error, algebra_error, formula_error, missing_justification, quadrant_angle_error, incomplete_answer, concept_gap.
+
+الموضوع/الفصل المحدد من الطالب: ${subjectTopicAr || 'غير محدد'}
+ملاحظة الطالب النصية حول السؤال (اختيارية): ${questionHintText || 'لا توجد'}`
+      : `أنت عضو في لجنة التصحيح الوزاري لمادة الرياضيات (السادس العلمي العراقي).
 صحّح صورة ورقة الطالب المكتوبة بخط اليد بدقة وأمانة كاملة:
 
 الخطوة 1 — التفريغ الأمين فقط (OCR):
@@ -560,6 +722,47 @@ ${refStatement}
 ${JSON.stringify(refSteps.slice(0, 8))}
 الجواب النهائي المعتمد: ${refFinalAnswer || 'انظر خطوات الحل'}
 الدرجة الكاملة للسؤال: ${maxMarks}`;
+
+    const schemaProperties: Record<string, any> = {
+      imageReadability: { type: Type.STRING },
+      readabilityWarningAr: { type: Type.STRING },
+      detectedProblemLatex: { type: Type.STRING },
+      transcribedStudentWorkLatex: { type: Type.STRING },
+      rubricBreakdown: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            criterionAr: { type: Type.STRING },
+            awardedMarks: { type: Type.NUMBER },
+            maxMarks: { type: Type.NUMBER },
+            status: { type: Type.STRING },
+            noteAr: { type: Type.STRING },
+          },
+          required: ['criterionAr', 'awardedMarks', 'maxMarks', 'status', 'noteAr'],
+        },
+      },
+      firstErrorStepAr: { type: Type.STRING },
+      correctedContinuationLatex: { type: Type.STRING },
+      ministerialDeductionWarnings: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      extractedMistakes: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            category: { type: Type.STRING },
+            titleAr: { type: Type.STRING },
+            whatWentWrongAr: { type: Type.STRING },
+            howToAvoidAr: { type: Type.STRING },
+          },
+          required: ['category', 'titleAr', 'whatWentWrongAr', 'howToAvoidAr'],
+        },
+      },
+      encouragementAr: { type: Type.STRING },
+    };
 
     const { response, modelUsed } = await generateContentWithAutoDiscovery(
       () => ({
@@ -581,46 +784,10 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
-            properties: {
-              imageReadability: { type: Type.STRING },
-              readabilityWarningAr: { type: Type.STRING },
-              transcribedStudentWorkLatex: { type: Type.STRING },
-              rubricBreakdown: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    criterionAr: { type: Type.STRING },
-                    awardedMarks: { type: Type.NUMBER },
-                    maxMarks: { type: Type.NUMBER },
-                    status: { type: Type.STRING },
-                    noteAr: { type: Type.STRING },
-                  },
-                  required: ['criterionAr', 'awardedMarks', 'maxMarks', 'status', 'noteAr'],
-                },
-              },
-              firstErrorStepAr: { type: Type.STRING },
-              ministerialDeductionWarnings: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              extractedMistakes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    category: { type: Type.STRING },
-                    titleAr: { type: Type.STRING },
-                    whatWentWrongAr: { type: Type.STRING },
-                    howToAvoidAr: { type: Type.STRING },
-                  },
-                  required: ['category', 'titleAr', 'whatWentWrongAr', 'howToAvoidAr'],
-                },
-              },
-              encouragementAr: { type: Type.STRING },
-            },
+            properties: schemaProperties,
             required: [
               'imageReadability',
+              ...(isFreeform ? ['detectedProblemLatex'] : []),
               'transcribedStudentWorkLatex',
               'rubricBreakdown',
               'ministerialDeductionWarnings',
@@ -630,10 +797,24 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           },
         },
       }),
-      { contextLabel: 'ActiveThinkingPaperGrader', timeoutMs: 55000 }
+      {
+        contextLabel: isFreeform ? 'ActiveThinkingFreeformPaperGrader' : 'ActiveThinkingPaperGrader',
+        timeoutMs: 55000,
+      }
     );
 
-    const parsed = parseJsonSafe(String(response?.text || ''));
+    let parsed: any;
+    try {
+      parsed = parseJsonSafe(String(response?.text || ''));
+    } catch (parseErr: any) {
+      return res.status(502).json({
+        ok: false,
+        code: 'GEMINI_JSON_PARSE_ERROR',
+        error: 'تعذر تفسير نتيجة التصحيح المستلمة من محرك الذكاء الاصطناعي. يرجى إعادة المحاولة.',
+        detail: sanitizeGeminiErrorMessage(parseErr?.message || parseErr),
+      });
+    }
+
     const rawRead = String(parsed?.imageReadability || 'clear').toLowerCase();
     const imageReadability: PaperGradeResponse['imageReadability'] =
       rawRead === 'unreadable'
@@ -642,56 +823,11 @@ ${JSON.stringify(refSteps.slice(0, 8))}
         ? 'partially_unclear'
         : 'clear';
 
-    // Enforce server-side rubric sum normalization so math never contradicts itself
-    const rubricBreakdown: PaperRubricCriterion[] =
-      imageReadability === 'unreadable'
-        ? []
-        : (Array.isArray(parsed?.rubricBreakdown) ? parsed.rubricBreakdown : []).map((r: any) => {
-            const mMax = Math.max(0.5, Math.min(maxMarks, Number(r?.maxMarks) || 1));
-            const mAward = Math.max(0, Math.min(mMax, Number(r?.awardedMarks) || 0));
-            const st = String(r?.status || 'partial');
-            const status: PaperRubricCriterion['status'] =
-              st === 'correct' || st === 'partial' || st === 'missing' || st === 'wrong'
-                ? st
-                : mAward >= mMax
-                ? 'correct'
-                : mAward > 0
-                ? 'partial'
-                : 'wrong';
-            return {
-              criterionAr: String(r?.criterionAr || 'معيار تصحيح').trim(),
-              awardedMarks: Number(mAward.toFixed(1)),
-              maxMarks: Number(mMax.toFixed(1)),
-              status,
-              noteAr: String(r?.noteAr || '').trim(),
-            };
-          });
-
-    let rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
-    const rubricMaxSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
-    if (rubricMaxSum > 0 && Math.abs(rubricMaxSum - maxMarks) > 0.2) {
-      const ratio = maxMarks / rubricMaxSum;
-      for (const r of rubricBreakdown) {
-        r.maxMarks = Number((r.maxMarks * ratio).toFixed(1));
-        r.awardedMarks = Number(Math.min(r.maxMarks, r.awardedMarks * ratio).toFixed(1));
-      }
-      rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
-    }
-
-    const totalScore =
-      imageReadability === 'unreadable'
-        ? 0
-        : Math.max(0, Math.min(maxMarks, Number(rawTotal.toFixed(1))));
-    const percentage = imageReadability === 'unreadable' ? 0 : clampPct((totalScore / maxMarks) * 100);
-
-    const verdict: PaperGradeResponse['verdict'] =
-      percentage >= 95
-        ? 'full_mark'
-        : percentage >= 70
-        ? 'good_with_deductions'
-        : percentage >= 40
-        ? 'partial'
-        : 'needs_retry';
+    const { rubricBreakdown, totalScore, percentage, verdict } = normalizePaperRubricBreakdown(
+      parsed?.rubricBreakdown,
+      maxMarks,
+      imageReadability
+    );
 
     const extractedMistakes: PaperGradeResponse['extractedMistakes'] =
       imageReadability === 'unreadable'
@@ -717,7 +853,7 @@ ${JSON.stringify(refSteps.slice(0, 8))}
         const textbookId = ref?.textbookId || loaded.state?.profile?.textbookId || '';
         const stored = buildEnsureStoredState(loaded.state, textbookId, todayIso);
 
-        // Log extracted mistakes into Personal Mistake Journal
+        // Log extracted mistakes into Personal Mistake Journal (both exercise & freeform modes)
         if (extractedMistakes.length > 0) {
           const { nextList, touchedIds } = upsertMistakesIntoState(
             stored.mistakeLog || [],
@@ -725,7 +861,7 @@ ${JSON.stringify(refSteps.slice(0, 8))}
               unitId,
               chapterId,
               lessonTitle,
-              exerciseId,
+              exerciseId: isFreeform ? null : exerciseId,
               ...m,
             })),
             todayIso
@@ -734,23 +870,25 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           loggedMistakeIds = touchedIds;
         }
 
-        // Update UnitMasteryRecord from paper score
-        const prev = stored.masteryByUnit[unitId];
-        const nextMastery = prev
-          ? clampPct(prev.masteryPct * 0.65 + percentage * 0.35)
-          : clampPct(percentage);
+        // Only update curriculum unit mastery for mapped exercises (avoid polluting masteryByUnit with 'freeform')
+        if (!isFreeform) {
+          const prev = stored.masteryByUnit[unitId];
+          const nextMastery = prev
+            ? clampPct(prev.masteryPct * 0.65 + percentage * 0.35)
+            : clampPct(percentage);
 
-        stored.masteryByUnit[unitId] = {
-          unitId,
-          chapterId,
-          title: (prev?.title || lessonTitle).slice(0, 60),
-          masteryPct: nextMastery,
-          attempts: (prev?.attempts || 0) + 1,
-          correct: (prev?.correct || 0) + (percentage >= 70 ? 1 : 0),
-          lastPracticedIso: todayIso,
-          nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
-          ministerialWeight: prev?.ministerialWeight || (ref?.isMinisterial ? 4 : 1.5),
-        };
+          stored.masteryByUnit[unitId] = {
+            unitId,
+            chapterId,
+            title: (prev?.title || lessonTitle).slice(0, 60),
+            masteryPct: nextMastery,
+            attempts: (prev?.attempts || 0) + 1,
+            correct: (prev?.correct || 0) + (percentage >= 70 ? 1 : 0),
+            lastPracticedIso: todayIso,
+            nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+            ministerialWeight: prev?.ministerialWeight || (ref?.isMinisterial ? 4 : 1.5),
+          };
+        }
 
         const prevActive = stored.profile.lastActiveDateIso;
         if (prevActive !== todayIso) {
@@ -761,25 +899,26 @@ ${JSON.stringify(refSteps.slice(0, 8))}
 
         await saveStudyOsState(user, stored);
 
-        // Compute honest updated expected score using units in mastery map
-        const unitNodes = Object.values(stored.masteryByUnit).map((u) => ({
-          id: u.unitId,
-          chapterId: u.chapterId,
-          chapterTitle: u.title,
-          title: u.title,
-          orderIndex: 1,
-          chapterOrderIndex: 1,
-          exerciseCount: 1,
-          ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
-          flashcardCount: 0,
-          chunkCount: 0,
-          ministerialWeight: u.ministerialWeight,
-        }));
-        updatedExpectedScore = computeExpectedMinisterialScore(
-          stored.profile.textbookId,
-          unitNodes,
-          stored.masteryByUnit
-        ).scoreBreakdown.expectedScore;
+        if (!isFreeform) {
+          const unitNodes = Object.values(stored.masteryByUnit).map((u) => ({
+            id: u.unitId,
+            chapterId: u.chapterId,
+            chapterTitle: u.title,
+            title: u.title,
+            orderIndex: 1,
+            chapterOrderIndex: 1,
+            exerciseCount: 1,
+            ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+            flashcardCount: 0,
+            chunkCount: 0,
+            ministerialWeight: u.ministerialWeight,
+          }));
+          updatedExpectedScore = computeExpectedMinisterialScore(
+            stored.profile.textbookId,
+            unitNodes,
+            stored.masteryByUnit
+          ).scoreBreakdown.expectedScore;
+        }
       } catch (persistErr) {
         console.warn('[ActiveThinking] Non-fatal mistake/mastery save warning:', persistErr);
       }
@@ -787,29 +926,61 @@ ${JSON.stringify(refSteps.slice(0, 8))}
 
     const payload: PaperGradeResponse = {
       modelUsed,
+      mode,
+      subjectTopicAr: isFreeform ? subjectTopicAr || 'تصحيح دفتر فوري' : null,
+      detectedProblemLatex: parsed?.detectedProblemLatex
+        ? String(parsed.detectedProblemLatex).trim()
+        : refStatement || null,
       totalScore,
       maxMarks,
       percentage,
       verdict,
       transcribedStudentWorkLatex: String(parsed?.transcribedStudentWorkLatex || '').trim(),
       imageReadability,
-      readabilityWarningAr: parsed?.readabilityWarningAr ? String(parsed.readabilityWarningAr).trim() : null,
+      readabilityWarningAr: parsed?.readabilityWarningAr
+        ? String(parsed.readabilityWarningAr).trim()
+        : null,
       rubricBreakdown,
-      firstErrorStepAr: parsed?.firstErrorStepAr ? String(parsed.firstErrorStepAr).trim() : null,
-      ministerialDeductionWarnings: Array.isArray(parsed?.ministerialDeductionWarnings)
-        ? parsed.ministerialDeductionWarnings.map((w: any) => String(w || '').trim()).filter(Boolean)
-        : [],
+      firstErrorStepAr:
+        imageReadability === 'unreadable'
+          ? null
+          : parsed?.firstErrorStepAr
+          ? String(parsed.firstErrorStepAr).trim() || null
+          : null,
+      correctedContinuationLatex:
+        imageReadability === 'unreadable'
+          ? null
+          : parsed?.correctedContinuationLatex
+          ? String(parsed.correctedContinuationLatex).trim() || null
+          : null,
+      ministerialDeductionWarnings:
+        imageReadability === 'unreadable'
+          ? []
+          : Array.isArray(parsed?.ministerialDeductionWarnings)
+          ? parsed.ministerialDeductionWarnings
+              .map((w: any) => String(w || '').trim())
+              .filter(Boolean)
+          : [],
       extractedMistakes,
       encouragementAr:
         String(parsed?.encouragementAr || '').trim() ||
-        (percentage >= 85 ? 'عمل ممتاز ومرتّب! واصل بنفس الأسلوب الوزاري.' : 'محاولة رائعة، راجع الخطوة المحددة وحاول مرة ثانية.'),
+        (imageReadability === 'unreadable'
+          ? 'صوّر الصفحة بإضاءة واضحة وبشكل عمودي لنتمكن من قراءة حلك بدقة.'
+          : percentage >= 85
+          ? 'عمل ممتاز ومرتّب! واصل بنفس الأسلوب الوزاري.'
+          : 'محاولة رائعة، راجع الخطوة المحددة وحاول مرة ثانية.'),
       loggedMistakeIds,
       updatedExpectedScore,
     };
 
     return res.json(payload);
   } catch (err: any) {
-    return sendAiError(res, err, 'تعذر تصحيح صورة الدفتر حالياً. يرجى المحاولة مرة أخرى.', 'PAPER_GRADE_FAILED');
+    return sendAiError(
+      res,
+      err,
+      'تعذر تصحيح صورة الدفتر حالياً. يرجى المحاولة مرة أخرى.',
+      'PAPER_GRADE_FAILED'
+    );
   }
 });
 

@@ -57,7 +57,10 @@ export async function requestTwinQuestion(exerciseId: string): Promise<TwinExerc
 }
 
 export async function submitNotebookPaperForGrading(payload: {
+  mode?: 'exercise' | 'freeform';
   exerciseId?: string | null;
+  subjectTopicAr?: string;
+  questionHintText?: string;
   customProblem?: {
     statement: string;
     finalAnswer: string;
@@ -70,6 +73,21 @@ export async function submitNotebookPaperForGrading(payload: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
 }): Promise<PaperGradeResponse> {
   return postJson<PaperGradeResponse>('/api/student/active-thinking/grade-paper', payload);
+}
+
+export async function submitFreeformPaperForGrading(payload: {
+  imageBase64: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  subjectTopicAr?: string;
+  questionHintText?: string;
+}): Promise<PaperGradeResponse> {
+  return submitNotebookPaperForGrading({
+    mode: 'freeform',
+    imageBase64: payload.imageBase64,
+    mimeType: payload.mimeType,
+    subjectTopicAr: payload.subjectTopicAr?.trim() || undefined,
+    questionHintText: payload.questionHintText?.trim() || undefined,
+  });
 }
 
 export async function fetchPersonalMistakes(): Promise<MistakesListResponse> {

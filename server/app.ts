@@ -30,16 +30,7 @@ import { rescueAndExamRouter } from './routes/rescueAndExam';
 import { focusAndAudioRouter } from './routes/focusAndAudio';
 import { decisionsRouter } from './routes/decisions';
 import { recordPlatformIncident } from './lib/errorTelemetry';
-import {
-  getLiveTranslateWsUrl,
-  isLiveTranslateConfigured,
-  isLiveTranslateWsSupported,
-  LIVE_TRANSLATE_MODEL,
-  PRESET_VOICE_OPTIONS,
-  SUPPORTED_TRANSLATION_LANGUAGES,
-} from './live/liveTranslateConstants';
 import { authenticateFirebaseUser, requireRoles } from './middleware/auth';
-import { authenticatePlatformUser } from './middleware/platformAuth';
 import { adminAuth, adminDb, getAdminDiagnostics } from './lib/firebaseAdmin';
 import { extractGoogleAccessToken } from './lib/driveClient';
 import {
@@ -174,18 +165,6 @@ export function createApp(): express.Express {
         preferRest: adminDiag.preferRest,
         ...(adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}),
       },
-    });
-  });
-
-  app.get('/api/live-translate/options', authenticatePlatformUser, (_req, res) => {
-    const externalWsUrl = getLiveTranslateWsUrl();
-    res.json({
-      configured: isLiveTranslateConfigured(),
-      wsSupported: isLiveTranslateWsSupported(),
-      ...(externalWsUrl ? { wsUrl: externalWsUrl } : {}),
-      model: LIVE_TRANSLATE_MODEL,
-      languages: SUPPORTED_TRANSLATION_LANGUAGES,
-      voices: PRESET_VOICE_OPTIONS,
     });
   });
 

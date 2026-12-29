@@ -64,6 +64,9 @@ export interface PaperRubricCriterion {
 
 export interface PaperGradeResponse {
   modelUsed: string;
+  mode?: 'exercise' | 'freeform';
+  subjectTopicAr?: string | null;
+  detectedProblemLatex?: string | null;
   totalScore: number;
   maxMarks: number;
   percentage: number;
@@ -73,6 +76,7 @@ export interface PaperGradeResponse {
   readabilityWarningAr?: string | null;
   rubricBreakdown: PaperRubricCriterion[];
   firstErrorStepAr: string | null;
+  correctedContinuationLatex?: string | null;
   ministerialDeductionWarnings: string[];
   extractedMistakes: Array<{
     category: MistakeCategory;

@@ -34,7 +34,7 @@ export const DEFAULT_GEMINI_AUTO_CHAIN: readonly string[] = SAFE_DISCOVERY_FALLB
 const DISCOVERY_TTL_MS = 15 * 60 * 1000;
 const HEALTH_PROBE_BUDGET_MS = 9500;
 const EXCLUDED_MODEL_RE =
-  /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|live-translate|transcribe)/i;
+  /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|translate|transcribe)/i;
 const RETIRED_ENV_MODEL_RE =
   /^(?:gemini-1\.5(?:-|$)|gemini-2\.0(?:-|$)|gemini-3-pro-preview$|gemini-helium$|gemini-4-hydrogen$)/i;
 

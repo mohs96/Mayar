@@ -27,16 +27,6 @@ async function startServer() {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 
-  // Attach persistent WebSocket bridge only in non-serverless runtimes
-  if (!process.env.VERCEL) {
-    try {
-      const { attachLiveTranslateWss } = await import('./server/live/liveTranslateBridge');
-      attachLiveTranslateWss(httpServer);
-    } catch (err: any) {
-      console.warn('[LiveTranslate] WebSocket bridge could not be attached:', err?.message || err);
-    }
-  }
-
   const shutdown = () => {
     httpServer.close(() => {
       process.exit(0);

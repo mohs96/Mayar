@@ -407,7 +407,7 @@ var SAFE_DISCOVERY_FALLBACK_MODELS = [
 ];
 var DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var HEALTH_PROBE_BUDGET_MS = 9500;
-var EXCLUDED_MODEL_RE = /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|live-translate|transcribe)/i;
+var EXCLUDED_MODEL_RE = /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|translate|transcribe)/i;
 var RETIRED_ENV_MODEL_RE = /^(?:gemini-1\.5(?:-|$)|gemini-2\.0(?:-|$)|gemini-3-pro-preview$|gemini-helium$|gemini-4-hydrogen$)/i;
 var cachedAiInstance = null;
 var cachedApiKey = "";
@@ -37703,6 +37703,7 @@ function sendAiError(res, err, fallbackMessage, fallbackCode) {
   const code = String(err?.code || extractGeminiErrorCode(err) || fallbackCode);
   const detail = sanitizeGeminiErrorMessage(err?.detail || err?.message || err);
   return res.status(status).json({
+    ok: false,
     code,
     error: err?.name === "GeminiAutoDiscoveryError" ? err.message : fallbackMessage,
     detail,
@@ -37713,6 +37714,91 @@ function estimateBase64Bytes2(base64) {
   const clean = base64.replace(/\s+/g, "");
   const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
   return Math.max(0, Math.floor(clean.length * 3 / 4) - pad);
+}
+function validatePaperImageInput(input) {
+  const mimeType = String(input.mimeType || "").trim().toLowerCase();
+  const rawBase64 = String(input.imageBase64 || "").trim();
+  if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_IMAGE_MIME",
+      error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629. \u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 JPEG \u0623\u0648 PNG \u0623\u0648 WEBP."
+    };
+  }
+  if (!rawBase64) {
+    return {
+      ok: false,
+      status: 400,
+      code: "MISSING_IMAGE",
+      error: "\u0644\u0645 \u062A\u0635\u0644 \u0635\u0648\u0631\u0629 \u0627\u0644\u062D\u0644. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0642\u0627\u0637 \u0635\u0648\u0631\u0629 \u0623\u0648 \u0627\u062E\u062A\u064A\u0627\u0631\u0647\u0627 \u0645\u0646 \u0627\u0644\u062C\u0647\u0627\u0632."
+    };
+  }
+  const base64Clean = rawBase64.includes(",") ? rawBase64.split(",")[1] : rawBase64;
+  const byteSize = estimateBase64Bytes2(base64Clean);
+  if (byteSize > MAX_BASE64_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      code: "IMAGE_TOO_LARGE",
+      error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (2.6 MB). \u064A\u0631\u062C\u0649 \u062A\u0642\u0644\u064A\u0644 \u0627\u0644\u062F\u0642\u0629 \u0623\u0648 \u0642\u0635 \u0627\u0644\u062D\u0648\u0627\u0641."
+    };
+  }
+  return {
+    ok: true,
+    mimeType,
+    base64Clean,
+    byteSize
+  };
+}
+function normalizePaperRubricBreakdown(rawBreakdown, maxMarks, imageReadability) {
+  if (imageReadability === "unreadable") {
+    return {
+      rubricBreakdown: [],
+      totalScore: 0,
+      percentage: 0,
+      verdict: "needs_retry"
+    };
+  }
+  const safeMaxMarks = Math.max(1, Math.min(20, Math.round(Number(maxMarks) || 10)));
+  const rubricBreakdown = (Array.isArray(rawBreakdown) ? rawBreakdown : []).filter((r) => r && typeof r === "object").map((r) => {
+    const mMax = Math.max(0.5, Math.min(safeMaxMarks, Number(r?.maxMarks) || 1));
+    const mAward = Math.max(0, Math.min(mMax, Number(r?.awardedMarks) || 0));
+    const st = String(r?.status || "");
+    const status = st === "correct" || st === "partial" || st === "missing" || st === "wrong" ? st : mAward >= mMax ? "correct" : mAward > 0 ? "partial" : "wrong";
+    return {
+      criterionAr: String(r?.criterionAr || "\u0645\u0639\u064A\u0627\u0631 \u062A\u0635\u062D\u064A\u062D").trim(),
+      awardedMarks: Number(mAward.toFixed(1)),
+      maxMarks: Number(mMax.toFixed(1)),
+      status,
+      noteAr: String(r?.noteAr || "").trim()
+    };
+  });
+  const rubricMaxSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
+  if (rubricBreakdown.length > 0 && rubricMaxSum > 0 && Math.abs(rubricMaxSum - safeMaxMarks) > 0.05) {
+    const ratio = safeMaxMarks / rubricMaxSum;
+    for (const r of rubricBreakdown) {
+      r.maxMarks = Number(Math.max(0.5, r.maxMarks * ratio).toFixed(1));
+      r.awardedMarks = Number(Math.max(0, Math.min(r.maxMarks, r.awardedMarks * ratio)).toFixed(1));
+    }
+    const driftedSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
+    const drift = Number((safeMaxMarks - driftedSum).toFixed(1));
+    if (drift !== 0) {
+      let targetIdx = 0;
+      for (let i = 1; i < rubricBreakdown.length; i += 1) {
+        if (rubricBreakdown[i].maxMarks > rubricBreakdown[targetIdx].maxMarks) targetIdx = i;
+      }
+      const wasFull = rubricBreakdown[targetIdx].awardedMarks >= rubricBreakdown[targetIdx].maxMarks;
+      const nextMax = Number(Math.max(0.5, rubricBreakdown[targetIdx].maxMarks + drift).toFixed(1));
+      rubricBreakdown[targetIdx].maxMarks = nextMax;
+      rubricBreakdown[targetIdx].awardedMarks = wasFull ? nextMax : Number(Math.min(nextMax, rubricBreakdown[targetIdx].awardedMarks).toFixed(1));
+    }
+  }
+  const rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
+  const totalScore = Math.max(0, Math.min(safeMaxMarks, Number(rawTotal.toFixed(1))));
+  const percentage = clampPct(totalScore / safeMaxMarks * 100);
+  const verdict = percentage >= 95 ? "full_mark" : percentage >= 70 ? "good_with_deductions" : percentage >= 40 ? "partial" : "needs_retry";
+  return { rubricBreakdown, totalScore, percentage, verdict };
 }
 function summarizeMistakes(mistakes, todayIso) {
   let activeCount = 0;
@@ -38049,45 +38135,61 @@ ${ref.statement}
 activeThinkingRouter.post("/grade-paper", async (req, res) => {
   const user = req.platformUser;
   try {
-    const mimeType = String(req.body?.mimeType || "").trim().toLowerCase();
-    const rawBase64 = String(req.body?.imageBase64 || "").trim();
+    const validatedImage = validatePaperImageInput({
+      mimeType: req.body?.mimeType,
+      imageBase64: req.body?.imageBase64
+    });
+    if (validatedImage.ok === false) {
+      return res.status(validatedImage.status).json({
+        ok: false,
+        code: validatedImage.code,
+        error: validatedImage.error
+      });
+    }
+    const { mimeType, base64Clean } = validatedImage;
+    const mode = req.body?.mode === "freeform" ? "freeform" : "exercise";
+    const subjectTopicAr = String(req.body?.subjectTopicAr || "").trim().slice(0, 80);
+    const questionHintText = String(req.body?.questionHintText || "").trim().slice(0, 1e3);
     const exerciseId = req.body?.exerciseId ? String(req.body.exerciseId).trim() : null;
     const customProblem = req.body?.customProblem;
-    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+    const isFreeform = mode === "freeform";
+    const ref = !isFreeform && exerciseId ? await fetchPublishedExerciseRef(exerciseId) : null;
+    const refStatement = isFreeform ? questionHintText : ref?.statement || String(customProblem?.statement || "").trim();
+    const refFinalAnswer = isFreeform ? "" : ref?.solution.finalAnswer || String(customProblem?.finalAnswer || "").trim();
+    const refSteps = isFreeform ? [] : ref?.solution.steps?.length ? ref.solution.steps : Array.isArray(customProblem?.steps) ? customProblem.steps : [];
+    const maxMarks = isFreeform ? 10 : Math.max(1, Math.min(20, Math.round(Number(ref?.marks || customProblem?.marks || 10))));
+    const unitId = isFreeform ? "freeform" : ref?.unitId || String(customProblem?.unitId || "").trim();
+    const chapterId = isFreeform ? "freeform" : ref?.chapterId || String(customProblem?.chapterId || unitId).trim();
+    const lessonTitle = isFreeform ? subjectTopicAr || "\u062A\u0635\u062D\u064A\u062D \u062F\u0641\u062A\u0631 \u0641\u0648\u0631\u064A" : ref?.lessonTitle || "\u062A\u0645\u0631\u064A\u0646 \u0645\u062D\u0644\u0648\u0644 \u0641\u064A \u0627\u0644\u062F\u0641\u062A\u0631";
+    if (!isFreeform && !refStatement) {
       return res.status(400).json({
-        code: "INVALID_IMAGE_MIME",
-        error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629. \u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0635\u0648\u0631\u0629 JPEG \u0623\u0648 PNG \u0623\u0648 WEBP."
-      });
-    }
-    if (!rawBase64) {
-      return res.status(400).json({
-        code: "MISSING_IMAGE",
-        error: "\u0644\u0645 \u062A\u0635\u0644 \u0635\u0648\u0631\u0629 \u0627\u0644\u062D\u0644. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0642\u0627\u0637 \u0635\u0648\u0631\u0629 \u0623\u0648 \u0627\u062E\u062A\u064A\u0627\u0631\u0647\u0627 \u0645\u0646 \u0627\u0644\u0645\u0639\u0631\u0636."
-      });
-    }
-    const base64Clean = rawBase64.includes(",") ? rawBase64.split(",")[1] : rawBase64;
-    const byteSize = estimateBase64Bytes2(base64Clean);
-    if (byteSize > MAX_BASE64_BYTES) {
-      return res.status(413).json({
-        code: "IMAGE_TOO_LARGE",
-        error: "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (2.6 MB). \u064A\u0631\u062C\u0649 \u062A\u0642\u0644\u064A\u0644 \u0627\u0644\u062F\u0642\u0629 \u0623\u0648 \u0642\u0635 \u0627\u0644\u062D\u0648\u0627\u0641."
-      });
-    }
-    const ref = exerciseId ? await fetchPublishedExerciseRef(exerciseId) : null;
-    const refStatement = ref?.statement || String(customProblem?.statement || "").trim();
-    const refFinalAnswer = ref?.solution.finalAnswer || String(customProblem?.finalAnswer || "").trim();
-    const refSteps = ref?.solution.steps?.length ? ref.solution.steps : Array.isArray(customProblem?.steps) ? customProblem.steps : [];
-    const maxMarks = Math.max(1, Math.min(20, Math.round(Number(ref?.marks || customProblem?.marks || 10))));
-    const unitId = ref?.unitId || String(customProblem?.unitId || "").trim();
-    const chapterId = ref?.chapterId || String(customProblem?.chapterId || unitId).trim();
-    const lessonTitle = ref?.lessonTitle || "\u062A\u0645\u0631\u064A\u0646 \u0645\u062D\u0644\u0648\u0644 \u0641\u064A \u0627\u0644\u062F\u0641\u062A\u0631";
-    if (!refStatement) {
-      return res.status(400).json({
+        ok: false,
         code: "MISSING_REFERENCE_PROBLEM",
         error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0631\u062C\u0639\u064A \u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0631\u0642\u0629."
       });
     }
-    const rubricPrompt = `\u0623\u0646\u062A \u0639\u0636\u0648 \u0641\u064A \u0644\u062C\u0646\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
+    const rubricPrompt = isFreeform ? `\u0623\u0646\u062A \u0639\u0636\u0648 \u0641\u064A \u0644\u062C\u0646\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
+\u0648\u0635\u0644\u062A\u0643 \u0635\u0648\u0631\u0629 \u0645\u0646 \u062F\u0641\u062A\u0631 \u0637\u0627\u0644\u0628 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0633\u0624\u0627\u0644 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0648\u062D\u0644\u0651\u0647 \u0628\u062E\u0637 \u0627\u0644\u064A\u062F (\u0628\u062F\u0648\u0646 \u0646\u0635 \u0645\u0631\u062C\u0639\u064A \u0645\u0633\u0628\u0642). \u0646\u0641\u0651\u0630 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0623\u0645\u0627\u0646\u0629 \u0631\u064A\u0627\u0636\u064A\u0629 \u0635\u0627\u0631\u0645\u0629:
+
+\u0627\u0644\u062E\u0637\u0648\u0629 1 \u2014 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0648\u0631\u0629 \u0648\u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0648\u0636\u0648\u062D (OCR \u0623\u0645\u064A\u0646 \u0628\u062F\u0648\u0646 \u062A\u062E\u0645\u064A\u0646):
+- \u0627\u0633\u062A\u062E\u0631\u062C \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0638\u0627\u0647\u0631 \u0641\u064A \u0627\u0644\u0648\u0631\u0642\u0629 \u0625\u0644\u0649 detectedProblemLatex \u0628\u0635\u064A\u063A\u0629 LaTeX \u0648\u0627\u0636\u062D\u0629 (\u0645\u0639 \u062A\u0636\u0645\u064A\u0646 \u0645\u0644\u0627\u062D\u0638\u0629 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0646\u0635\u064A\u0629 \u0625\u0646 \u0648\u064F\u062C\u062F\u062A \u0641\u0642\u0637 \u0643\u0645\u0633\u0627\u0639\u062F\u0629 \u0644\u062A\u0648\u0636\u064A\u062D \u0627\u0644\u0631\u0645\u0648\u0632 \u063A\u064A\u0631 \u0627\u0644\u0648\u0627\u0636\u062D\u0629).
+- \u0627\u0646\u0642\u0644 \u0643\u0644 \u0645\u0627 \u0643\u062A\u0628\u0647 \u0627\u0644\u0637\u0627\u0644\u0628 \u0641\u0639\u0644\u064A\u0627\u064B \u0628\u062E\u0637 \u0627\u0644\u064A\u062F \u0625\u0644\u0649 transcribedStudentWorkLatex \u0628\u0635\u064A\u063A\u0629 LaTeX \u0648\u0627\u0636\u062D\u0629.
+- \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0627\u0644\u0635\u0648\u0631\u0629 \u0636\u0628\u0627\u0628\u064A\u0629 \u0623\u0648 \u0645\u0638\u0644\u0645\u0629 \u0623\u0648 \u0641\u0627\u0631\u063A\u0629 \u0623\u0648 \u0645\u0642\u0637\u0648\u0639\u0629 \u0623\u0648 \u0644\u0627 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u062E\u0637 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0645\u0642\u0631\u0648\u0621: \u0627\u0636\u0628\u0637 imageReadability = "unreadable"\u060C \u0648\u0627\u0643\u062A\u0628 \u062A\u0648\u062C\u064A\u0647\u0627\u064B \u0639\u0631\u0628\u064A\u0627\u064B \u0648\u0627\u0636\u062D\u0627\u064B \u0641\u064A readabilityWarningAr \u064A\u0637\u0644\u0628 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0635\u0648\u064A\u0631 \u0628\u0625\u0636\u0627\u0621\u0629 \u062C\u064A\u062F\u0629 \u0648\u0632\u0627\u0648\u064A\u0629 \u0639\u0645\u0648\u062F\u064A\u0629\u060C \u0648\u0627\u062C\u0639\u0644 rubricBreakdown = [] \u0648 extractedMistakes = [] \u0648 correctedContinuationLatex = "" \u0648\u0645\u0645\u0646\u0648\u0639 \u062A\u0645\u0627\u0645\u0627\u064B \u062A\u062E\u0645\u064A\u0646 \u0623\u0648 \u0627\u062E\u062A\u0644\u0627\u0642 \u062D\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0627\u0644\u0635\u0648\u0631\u0629!
+- \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u0628\u0639\u0636 \u0627\u0644\u0631\u0645\u0648\u0632 \u0623\u0648 \u0627\u0644\u062E\u0637\u0648\u0627\u062A \u063A\u064A\u0631 \u0648\u0627\u0636\u062D\u0629 \u062C\u0632\u0626\u064A\u0627\u064B \u0627\u0636\u0628\u0637 imageReadability = "partially_unclear" \u0648\u0646\u0628\u0651\u0647 \u0627\u0644\u0637\u0627\u0644\u0628 \u0641\u064A readabilityWarningAr.
+
+\u0627\u0644\u062E\u0637\u0648\u0629 2 \u2014 \u0627\u0644\u062D\u0644 \u0627\u0644\u0645\u0633\u062A\u0642\u0644 \u0648\u0627\u0644\u062A\u062D\u0642\u0642 \u0642\u0628\u0644 \u0627\u0644\u062A\u0635\u062D\u064A\u062D:
+- \u062D\u0644\u0651 \u0627\u0644\u0633\u0624\u0627\u0644 \u0628\u0646\u0641\u0633\u0643 \u062E\u0637\u0648\u0629 \u0628\u062E\u0637\u0648\u0629 \u0648\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0631\u064A\u0627\u0636\u064A\u0627\u064B \u0642\u0628\u0644 \u0625\u0639\u0637\u0627\u0621 \u0623\u064A \u062F\u0631\u062C\u0629.
+- \u0627\u0642\u0628\u0644 \u0623\u064A \u0637\u0631\u064A\u0642\u0629 \u062D\u0644 \u0631\u064A\u0627\u0636\u064A\u0629 \u0635\u062D\u064A\u062D\u0629 \u0645\u0639\u062A\u0645\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0646\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A (\u0645\u062B\u0644\u0627\u064B: \u0627\u0644\u062F\u0633\u062A\u0648\u0631 \u0623\u0648 \u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u0645\u0631\u0628\u0639 \u0623\u0648 \u0627\u0644\u062A\u062D\u0644\u064A\u0644\u060C \u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u0641\u0631\u0636\u064A\u0629 \u0623\u0648 \u0627\u0644\u0642\u0627\u0646\u0648\u0646).
+
+\u0627\u0644\u062E\u0637\u0648\u0629 3 \u2014 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0628\u0633\u064F\u0644\u0651\u0645 \u0627\u0644\u0644\u062C\u0646\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 (\u0645\u0646 10 \u062F\u0631\u062C\u0627\u062A):
+- \u0642\u0633\u0651\u0645 \u0627\u0644\u0640 10 \u062F\u0631\u062C\u0627\u062A \u0641\u064A rubricBreakdown \u0625\u0644\u0649 \u0645\u0639\u0627\u064A\u064A\u0631 \u0648\u0632\u0627\u0631\u064A\u0629 \u0648\u0627\u0636\u062D\u0629 \u0628\u062D\u064A\u062B \u0645\u062C\u0645\u0648\u0639 maxMarks = 10 \u0628\u0627\u0644\u0636\u0628\u0637.
+- \u062D\u062F\u0651\u062F firstErrorStepAr \u0628\u062F\u0642\u0629 (\u0623\u064A\u0646 \u0648\u0642\u0639 \u0623\u0648\u0644 \u062E\u0637\u0623 \u0641\u0639\u0644\u064A\u061F \u0623\u0648 \u0627\u062C\u0639\u0644\u0647 "" \u0625\u0630\u0627 \u0643\u0627\u0646 \u0627\u0644\u062D\u0644 \u0635\u062D\u064A\u062D\u0627\u064B \u0628\u0627\u0644\u0643\u0627\u0645\u0644).
+- \u0627\u0643\u062A\u0628 correctedContinuationLatex \u064A\u0648\u0636\u0651\u062D \u0627\u0644\u062A\u0643\u0645\u0644\u0629 \u0627\u0644\u0635\u062D\u064A\u062D\u0629 \u0648\u0627\u0644\u0646\u0647\u0627\u0626\u064A\u0629 \u0644\u0644\u062D\u0644 \u0627\u0628\u062A\u062F\u0627\u0621\u064B \u0645\u0646 \u0646\u0642\u0637\u0629 \u0627\u0644\u062E\u0637\u0623 (\u0628\u0635\u064A\u063A\u0629 LaTeX \u0645\u0646\u0638\u0645\u0629 \u0648\u0648\u0627\u0636\u062D\u0629 \u062F\u0627\u062E\u0644 $...$ \u0623\u0648 $$...$$\u061B \u0648\u0625\u0630\u0627 \u0643\u0627\u0646 \u0627\u0644\u062D\u0644 \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u0635\u062D\u064A\u062D\u0627\u064B \u0627\u062A\u0631\u0643\u0647 "").
+- \u0627\u0630\u0643\u0631 \u062A\u0646\u0628\u064A\u0647\u0627\u062A \u062A\u0646\u0642\u064A\u0635 \u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0641\u064A ministerialDeductionWarnings (\u0645\u062B\u0644: \u0646\u0633\u064A\u0627\u0646 \u0639\u0628\u0627\u0631\u0629 \xAB\u064A\u064F\u0647\u0645\u0644\xBB\u060C \u0646\u0633\u064A\u0627\u0646 \u0625\u0634\u0627\u0631\u0629 \xB1 \u0639\u0646\u062F \u0627\u0644\u062C\u0630\u0631 \u0627\u0644\u062A\u0631\u0628\u064A\u0639\u064A\u060C \u062E\u0637\u0623 \u0625\u0634\u0627\u0631\u0629 \u0627\u0644\u0631\u0628\u0639\u060C \u0639\u062F\u0645 \u0643\u062A\u0627\u0628\u0629 \u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u062C\u0628\u0631\u064A\u0629 a+bi\u060C \u062A\u062E\u0637\u0651\u064A \u062E\u0637\u0648\u0629 \u0627\u0644\u062A\u0639\u0648\u064A\u0636 \u0623\u0648 \u0627\u0644\u062A\u062D\u0642\u0642).
+- \u0627\u0633\u062A\u062E\u0631\u062C \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0641\u0642\u0637 \u0641\u064A extractedMistakes \u0645\u0633\u062A\u062E\u062F\u0645\u0627\u064B \u0623\u062D\u062F \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A \u062D\u0635\u0631\u0627\u064B: sign_error, algebra_error, formula_error, missing_justification, quadrant_angle_error, incomplete_answer, concept_gap.
+
+\u0627\u0644\u0645\u0648\u0636\u0648\u0639/\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0645\u062D\u062F\u062F \u0645\u0646 \u0627\u0644\u0637\u0627\u0644\u0628: ${subjectTopicAr || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F"}
+\u0645\u0644\u0627\u062D\u0638\u0629 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0646\u0635\u064A\u0629 \u062D\u0648\u0644 \u0627\u0644\u0633\u0624\u0627\u0644 (\u0627\u062E\u062A\u064A\u0627\u0631\u064A\u0629): ${questionHintText || "\u0644\u0627 \u062A\u0648\u062C\u062F"}` : `\u0623\u0646\u062A \u0639\u0636\u0648 \u0641\u064A \u0644\u062C\u0646\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0632\u0627\u0631\u064A \u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A (\u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A).
 \u0635\u062D\u0651\u062D \u0635\u0648\u0631\u0629 \u0648\u0631\u0642\u0629 \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0645\u0643\u062A\u0648\u0628\u0629 \u0628\u062E\u0637 \u0627\u0644\u064A\u062F \u0628\u062F\u0642\u0629 \u0648\u0623\u0645\u0627\u0646\u0629 \u0643\u0627\u0645\u0644\u0629:
 
 \u0627\u0644\u062E\u0637\u0648\u0629 1 \u2014 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0623\u0645\u064A\u0646 \u0641\u0642\u0637 (OCR):
@@ -38107,6 +38209,46 @@ ${refStatement}
 ${JSON.stringify(refSteps.slice(0, 8))}
 \u0627\u0644\u062C\u0648\u0627\u0628 \u0627\u0644\u0646\u0647\u0627\u0626\u064A \u0627\u0644\u0645\u0639\u062A\u0645\u062F: ${refFinalAnswer || "\u0627\u0646\u0638\u0631 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644"}
 \u0627\u0644\u062F\u0631\u062C\u0629 \u0627\u0644\u0643\u0627\u0645\u0644\u0629 \u0644\u0644\u0633\u0624\u0627\u0644: ${maxMarks}`;
+    const schemaProperties = {
+      imageReadability: { type: import_genai22.Type.STRING },
+      readabilityWarningAr: { type: import_genai22.Type.STRING },
+      detectedProblemLatex: { type: import_genai22.Type.STRING },
+      transcribedStudentWorkLatex: { type: import_genai22.Type.STRING },
+      rubricBreakdown: {
+        type: import_genai22.Type.ARRAY,
+        items: {
+          type: import_genai22.Type.OBJECT,
+          properties: {
+            criterionAr: { type: import_genai22.Type.STRING },
+            awardedMarks: { type: import_genai22.Type.NUMBER },
+            maxMarks: { type: import_genai22.Type.NUMBER },
+            status: { type: import_genai22.Type.STRING },
+            noteAr: { type: import_genai22.Type.STRING }
+          },
+          required: ["criterionAr", "awardedMarks", "maxMarks", "status", "noteAr"]
+        }
+      },
+      firstErrorStepAr: { type: import_genai22.Type.STRING },
+      correctedContinuationLatex: { type: import_genai22.Type.STRING },
+      ministerialDeductionWarnings: {
+        type: import_genai22.Type.ARRAY,
+        items: { type: import_genai22.Type.STRING }
+      },
+      extractedMistakes: {
+        type: import_genai22.Type.ARRAY,
+        items: {
+          type: import_genai22.Type.OBJECT,
+          properties: {
+            category: { type: import_genai22.Type.STRING },
+            titleAr: { type: import_genai22.Type.STRING },
+            whatWentWrongAr: { type: import_genai22.Type.STRING },
+            howToAvoidAr: { type: import_genai22.Type.STRING }
+          },
+          required: ["category", "titleAr", "whatWentWrongAr", "howToAvoidAr"]
+        }
+      },
+      encouragementAr: { type: import_genai22.Type.STRING }
+    };
     const { response, modelUsed } = await generateContentWithAutoDiscovery(
       () => ({
         contents: [
@@ -38127,46 +38269,10 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           responseMimeType: "application/json",
           responseSchema: {
             type: import_genai22.Type.OBJECT,
-            properties: {
-              imageReadability: { type: import_genai22.Type.STRING },
-              readabilityWarningAr: { type: import_genai22.Type.STRING },
-              transcribedStudentWorkLatex: { type: import_genai22.Type.STRING },
-              rubricBreakdown: {
-                type: import_genai22.Type.ARRAY,
-                items: {
-                  type: import_genai22.Type.OBJECT,
-                  properties: {
-                    criterionAr: { type: import_genai22.Type.STRING },
-                    awardedMarks: { type: import_genai22.Type.NUMBER },
-                    maxMarks: { type: import_genai22.Type.NUMBER },
-                    status: { type: import_genai22.Type.STRING },
-                    noteAr: { type: import_genai22.Type.STRING }
-                  },
-                  required: ["criterionAr", "awardedMarks", "maxMarks", "status", "noteAr"]
-                }
-              },
-              firstErrorStepAr: { type: import_genai22.Type.STRING },
-              ministerialDeductionWarnings: {
-                type: import_genai22.Type.ARRAY,
-                items: { type: import_genai22.Type.STRING }
-              },
-              extractedMistakes: {
-                type: import_genai22.Type.ARRAY,
-                items: {
-                  type: import_genai22.Type.OBJECT,
-                  properties: {
-                    category: { type: import_genai22.Type.STRING },
-                    titleAr: { type: import_genai22.Type.STRING },
-                    whatWentWrongAr: { type: import_genai22.Type.STRING },
-                    howToAvoidAr: { type: import_genai22.Type.STRING }
-                  },
-                  required: ["category", "titleAr", "whatWentWrongAr", "howToAvoidAr"]
-                }
-              },
-              encouragementAr: { type: import_genai22.Type.STRING }
-            },
+            properties: schemaProperties,
             required: [
               "imageReadability",
+              ...isFreeform ? ["detectedProblemLatex"] : [],
               "transcribedStudentWorkLatex",
               "rubricBreakdown",
               "ministerialDeductionWarnings",
@@ -38176,37 +38282,29 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           }
         }
       }),
-      { contextLabel: "ActiveThinkingPaperGrader", timeoutMs: 55e3 }
+      {
+        contextLabel: isFreeform ? "ActiveThinkingFreeformPaperGrader" : "ActiveThinkingPaperGrader",
+        timeoutMs: 55e3
+      }
     );
-    const parsed = parseJsonSafe4(String(response?.text || ""));
+    let parsed;
+    try {
+      parsed = parseJsonSafe4(String(response?.text || ""));
+    } catch (parseErr) {
+      return res.status(502).json({
+        ok: false,
+        code: "GEMINI_JSON_PARSE_ERROR",
+        error: "\u062A\u0639\u0630\u0631 \u062A\u0641\u0633\u064A\u0631 \u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0645\u0633\u062A\u0644\u0645\u0629 \u0645\u0646 \u0645\u062D\u0631\u0643 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+        detail: sanitizeGeminiErrorMessage(parseErr?.message || parseErr)
+      });
+    }
     const rawRead = String(parsed?.imageReadability || "clear").toLowerCase();
     const imageReadability = rawRead === "unreadable" ? "unreadable" : rawRead === "partially_unclear" ? "partially_unclear" : "clear";
-    const rubricBreakdown = imageReadability === "unreadable" ? [] : (Array.isArray(parsed?.rubricBreakdown) ? parsed.rubricBreakdown : []).map((r) => {
-      const mMax = Math.max(0.5, Math.min(maxMarks, Number(r?.maxMarks) || 1));
-      const mAward = Math.max(0, Math.min(mMax, Number(r?.awardedMarks) || 0));
-      const st = String(r?.status || "partial");
-      const status = st === "correct" || st === "partial" || st === "missing" || st === "wrong" ? st : mAward >= mMax ? "correct" : mAward > 0 ? "partial" : "wrong";
-      return {
-        criterionAr: String(r?.criterionAr || "\u0645\u0639\u064A\u0627\u0631 \u062A\u0635\u062D\u064A\u062D").trim(),
-        awardedMarks: Number(mAward.toFixed(1)),
-        maxMarks: Number(mMax.toFixed(1)),
-        status,
-        noteAr: String(r?.noteAr || "").trim()
-      };
-    });
-    let rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
-    const rubricMaxSum = rubricBreakdown.reduce((s, r) => s + r.maxMarks, 0);
-    if (rubricMaxSum > 0 && Math.abs(rubricMaxSum - maxMarks) > 0.2) {
-      const ratio = maxMarks / rubricMaxSum;
-      for (const r of rubricBreakdown) {
-        r.maxMarks = Number((r.maxMarks * ratio).toFixed(1));
-        r.awardedMarks = Number(Math.min(r.maxMarks, r.awardedMarks * ratio).toFixed(1));
-      }
-      rawTotal = rubricBreakdown.reduce((s, r) => s + r.awardedMarks, 0);
-    }
-    const totalScore = imageReadability === "unreadable" ? 0 : Math.max(0, Math.min(maxMarks, Number(rawTotal.toFixed(1))));
-    const percentage = imageReadability === "unreadable" ? 0 : clampPct(totalScore / maxMarks * 100);
-    const verdict = percentage >= 95 ? "full_mark" : percentage >= 70 ? "good_with_deductions" : percentage >= 40 ? "partial" : "needs_retry";
+    const { rubricBreakdown, totalScore, percentage, verdict } = normalizePaperRubricBreakdown(
+      parsed?.rubricBreakdown,
+      maxMarks,
+      imageReadability
+    );
     const extractedMistakes = imageReadability === "unreadable" ? [] : (Array.isArray(parsed?.extractedMistakes) ? parsed.extractedMistakes : []).slice(0, 5).map((m) => ({
       category: normalizeCategory(m?.category),
       titleAr: String(m?.titleAr || "").trim().slice(0, 65),
@@ -38228,7 +38326,7 @@ ${JSON.stringify(refSteps.slice(0, 8))}
               unitId,
               chapterId,
               lessonTitle,
-              exerciseId,
+              exerciseId: isFreeform ? null : exerciseId,
               ...m
             })),
             todayIso
@@ -38236,19 +38334,21 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           stored.mistakeLog = nextList;
           loggedMistakeIds = touchedIds;
         }
-        const prev = stored.masteryByUnit[unitId];
-        const nextMastery = prev ? clampPct(prev.masteryPct * 0.65 + percentage * 0.35) : clampPct(percentage);
-        stored.masteryByUnit[unitId] = {
-          unitId,
-          chapterId,
-          title: (prev?.title || lessonTitle).slice(0, 60),
-          masteryPct: nextMastery,
-          attempts: (prev?.attempts || 0) + 1,
-          correct: (prev?.correct || 0) + (percentage >= 70 ? 1 : 0),
-          lastPracticedIso: todayIso,
-          nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
-          ministerialWeight: prev?.ministerialWeight || (ref?.isMinisterial ? 4 : 1.5)
-        };
+        if (!isFreeform) {
+          const prev = stored.masteryByUnit[unitId];
+          const nextMastery = prev ? clampPct(prev.masteryPct * 0.65 + percentage * 0.35) : clampPct(percentage);
+          stored.masteryByUnit[unitId] = {
+            unitId,
+            chapterId,
+            title: (prev?.title || lessonTitle).slice(0, 60),
+            masteryPct: nextMastery,
+            attempts: (prev?.attempts || 0) + 1,
+            correct: (prev?.correct || 0) + (percentage >= 70 ? 1 : 0),
+            lastPracticedIso: todayIso,
+            nextReviewIso: nextReviewDateForMastery(nextMastery, todayIso),
+            ministerialWeight: prev?.ministerialWeight || (ref?.isMinisterial ? 4 : 1.5)
+          };
+        }
         const prevActive = stored.profile.lastActiveDateIso;
         if (prevActive !== todayIso) {
           const gap = prevActive ? diffDaysIso(prevActive, todayIso) : 1;
@@ -38256,30 +38356,35 @@ ${JSON.stringify(refSteps.slice(0, 8))}
           stored.profile.lastActiveDateIso = todayIso;
         }
         await saveStudyOsState(user, stored);
-        const unitNodes = Object.values(stored.masteryByUnit).map((u) => ({
-          id: u.unitId,
-          chapterId: u.chapterId,
-          chapterTitle: u.title,
-          title: u.title,
-          orderIndex: 1,
-          chapterOrderIndex: 1,
-          exerciseCount: 1,
-          ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
-          flashcardCount: 0,
-          chunkCount: 0,
-          ministerialWeight: u.ministerialWeight
-        }));
-        updatedExpectedScore = computeExpectedMinisterialScore(
-          stored.profile.textbookId,
-          unitNodes,
-          stored.masteryByUnit
-        ).scoreBreakdown.expectedScore;
+        if (!isFreeform) {
+          const unitNodes = Object.values(stored.masteryByUnit).map((u) => ({
+            id: u.unitId,
+            chapterId: u.chapterId,
+            chapterTitle: u.title,
+            title: u.title,
+            orderIndex: 1,
+            chapterOrderIndex: 1,
+            exerciseCount: 1,
+            ministerialCount: u.ministerialWeight >= 3 ? 1 : 0,
+            flashcardCount: 0,
+            chunkCount: 0,
+            ministerialWeight: u.ministerialWeight
+          }));
+          updatedExpectedScore = computeExpectedMinisterialScore(
+            stored.profile.textbookId,
+            unitNodes,
+            stored.masteryByUnit
+          ).scoreBreakdown.expectedScore;
+        }
       } catch (persistErr) {
         console.warn("[ActiveThinking] Non-fatal mistake/mastery save warning:", persistErr);
       }
     }
     const payload = {
       modelUsed,
+      mode,
+      subjectTopicAr: isFreeform ? subjectTopicAr || "\u062A\u0635\u062D\u064A\u062D \u062F\u0641\u062A\u0631 \u0641\u0648\u0631\u064A" : null,
+      detectedProblemLatex: parsed?.detectedProblemLatex ? String(parsed.detectedProblemLatex).trim() : refStatement || null,
       totalScore,
       maxMarks,
       percentage,
@@ -38288,16 +38393,22 @@ ${JSON.stringify(refSteps.slice(0, 8))}
       imageReadability,
       readabilityWarningAr: parsed?.readabilityWarningAr ? String(parsed.readabilityWarningAr).trim() : null,
       rubricBreakdown,
-      firstErrorStepAr: parsed?.firstErrorStepAr ? String(parsed.firstErrorStepAr).trim() : null,
-      ministerialDeductionWarnings: Array.isArray(parsed?.ministerialDeductionWarnings) ? parsed.ministerialDeductionWarnings.map((w) => String(w || "").trim()).filter(Boolean) : [],
+      firstErrorStepAr: imageReadability === "unreadable" ? null : parsed?.firstErrorStepAr ? String(parsed.firstErrorStepAr).trim() || null : null,
+      correctedContinuationLatex: imageReadability === "unreadable" ? null : parsed?.correctedContinuationLatex ? String(parsed.correctedContinuationLatex).trim() || null : null,
+      ministerialDeductionWarnings: imageReadability === "unreadable" ? [] : Array.isArray(parsed?.ministerialDeductionWarnings) ? parsed.ministerialDeductionWarnings.map((w) => String(w || "").trim()).filter(Boolean) : [],
       extractedMistakes,
-      encouragementAr: String(parsed?.encouragementAr || "").trim() || (percentage >= 85 ? "\u0639\u0645\u0644 \u0645\u0645\u062A\u0627\u0632 \u0648\u0645\u0631\u062A\u0651\u0628! \u0648\u0627\u0635\u0644 \u0628\u0646\u0641\u0633 \u0627\u0644\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0648\u0632\u0627\u0631\u064A." : "\u0645\u062D\u0627\u0648\u0644\u0629 \u0631\u0627\u0626\u0639\u0629\u060C \u0631\u0627\u062C\u0639 \u0627\u0644\u062E\u0637\u0648\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0648\u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u062B\u0627\u0646\u064A\u0629."),
+      encouragementAr: String(parsed?.encouragementAr || "").trim() || (imageReadability === "unreadable" ? "\u0635\u0648\u0651\u0631 \u0627\u0644\u0635\u0641\u062D\u0629 \u0628\u0625\u0636\u0627\u0621\u0629 \u0648\u0627\u0636\u062D\u0629 \u0648\u0628\u0634\u0643\u0644 \u0639\u0645\u0648\u062F\u064A \u0644\u0646\u062A\u0645\u0643\u0646 \u0645\u0646 \u0642\u0631\u0627\u0621\u0629 \u062D\u0644\u0643 \u0628\u062F\u0642\u0629." : percentage >= 85 ? "\u0639\u0645\u0644 \u0645\u0645\u062A\u0627\u0632 \u0648\u0645\u0631\u062A\u0651\u0628! \u0648\u0627\u0635\u0644 \u0628\u0646\u0641\u0633 \u0627\u0644\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0648\u0632\u0627\u0631\u064A." : "\u0645\u062D\u0627\u0648\u0644\u0629 \u0631\u0627\u0626\u0639\u0629\u060C \u0631\u0627\u062C\u0639 \u0627\u0644\u062E\u0637\u0648\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0648\u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u062B\u0627\u0646\u064A\u0629."),
       loggedMistakeIds,
       updatedExpectedScore
     };
     return res.json(payload);
   } catch (err) {
-    return sendAiError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0635\u0648\u0631\u0629 \u0627\u0644\u062F\u0641\u062A\u0631 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.", "PAPER_GRADE_FAILED");
+    return sendAiError(
+      res,
+      err,
+      "\u062A\u0639\u0630\u0631 \u062A\u0635\u062D\u064A\u062D \u0635\u0648\u0631\u0629 \u0627\u0644\u062F\u0641\u062A\u0631 \u062D\u0627\u0644\u064A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.",
+      "PAPER_GRADE_FAILED"
+    );
   }
 });
 activeThinkingRouter.get("/mistakes", async (req, res) => {
@@ -40556,47 +40667,6 @@ decisionsRouter.post(
   }
 );
 
-// server/live/liveTranslateConstants.ts
-var LIVE_TRANSLATE_MODEL = String(process.env.GEMINI_LIVE_TRANSLATE_MODEL || "").trim() || "gemini-4-live-translate";
-function isLiveTranslateConfigured() {
-  return Boolean(String(process.env.GEMINI_API_KEY || "").trim());
-}
-function getLiveTranslateWsUrl() {
-  return String(process.env.LIVE_TRANSLATE_WS_URL || "").trim();
-}
-function isLiveTranslateWsSupported() {
-  if (!process.env.VERCEL) return true;
-  return Boolean(getLiveTranslateWsUrl());
-}
-var SUPPORTED_TRANSLATION_LANGUAGES = [
-  { code: "ar", labelAr: "\u0627\u0644\u0639\u0631\u0628\u064A\u0629", labelNative: "\u0627\u0644\u0639\u0631\u0628\u064A\u0629" },
-  { code: "en", labelAr: "\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629", labelNative: "English" },
-  { code: "fr", labelAr: "\u0627\u0644\u0641\u0631\u0646\u0633\u064A\u0629", labelNative: "Fran\xE7ais" },
-  { code: "ku", labelAr: "\u0627\u0644\u0643\u0631\u062F\u064A\u0629", labelNative: "\u06A9\u0648\u0631\u062F\u06CC" },
-  { code: "tr", labelAr: "\u0627\u0644\u062A\u0631\u0643\u064A\u0629", labelNative: "T\xFCrk\xE7e" },
-  { code: "de", labelAr: "\u0627\u0644\u0623\u0644\u0645\u0627\u0646\u064A\u0629", labelNative: "Deutsch" },
-  { code: "es", labelAr: "\u0627\u0644\u0625\u0633\u0628\u0627\u0646\u064A\u0629", labelNative: "Espa\xF1ol" },
-  { code: "fa", labelAr: "\u0627\u0644\u0641\u0627\u0631\u0633\u064A\u0629", labelNative: "\u0641\u0627\u0631\u0633\u06CC" },
-  { code: "ru", labelAr: "\u0627\u0644\u0631\u0648\u0633\u064A\u0629", labelNative: "\u0420\u0443\u0441\u0441\u043A\u0438\u0439" },
-  { code: "zh", labelAr: "\u0627\u0644\u0635\u064A\u0646\u064A\u0629", labelNative: "\u4E2D\u6587" },
-  { code: "ja", labelAr: "\u0627\u0644\u064A\u0627\u0628\u0627\u0646\u064A\u0629", labelNative: "\u65E5\u672C\u8A9E" },
-  { code: "ko", labelAr: "\u0627\u0644\u0643\u0648\u0631\u064A\u0629", labelNative: "\uD55C\uAD6D\uC5B4" }
-];
-var PRESET_VOICE_OPTIONS = [
-  { id: "mirror", labelAr: "\u0645\u062D\u0627\u0643\u0627\u0629 \u0646\u0628\u0631\u0629 \u0627\u0644\u0645\u062A\u062D\u062F\u062B (\u062A\u0644\u0642\u0627\u0626\u064A)" },
-  { id: "Kore", labelAr: "Kore (\u0635\u0648\u062A \u0646\u0633\u0627\u0626\u064A \u0648\u0627\u0636\u062D)" },
-  { id: "Zephyr", labelAr: "Zephyr (\u0635\u0648\u062A \u0645\u062A\u0648\u0627\u0632\u0646 \u0647\u0627\u062F\u0626)" },
-  { id: "Puck", labelAr: "Puck (\u0635\u0648\u062A \u062D\u064A\u0648\u064A)" },
-  { id: "Charon", labelAr: "Charon (\u0635\u0648\u062A \u0631\u062C\u0627\u0644\u064A \u0639\u0645\u064A\u0642)" },
-  { id: "Fenrir", labelAr: "Fenrir (\u0635\u0648\u062A \u0642\u0648\u064A)" }
-];
-var ALLOWED_LANG_CODES = new Set(
-  SUPPORTED_TRANSLATION_LANGUAGES.map((l) => l.code)
-);
-var ALLOWED_VOICE_NAMES = new Set(
-  PRESET_VOICE_OPTIONS.filter((v) => v.id !== "mirror").map((v) => v.id)
-);
-
 // server/app.ts
 var SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 var SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
@@ -40702,17 +40772,6 @@ function createApp() {
         preferRest: adminDiag.preferRest,
         ...adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}
       }
-    });
-  });
-  app2.get("/api/live-translate/options", authenticatePlatformUser, (_req, res) => {
-    const externalWsUrl = getLiveTranslateWsUrl();
-    res.json({
-      configured: isLiveTranslateConfigured(),
-      wsSupported: isLiveTranslateWsSupported(),
-      ...externalWsUrl ? { wsUrl: externalWsUrl } : {},
-      model: LIVE_TRANSLATE_MODEL,
-      languages: SUPPORTED_TRANSLATION_LANGUAGES,
-      voices: PRESET_VOICE_OPTIONS
     });
   });
   app2.post(
