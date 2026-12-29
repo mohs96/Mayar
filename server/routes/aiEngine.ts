@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import {
   authenticatePlatformUser,
   PlatformAuthenticatedRequest,
+  PlatformRole,
 } from '../middleware/platformAuth';
 import {
   AiActorContext,
@@ -27,6 +28,12 @@ export const aiEngineRouter = Router();
 
 aiEngineRouter.use(authenticatePlatformUser);
 
+function toAiActorRole(role: PlatformRole): AiActorContext['role'] {
+  if (role === 'admin' || role === 'super_admin') return 'admin';
+  if (role === 'teacher' || role === 'editor' || role === 'supervisor') return 'teacher';
+  return 'student';
+}
+
 function buildActor(req: PlatformAuthenticatedRequest): AiActorContext {
   const user = req.platformUser!;
   const piiValues: string[] = [];
@@ -35,7 +42,7 @@ function buildActor(req: PlatformAuthenticatedRequest): AiActorContext {
 
   return {
     uid: user.uid,
-    role: user.role,
+    role: toAiActorRole(user.role),
     authProvider: user.authProvider,
     supabaseUserId: user.supabaseUserId,
     knownPiiValues: piiValues,

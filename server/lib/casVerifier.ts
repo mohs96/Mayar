@@ -468,6 +468,7 @@ export async function verifySolutionWithCas(params: {
   steps: CasStepInput[];
   rootsChecks?: CasRootCheckInput[];
   polarChecks?: CasPolarCheckInput[];
+  authHeader?: string;
 }): Promise<CasVerificationResult> {
   const profile = params.domainProfile || 'stem_math';
 
@@ -513,9 +514,22 @@ export async function verifySolutionWithCas(params: {
   const remoteUrl = resolveCasVerifyUrl();
   if (remoteUrl) {
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      const internalSecret = String(process.env.CAS_INTERNAL_SECRET || '').trim();
+      if (internalSecret) {
+        headers['X-Miyar-Internal-Secret'] = internalSecret;
+      }
+      const forwardedAuth = String(params.authHeader || '').trim();
+      if (forwardedAuth && forwardedAuth.startsWith('Bearer ')) {
+        headers.Authorization = forwardedAuth;
+      }
+
       const response = await fetch(remoteUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers,
         body: JSON.stringify({
           steps: params.steps,
           rootsChecks: params.rootsChecks || [],

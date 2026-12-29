@@ -31,6 +31,7 @@ import { focusAndAudioRouter } from './routes/focusAndAudio';
 import { decisionsRouter } from './routes/decisions';
 import { recordPlatformIncident } from './lib/errorTelemetry';
 import { authenticateFirebaseUser, requireRoles } from './middleware/auth';
+import { authenticatePlatformUser, requirePlatformRoles } from './middleware/platformAuth';
 import { adminAuth, adminDb, getAdminDiagnostics } from './lib/firebaseAdmin';
 import { extractGoogleAccessToken } from './lib/driveClient';
 import {
@@ -142,31 +143,45 @@ export function createApp(): express.Express {
   app.use('/api/cortex', cortexIngestionRouter);
   app.use('/api/cortex', cortexRouter);
 
-  // API Routes
+  // Public liveness endpoint (minimal non-sensitive payload only)
   app.get('/api/health', (_req, res) => {
-    const adminDiag = getAdminDiagnostics();
     res.json({
-      status: 'ok',
-      message: 'API is running',
-      firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== 'none'),
-      hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || '').trim()),
-      nodeVersion: process.version,
-      firebase: {
-        credentialSource: adminDiag.credentialSource,
-        hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
-        serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
-        hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
-        splitEnvParsed: adminDiag.splitEnvParsed,
-        projectId: adminDiag.projectId,
-        projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
-        databaseId: adminDiag.databaseId,
-        authReady: adminDiag.authInitialized,
-        dbReady: adminDiag.dbInitialized,
-        preferRest: adminDiag.preferRest,
-        ...(adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}),
-      },
+      ok: true,
+      status: 'healthy',
+      timestamp: new Date().toISOString(),
     });
   });
+
+  // Admin-only detailed diagnostics (zero raw secret values)
+  app.get(
+    '/api/admin/health/diagnostics',
+    authenticatePlatformUser,
+    requirePlatformRoles(['admin', 'super_admin']),
+    (_req, res) => {
+      const adminDiag = getAdminDiagnostics();
+      res.json({
+        status: 'ok',
+        message: 'API is running',
+        firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== 'none'),
+        hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || '').trim()),
+        nodeVersion: process.version,
+        firebase: {
+          credentialSource: adminDiag.credentialSource,
+          hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
+          serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
+          hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
+          splitEnvParsed: adminDiag.splitEnvParsed,
+          projectId: adminDiag.projectId,
+          projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
+          databaseId: adminDiag.databaseId,
+          authReady: adminDiag.authInitialized,
+          dbReady: adminDiag.dbInitialized,
+          preferRest: adminDiag.preferRest,
+          ...(adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}),
+        },
+      });
+    }
+  );
 
   app.post(
     '/api/sheets/import',

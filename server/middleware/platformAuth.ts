@@ -2,13 +2,21 @@ import { NextFunction, Request, Response } from 'express';
 import { adminAuth, adminDb } from '../lib/firebaseAdmin';
 import { verifySupabaseAccessToken } from '../lib/supabaseAdmin';
 import { isSuperAdminEmail } from '../lib/superAdmin';
-import type { SupabaseAppRole } from '../../src/types/supabase';
+
+export type PlatformRole =
+  | 'student'
+  | 'parent'
+  | 'teacher'
+  | 'supervisor'
+  | 'editor'
+  | 'admin'
+  | 'super_admin';
 
 export interface PlatformAuthenticatedUser {
   uid: string;
   email: string;
   displayName: string;
-  role: SupabaseAppRole; // normalized: 'student' | 'teacher' | 'admin'
+  role: PlatformRole;
   rawRole: string;
   authProvider: 'firebase' | 'supabase';
   supabaseUserId: string | null;
@@ -18,10 +26,31 @@ export interface PlatformAuthenticatedRequest extends Request {
   platformUser?: PlatformAuthenticatedUser;
 }
 
-function normalizeRole(rawRole: string): SupabaseAppRole {
-  const r = String(rawRole || '').trim().toLowerCase();
-  if (r === 'admin' || r === 'super_admin') return 'admin';
-  if (r === 'teacher' || r === 'editor') return 'teacher';
+const CANONICAL_ROLES = new Set<PlatformRole>([
+  'student',
+  'parent',
+  'teacher',
+  'supervisor',
+  'editor',
+  'admin',
+  'super_admin',
+]);
+
+const ROLE_ALIASES: Record<string, PlatformRole> = {
+  superadmin: 'super_admin',
+  'super-admin': 'super_admin',
+  guardian: 'parent',
+};
+
+export function normalizeRole(rawRole: unknown): PlatformRole {
+  const normalized = String(rawRole ?? '').trim().toLowerCase();
+  if (!normalized) return 'student';
+  if (CANONICAL_ROLES.has(normalized as PlatformRole)) {
+    return normalized as PlatformRole;
+  }
+  if (normalized in ROLE_ALIASES) {
+    return ROLE_ALIASES[normalized];
+  }
   return 'student';
 }
 
@@ -87,7 +116,7 @@ export async function authenticatePlatformUser(
         uid: verified.user.id,
         email: String(verified.user.email || ''),
         displayName: String(meta.full_name || verified.user.email || 'مستخدم'),
-        role: verified.role,
+        role: normalizeRole(verified.role),
         rawRole: verified.role,
         authProvider: 'supabase',
         supabaseUserId: verified.user.id,
@@ -101,14 +130,18 @@ export async function authenticatePlatformUser(
   return res.status(401).json({ error: 'جلسة الدخول غير صالحة أو منتهية الصلاحية.' });
 }
 
-export function requirePlatformRoles(allowedRoles: SupabaseAppRole[]) {
+export function requirePlatformRoles(allowedRoles: ReadonlyArray<PlatformRole>) {
   return (req: PlatformAuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.platformUser) {
       return res.status(401).json({ error: 'غير مصرح بدون تسجيل دخول.' });
     }
-    if (!allowedRoles.includes(req.platformUser.role)) {
+    const role = req.platformUser.role;
+    const isAuthorized =
+      allowedRoles.includes(role) ||
+      (role === 'super_admin' && allowedRoles.includes('admin'));
+    if (!isAuthorized) {
       return res.status(403).json({
-        error: 'غير مصرح لك تنفيذ هذا الإجراء بصلاحيتك الحالية (يتطلب صلاحية مدرس أو إدارة).',
+        error: 'غير مصرح لك تنفيذ هذا الإجراء بصلاحيتك الحالية.',
       });
     }
     next();

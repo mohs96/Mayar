@@ -15,8 +15,11 @@ export function AdminSystemHealth() {
     api: 'loading'
   });
 
+  const [apiError, setApiError] = useState<string | null>(null);
+
   const checkHealth = async () => {
     setStatus({ firestore: 'loading', auth: 'loading', sheets: 'loading', api: 'loading' });
+    setApiError(null);
     
     // 1. Firestore check
     try {
@@ -28,8 +31,8 @@ export function AdminSystemHealth() {
     }
 
     // 2. Backend Auth & Token Verification check (/api/auth/me)
+    const headers = await getAuthHeaders();
     try {
-      const headers = await getAuthHeaders();
       const authRes = await fetch('/api/auth/me', { headers });
       if (authRes.ok) {
         const authData = await parseJsonResponse(authRes).catch(() => null);
@@ -55,12 +58,22 @@ export function AdminSystemHealth() {
       setStatus(p => ({ ...p, sheets: 'error' }));
     }
     
-    // 4. Backend API Health check
+    // 4. Admin-only Backend API Diagnostics check
     try {
-      const res = await fetch('/api/health');
+      const res = await fetch('/api/admin/health/diagnostics', { headers });
       const data = await parseJsonResponse(res).catch(() => null);
-      setStatus(p => ({ ...p, api: res.ok && data?.status === 'ok' ? 'ok' : 'error' }));
-    } catch (e) {
+      if (res.ok && data?.status === 'ok') {
+        setStatus(p => ({ ...p, api: 'ok' }));
+      } else {
+        setApiError(
+          res.status === 401 || res.status === 403
+            ? 'يتطلب هذا الفحص صلاحية مدير النظام لعرض التشخيصات المفصلة.'
+            : data?.error || 'تعذر جلب تشخيصات الخادم.'
+        );
+        setStatus(p => ({ ...p, api: res.status === 401 || res.status === 403 ? 'warning' : 'error' }));
+      }
+    } catch {
+      setApiError('تعذر الاتصال بنقطة التشخيص الإدارية (/api/admin/health/diagnostics).');
       setStatus(p => ({ ...p, api: 'error' }));
     }
   };
@@ -84,11 +97,17 @@ export function AdminSystemHealth() {
         </button>
       </div>
 
+      {apiError && (
+        <div className="p-4 rounded-xl border border-danger-200 bg-danger-50 text-danger-700 text-sm font-medium">
+          {apiError}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <HealthCard title="Firebase Firestore" status={status.firestore} icon={<Database className="w-6 h-6" />} desc="قاعدة البيانات المركزية" />
         <HealthCard title="نظام المصادقة والصلاحيات" status={status.auth} icon={<Lock className="w-6 h-6" />} desc="التحقق عبر Firebase Admin SDK" />
         <HealthCard title="تكامل Google Drive و Sheets" status={status.sheets} icon={<Globe className="w-6 h-6" />} desc="التحقق من تفويض OAuth2 وصلاحية قراءة PDF" />
-        <HealthCard title="خادم الواجهات البرمجية" status={status.api} icon={<Server className="w-6 h-6" />} desc="نقطة الفحص (/api/health)" />
+        <HealthCard title="خادم الواجهات البرمجية" status={status.api} icon={<Server className="w-6 h-6" />} desc="نقطة التشخيص الإدارية (/api/admin/health/diagnostics)" />
       </div>
     </div>
   );

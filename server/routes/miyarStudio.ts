@@ -463,7 +463,11 @@ cortexReasonRouter.post(
       }
 
       // CAS Verification Gate + max 1 self-correction retry for stem_math (non-Socratic)
-      let casResult = await runCasGateForAnswer({ domainProfile, answerMarkdown: fullAnswer });
+      let casResult = await runCasGateForAnswer({
+        domainProfile,
+        answerMarkdown: fullAnswer,
+        authHeader: req.headers.authorization,
+      });
       if (!socraticMode && domainProfile === 'stem_math' && casResult.overallStatus === 'flagged') {
         const failedReasons = casResult.diagnostics
           .filter((d) => !d.ok || d.status === 'failed' || d.status === 'flagged')
@@ -483,7 +487,11 @@ cortexReasonRouter.post(
           );
           const corrected = retry.text?.trim();
           if (corrected) {
-            const retryCas = await runCasGateForAnswer({ domainProfile, answerMarkdown: corrected });
+            const retryCas = await runCasGateForAnswer({
+              domainProfile,
+              answerMarkdown: corrected,
+              authHeader: req.headers.authorization,
+            });
             if (retryCas.overallStatus !== 'flagged') {
               fullAnswer = corrected;
               casResult = retryCas;

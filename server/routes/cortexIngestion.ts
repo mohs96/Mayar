@@ -784,6 +784,7 @@ cortexIngestionRouter.post(
           })),
           rootsChecks: sol.rootsChecks,
           polarChecks: sol.polarChecks,
+          authHeader: req.headers.authorization,
         });
 
         if (casResult.overallStatus === 'verified') verifiedCount++;
@@ -1008,6 +1009,7 @@ cortexIngestionRouter.post(
         })),
         rootsChecks: Array.isArray(req.body?.rootsChecks) ? req.body.rootsChecks : undefined,
         polarChecks: Array.isArray(req.body?.polarChecks) ? req.body.polarChecks : undefined,
+        authHeader: req.headers.authorization,
       });
 
       const { error: updErr } = await supabase

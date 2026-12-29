@@ -326,7 +326,8 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /assignments/{assignmentId} {
-      allow read: if isSignedIn();
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status in ['published', 'closed']));
+      allow list: if isStaff() || (isSignedIn() && existing().status in ['published', 'closed']);
       allow create, update, delete: if isStaff();
     }
     match /assignmentTargets/{targetId} {
@@ -334,7 +335,7 @@ service cloud.firestore {
       allow create, update, delete: if isStaff();
     }
     match /assignmentQuestions/{aqId} {
-      allow read: if isSignedIn();
+      allow read: if isStaff();
       allow create, update, delete: if isStaff();
     }
 

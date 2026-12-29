@@ -221,11 +221,13 @@ export function extractEquationsFromAnswer(answerMarkdown: string): Array<{ step
 export async function runCasGateForAnswer(params: {
   domainProfile: DomainProfile;
   answerMarkdown: string;
+  authHeader?: string;
 }): Promise<CasVerificationResult> {
   const eqs = extractEquationsFromAnswer(params.answerMarkdown);
   return verifySolutionWithCas({
     domainProfile: params.domainProfile,
     steps: eqs,
+    authHeader: params.authHeader,
   });
 }
 

@@ -10486,10 +10486,29 @@ ${MATH_LATEX_FORMATTING_RULES}`;
 var import_express3 = require("express");
 
 // server/middleware/platformAuth.ts
+var CANONICAL_ROLES = /* @__PURE__ */ new Set([
+  "student",
+  "parent",
+  "teacher",
+  "supervisor",
+  "editor",
+  "admin",
+  "super_admin"
+]);
+var ROLE_ALIASES = {
+  superadmin: "super_admin",
+  "super-admin": "super_admin",
+  guardian: "parent"
+};
 function normalizeRole(rawRole) {
-  const r = String(rawRole || "").trim().toLowerCase();
-  if (r === "admin" || r === "super_admin") return "admin";
-  if (r === "teacher" || r === "editor") return "teacher";
+  const normalized = String(rawRole ?? "").trim().toLowerCase();
+  if (!normalized) return "student";
+  if (CANONICAL_ROLES.has(normalized)) {
+    return normalized;
+  }
+  if (normalized in ROLE_ALIASES) {
+    return ROLE_ALIASES[normalized];
+  }
   return "student";
 }
 async function authenticatePlatformUser(req, res, next) {
@@ -10535,7 +10554,7 @@ async function authenticatePlatformUser(req, res, next) {
         uid: verified.user.id,
         email: String(verified.user.email || ""),
         displayName: String(meta.full_name || verified.user.email || "\u0645\u0633\u062A\u062E\u062F\u0645"),
-        role: verified.role,
+        role: normalizeRole(verified.role),
         rawRole: verified.role,
         authProvider: "supabase",
         supabaseUserId: verified.user.id
@@ -10552,9 +10571,11 @@ function requirePlatformRoles(allowedRoles) {
     if (!req.platformUser) {
       return res.status(401).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0628\u062F\u0648\u0646 \u062A\u0633\u062C\u064A\u0644 \u062F\u062E\u0648\u0644." });
     }
-    if (!allowedRoles.includes(req.platformUser.role)) {
+    const role = req.platformUser.role;
+    const isAuthorized = allowedRoles.includes(role) || role === "super_admin" && allowedRoles.includes("admin");
+    if (!isAuthorized) {
       return res.status(403).json({
-        error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u062A\u0646\u0641\u064A\u0630 \u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621 \u0628\u0635\u0644\u0627\u062D\u064A\u062A\u0643 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 (\u064A\u062A\u0637\u0644\u0628 \u0635\u0644\u0627\u062D\u064A\u0629 \u0645\u062F\u0631\u0633 \u0623\u0648 \u0625\u062F\u0627\u0631\u0629)."
+        error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u062A\u0646\u0641\u064A\u0630 \u0647\u0630\u0627 \u0627\u0644\u0625\u062C\u0631\u0627\u0621 \u0628\u0635\u0644\u0627\u062D\u064A\u062A\u0643 \u0627\u0644\u062D\u0627\u0644\u064A\u0629."
       });
     }
     next();
@@ -12938,6 +12959,11 @@ ${weaknessesJson}`,
 // server/routes/aiEngine.ts
 var aiEngineRouter = (0, import_express3.Router)();
 aiEngineRouter.use(authenticatePlatformUser);
+function toAiActorRole(role) {
+  if (role === "admin" || role === "super_admin") return "admin";
+  if (role === "teacher" || role === "editor" || role === "supervisor") return "teacher";
+  return "student";
+}
 function buildActor(req) {
   const user = req.platformUser;
   const piiValues = [];
@@ -12945,7 +12971,7 @@ function buildActor(req) {
   if (user.displayName && user.displayName.length >= 3) piiValues.push(user.displayName);
   return {
     uid: user.uid,
-    role: user.role,
+    role: toAiActorRole(user.role),
     authProvider: user.authProvider,
     supabaseUserId: user.supabaseUserId,
     knownPiiValues: piiValues,
@@ -13385,15 +13411,672 @@ function stripSensitiveQuestionFields(q, seedStr, keepAnswerKey = false) {
   }
   if (!keepAnswerKey) {
     delete copy.correctAnswer;
+    delete copy.correctOptionIndex;
     delete copy.acceptedAnswers;
+    delete copy.modelAnswer;
     delete copy.solution;
     delete copy.explanation;
     delete copy.hints;
     delete copy.rubricSteps;
+    delete copy.rubricAnswerKey;
     delete copy.matchingPairs;
     delete copy.orderingItems;
   }
   return copy;
+}
+function toTimestampMs(value) {
+  if (!value) return null;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof value.toDate === "function") {
+    try {
+      const ms = value.toDate().getTime();
+      return Number.isFinite(ms) ? ms : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value._seconds === "number") {
+    return value._seconds * 1e3;
+  }
+  if (typeof value.seconds === "number") {
+    return value.seconds * 1e3;
+  }
+  return null;
+}
+function isAssignmentWindowOpen(assignment, nowMs) {
+  const startMs = toTimestampMs(assignment?.availableFrom ?? assignment?.startDate);
+  if (startMs !== null && nowMs < startMs) return false;
+  if (assignment?.allowLateSubmission === false) {
+    const dueMs = toTimestampMs(assignment?.dueAt ?? assignment?.dueDate);
+    if (dueMs !== null && nowMs > dueMs) return false;
+  }
+  return true;
+}
+async function executeExamSubmission(params) {
+  const { db: db2, attemptId, durationSeconds, uid, email, onBeforeCommit } = params;
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const attemptRef = db2.collection("attempts").doc(attemptId);
+  let lockedInGrading = false;
+  let attempt = null;
+  let effectiveAnswers = params.answers;
+  try {
+    attempt = await db2.runTransaction(async (tx) => {
+      const attemptDoc = await tx.get(attemptRef);
+      if (!attemptDoc.exists) {
+        throw { status: 404, code: "ATTEMPT_NOT_FOUND", message: "Attempt not found" };
+      }
+      const data = attemptDoc.data();
+      if (data.studentId !== uid) {
+        throw {
+          status: 403,
+          code: "FORBIDDEN",
+          message: "Permission denied. Attempt does not belong to user."
+        };
+      }
+      if (data.status === "grading") {
+        throw {
+          status: 409,
+          code: "SUBMISSION_IN_PROGRESS",
+          message: "\u062C\u0627\u0631\u064A \u062A\u0633\u0644\u064A\u0645 \u0648\u062A\u0635\u062D\u064A\u062D \u0647\u0630\u0647 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u062D\u0627\u0644\u064A\u0627\u064B."
+        };
+      }
+      if (data.status === "submitted" || data.status === "graded") {
+        throw {
+          status: 409,
+          code: "ATTEMPT_ALREADY_FINALIZED",
+          message: "Attempt is already submitted or graded.",
+          attempt: data
+        };
+      }
+      if (data.status !== "in_progress" && data.status !== "grading_failed") {
+        throw {
+          status: 409,
+          code: "INVALID_ATTEMPT_STATE",
+          message: "Attempt cannot be submitted in its current state."
+        };
+      }
+      const rawAnswersToPersist = params.answers.length > 0 ? params.answers : Array.isArray(data.submittedAnswers) ? data.submittedAnswers : [];
+      tx.update(attemptRef, {
+        status: "grading",
+        submittedAnswers: rawAnswersToPersist,
+        submissionStartedAt: nowIso,
+        lastGradingError: null,
+        updatedAt: nowIso
+      });
+      return { ...data, submittedAnswers: rawAnswersToPersist };
+    });
+    lockedInGrading = true;
+    effectiveAnswers = Array.isArray(attempt.submittedAnswers) ? attempt.submittedAnswers : params.answers;
+  } catch (err) {
+    if (err?.status) {
+      return {
+        ok: false,
+        status: err.status,
+        code: err.code || "SUBMISSION_REJECTED",
+        error: err.message || "\u062A\u0639\u0630\u0631 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646.",
+        ...err.attempt ? { attempt: err.attempt } : {}
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "EXAM_LOCK_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u0642\u0641\u0644 \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u062D\u0627\u0644\u064A\u0627\u064B.",
+      detail: String(err?.message || "").slice(0, 200) || void 0
+    };
+  }
+  try {
+    const [examDoc, examQuestionsSnap, existingSubmissionsSnap] = await Promise.all([
+      db2.collection("exams").doc(attempt.examId).get(),
+      db2.collection("examQuestions").where("examId", "==", attempt.examId).get(),
+      db2.collection("studentSubmissions").where("examAttemptId", "==", attemptId).get()
+    ]);
+    const exam = examDoc.exists ? examDoc.data() : {};
+    const passingScore = exam.passingScore || attempt.passingScore || 50;
+    const submissionByQuestion = /* @__PURE__ */ new Map();
+    (existingSubmissionsSnap.docs || []).forEach((d) => {
+      const sd = d.data();
+      if (sd.questionId) submissionByQuestion.set(sd.questionId, d.id);
+    });
+    let correct = 0;
+    let wrong = 0;
+    let skipped = 0;
+    let answeredQuestions = 0;
+    let earnedMarks = 0;
+    let computedTotalMarks = 0;
+    let pendingSubjectiveCount = 0;
+    const pendingAnswerWrites = [];
+    const pendingQuestionAttemptWrites = [];
+    const pendingMistakeWrites = [];
+    const affectedTopics = /* @__PURE__ */ new Set();
+    for (const eqDoc of examQuestionsSnap.docs || []) {
+      const eqData = eqDoc.data();
+      const questionDoc = await db2.collection("questionBank").doc(eqData.questionId).get();
+      if (!questionDoc.exists) continue;
+      const q = { id: questionDoc.id, ...questionDoc.data() };
+      const maxMarks = Number(eqData.marks || q.defaultMarks || 10);
+      computedTotalMarks += maxMarks;
+      const ansRaw = effectiveAnswers.find((a) => a?.questionId === q.id);
+      const ans = ansRaw ? { ...ansRaw } : void 0;
+      const linkedSubId = ans?.submissionId || submissionByQuestion.get(q.id) || null;
+      if (linkedSubId && ans) {
+        ans.submissionId = linkedSubId;
+      }
+      const evalRes = gradeObjectiveQuestion(q, ans, maxMarks);
+      if (!evalRes.isSkipped) {
+        answeredQuestions++;
+      } else {
+        skipped++;
+      }
+      if (evalRes.isSubjective) {
+        pendingSubjectiveCount++;
+      } else if (!evalRes.isSkipped) {
+        if (evalRes.isCorrect) correct++;
+        else wrong++;
+      }
+      earnedMarks += evalRes.earnedMarks;
+      pendingAnswerWrites.push({
+        id: `${attemptId}_${q.id}`,
+        data: {
+          id: `${attemptId}_${q.id}`,
+          attemptId,
+          examId: attempt.examId,
+          studentId: uid,
+          questionId: q.id,
+          selectedAnswer: ans?.selectedAnswer ?? null,
+          textAnswer: ans?.textAnswer ?? null,
+          matchingAnswer: ans?.matchingAnswer ?? null,
+          orderingAnswer: Array.isArray(ans?.orderingAnswer) ? ans.orderingAnswer : null,
+          imageUrls: Array.isArray(ans?.imageUrls) ? ans.imageUrls : null,
+          submissionId: linkedSubId,
+          isCorrect: evalRes.isSubjective ? false : evalRes.isCorrect,
+          earnedMarks: evalRes.earnedMarks,
+          maxMarks,
+          gradingStatus: evalRes.isSubjective ? "PENDING_TEACHER" : "AUTO_GRADED",
+          timeSpentSeconds: Number(ans?.timeSpentSeconds || 0),
+          answeredAt: ans?.answeredAt || nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      });
+      if (!evalRes.isSubjective && !evalRes.isSkipped) {
+        const topic = q.topic || "\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0639\u0627\u0645";
+        const topicId = q.topic || "general";
+        const chapterId = q.chapterId || exam.chapterId || "";
+        affectedTopics.add({ topic, chapterId });
+        pendingQuestionAttemptWrites.push({
+          id: `${uid}_${q.id}`,
+          data: {
+            id: `${uid}_${q.id}`,
+            studentId: uid,
+            questionId: q.id,
+            examAttemptId: attemptId,
+            isCorrect: evalRes.isCorrect,
+            userAnswer: ans?.matchingAnswer ? JSON.stringify(ans.matchingAnswer) : ans?.orderingAnswer ? ans.orderingAnswer : ans?.selectedAnswer ?? ans?.textAnswer ?? "",
+            earnedMarks: evalRes.earnedMarks,
+            maxMarks,
+            topic,
+            topicId,
+            chapterId,
+            attemptType: "EXAM_AUTO",
+            timeSpent: Number(ans?.timeSpentSeconds || 0),
+            createdAt: nowIso,
+            updatedAt: nowIso
+          }
+        });
+        if (!evalRes.isCorrect) {
+          pendingMistakeWrites.push({
+            id: `${uid}_${q.id}`,
+            data: {
+              id: `${uid}_${q.id}`,
+              studentId: uid,
+              questionId: q.id,
+              questionText: q.questionText || "",
+              options: q.options || [],
+              userAnswer: ans?.matchingAnswer ? JSON.stringify(ans.matchingAnswer) : ans?.orderingAnswer ? ans.orderingAnswer : ans?.selectedAnswer ?? ans?.textAnswer ?? "",
+              correctAnswer: q.correctAnswer ?? q.orderingItems ?? "",
+              topic,
+              topicId,
+              chapterId,
+              lessonId: q.lessonId || exam.lessonId || "",
+              mistakeCategory: "Conceptual",
+              source: "AI_SUGGESTED",
+              teacherVerified: false,
+              earnedMarks: evalRes.earnedMarks,
+              maxMarks,
+              diagnosis: `\u0625\u062C\u0627\u0628\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0623\u0648 \u062E\u0627\u0637\u0626\u0629 \u0641\u064A \u0627\u0645\u062A\u062D\u0627\u0646 "${exam.title || "\u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646"}"`,
+              remediation: q.explanation || q.solution || "\u0631\u0627\u062C\u0639 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0633\u0624\u0627\u0644.",
+              resolved: false,
+              attemptCount: 1,
+              lastAttemptedAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso
+            }
+          });
+        }
+      }
+    }
+    if (onBeforeCommit) {
+      await onBeforeCommit();
+    }
+    const totalMarks = computedTotalMarks > 0 ? computedTotalMarks : attempt.totalMarks || 100;
+    earnedMarks = Math.round(earnedMarks * 100) / 100;
+    const percentage = totalMarks > 0 ? Math.round(earnedMarks / totalMarks * 100) : 0;
+    const passed = percentage >= passingScore;
+    const gradingStatus = pendingSubjectiveCount > 0 ? "PENDING_TEACHER" : "AUTO_GRADED";
+    const updateData = {
+      status: "submitted",
+      gradingStatus,
+      submittedAt: nowIso,
+      ...gradingStatus === "AUTO_GRADED" ? { gradedAt: nowIso } : {},
+      durationSeconds: typeof durationSeconds === "number" ? durationSeconds : attempt.durationSeconds || 0,
+      answeredQuestions,
+      correctAnswers: correct,
+      wrongAnswers: wrong,
+      skippedQuestions: skipped,
+      earnedMarks,
+      totalMarks,
+      percentage,
+      passed,
+      passingScore,
+      chapterId: exam.chapterId || attempt.chapterId || "",
+      subjectId: exam.subjectId || attempt.subjectId || "",
+      lastGradingError: null,
+      updatedAt: nowIso
+    };
+    const statsRef = db2.collection("studentStats").doc(uid);
+    const auditRef = db2.collection("auditLogs").doc();
+    await db2.runTransaction(async (tx) => {
+      const currentDoc = await tx.get(attemptRef);
+      if (!currentDoc.exists) {
+        throw { status: 404, code: "ATTEMPT_NOT_FOUND", message: "Attempt not found" };
+      }
+      const current = currentDoc.data();
+      if (current.status !== "grading") {
+        throw {
+          status: 409,
+          code: "ATTEMPT_ALREADY_FINALIZED",
+          message: "Attempt state changed before grading commit."
+        };
+      }
+      const statsDoc = await tx.get(statsRef);
+      const curStats = statsDoc.exists ? statsDoc.data() : {
+        id: uid,
+        questionsAnswered: 0,
+        correctAnswers: 0,
+        wrongAnswers: 0,
+        successRate: 0,
+        timeSpent: 0,
+        weakChapters: {},
+        weakTopics: {},
+        weakDifficulties: { easy: 0, medium: 0, hard: 0, very_hard: 0 }
+      };
+      const nextTotalQ = (curStats.questionsAnswered || 0) + correct + wrong;
+      const nextCorrect = (curStats.correctAnswers || 0) + correct;
+      const nextWrong = (curStats.wrongAnswers || 0) + wrong;
+      for (const w of pendingAnswerWrites) {
+        tx.set(db2.collection("studentAnswers").doc(w.id), w.data, { merge: true });
+      }
+      for (const w of pendingQuestionAttemptWrites) {
+        tx.set(db2.collection("questionAttempts").doc(w.id), w.data, { merge: true });
+      }
+      for (const w of pendingMistakeWrites) {
+        tx.set(db2.collection("studentMistakes").doc(w.id), w.data, { merge: true });
+      }
+      tx.set(
+        statsRef,
+        {
+          ...curStats,
+          id: uid,
+          questionsAnswered: nextTotalQ,
+          correctAnswers: nextCorrect,
+          wrongAnswers: nextWrong,
+          successRate: nextTotalQ > 0 ? Math.round(nextCorrect / nextTotalQ * 100) : 0,
+          lastStudyDate: nowIso
+        },
+        { merge: true }
+      );
+      tx.set(auditRef, {
+        id: auditRef.id,
+        actorUid: uid,
+        actorId: uid,
+        actorName: email || uid,
+        actorRole: "student",
+        action: "SUBMIT_EXAM_ATTEMPT",
+        targetType: "EXAM_ATTEMPT",
+        targetId: attemptId,
+        details: {
+          examId: attempt.examId,
+          earnedMarks,
+          totalMarks,
+          percentage,
+          gradingStatus
+        },
+        createdAt: nowIso,
+        timestamp: nowIso
+      });
+      tx.update(attemptRef, updateData);
+    });
+    if (db2 === adminDb) {
+      for (const item of affectedTopics) {
+        updateTopicMasteryServer(uid, item.topic, item.topic, item.chapterId).catch(() => {
+        });
+      }
+      if (gradingStatus === "AUTO_GRADED") {
+        notifyExamResultPublished({
+          studentId: uid,
+          examId: attempt.examId,
+          examTitle: exam.title || "\u0627\u0645\u062A\u062D\u0627\u0646",
+          attemptId,
+          earnedMarks,
+          totalMarks,
+          percentage,
+          passed
+        }).catch((nErr) => console.warn("Smart notif error:", nErr));
+      }
+    }
+    return { ok: true, attempt: { ...attempt, ...updateData } };
+  } catch (err) {
+    if (err?.status === 409 || err?.status === 404) {
+      return {
+        ok: false,
+        status: err.status,
+        code: err.code || "ATTEMPT_STATE_CHANGED",
+        error: err.message || "\u062A\u063A\u064A\u0631\u062A \u062D\u0627\u0644\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0642\u0628\u0644 \u062D\u0641\u0638 \u0627\u0644\u0646\u062A\u064A\u062C\u0629."
+      };
+    }
+    const detail = String(err?.message || err || "Unknown grading error").slice(0, 240);
+    if (lockedInGrading) {
+      await db2.runTransaction(async (tx) => {
+        const cur = await tx.get(attemptRef);
+        if (cur.exists && cur.data().status === "grading") {
+          tx.update(attemptRef, {
+            status: "grading_failed",
+            lastGradingError: detail,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+        }
+      }).catch(() => {
+      });
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "EXAM_GRADING_INCOMPLETE_RETRYABLE",
+      error: "\u062A\u0639\u0630\u0631 \u0625\u0643\u0645\u0627\u0644 \u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646 \u062D\u0627\u0644\u064A\u0627\u064B\u061B \u062A\u0645 \u062D\u0641\u0638 \u0625\u062C\u0627\u0628\u0627\u062A\u0643 \u0648\u064A\u0645\u0643\u0646\u0643 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0623\u0645\u0627\u0646.",
+      detail
+    };
+  }
+}
+async function executeAssignmentSubmission(params) {
+  const { db: db2, attemptId, uid, onBeforeCommit } = params;
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const attemptRef = db2.collection("assignmentAttempts").doc(attemptId);
+  let lockedInGrading = false;
+  let attempt = null;
+  let assignment = null;
+  let effectiveAnswers = params.answers;
+  try {
+    const locked = await db2.runTransaction(async (tx) => {
+      const attemptDoc = await tx.get(attemptRef);
+      if (!attemptDoc.exists) {
+        throw { status: 404, code: "ATTEMPT_NOT_FOUND", message: "Attempt not found" };
+      }
+      const att = attemptDoc.data();
+      if (att.studentId !== uid) {
+        throw {
+          status: 403,
+          code: "FORBIDDEN",
+          message: "Permission denied. Attempt does not belong to user."
+        };
+      }
+      if (att.status === "grading") {
+        throw {
+          status: 409,
+          code: "SUBMISSION_IN_PROGRESS",
+          message: "\u062C\u0627\u0631\u064A \u062A\u0633\u0644\u064A\u0645 \u0648\u062A\u0635\u062D\u064A\u062D \u0647\u0630\u0627 \u0627\u0644\u0648\u0627\u062C\u0628 \u062D\u0627\u0644\u064A\u0627\u064B."
+        };
+      }
+      if (att.status === "submitted" || att.status === "graded") {
+        throw {
+          status: 409,
+          code: "ATTEMPT_ALREADY_FINALIZED",
+          message: "Attempt is already submitted or graded.",
+          attempt: att
+        };
+      }
+      if (att.status !== "in_progress" && att.status !== "grading_failed") {
+        throw {
+          status: 409,
+          code: "INVALID_ATTEMPT_STATE",
+          message: "Attempt cannot be submitted in its current state."
+        };
+      }
+      const assignmentRef = db2.collection("assignments").doc(att.assignmentId);
+      const assignmentDoc = await tx.get(assignmentRef);
+      if (!assignmentDoc.exists) {
+        throw { status: 404, code: "ASSIGNMENT_NOT_FOUND", message: "Assignment not found" };
+      }
+      const asgn = assignmentDoc.data();
+      if (asgn.status !== "published") {
+        throw {
+          status: 403,
+          code: "ASSIGNMENT_UNAVAILABLE",
+          message: "\u0647\u0630\u0627 \u0627\u0644\u0648\u0627\u062C\u0628 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u0644\u0644\u062A\u0633\u0644\u064A\u0645 \u062D\u0627\u0644\u064A\u0627\u064B."
+        };
+      }
+      if (!isAssignmentWindowOpen(asgn, Date.now())) {
+        throw {
+          status: 403,
+          code: "ASSIGNMENT_WINDOW_CLOSED",
+          message: "\u0627\u0644\u0648\u0627\u062C\u0628 \u062E\u0627\u0631\u062C \u0646\u0627\u0641\u0630\u0629 \u0627\u0644\u0625\u062A\u0627\u062D\u0629 \u0627\u0644\u0645\u062D\u062F\u062F\u0629 \u0644\u0644\u062A\u0633\u0644\u064A\u0645."
+        };
+      }
+      const rawAnswersToPersist = params.answers.length > 0 ? params.answers : Array.isArray(att.submittedAnswers) ? att.submittedAnswers : [];
+      tx.update(attemptRef, {
+        status: "grading",
+        submittedAnswers: rawAnswersToPersist,
+        gradingStartedAt: nowIso,
+        lastGradingError: null,
+        updatedAt: nowIso
+      });
+      return { attempt: { ...att, submittedAnswers: rawAnswersToPersist }, assignment: asgn };
+    });
+    lockedInGrading = true;
+    attempt = locked.attempt;
+    assignment = locked.assignment;
+    effectiveAnswers = Array.isArray(attempt.submittedAnswers) ? attempt.submittedAnswers : params.answers;
+  } catch (err) {
+    if (err?.status) {
+      return {
+        ok: false,
+        status: err.status,
+        code: err.code || "SUBMISSION_REJECTED",
+        error: err.message || "\u062A\u0639\u0630\u0631 \u062A\u0633\u0644\u064A\u0645 \u0627\u0644\u0648\u0627\u062C\u0628.",
+        ...err.attempt ? { attempt: err.attempt } : {}
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "ASSIGNMENT_LOCK_FAILED",
+      error: "\u062A\u0639\u0630\u0631 \u0642\u0641\u0644 \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u0648\u0627\u062C\u0628 \u062D\u0627\u0644\u064A\u0627\u064B.",
+      detail: String(err?.message || "").slice(0, 200) || void 0
+    };
+  }
+  try {
+    const qIds = Array.isArray(assignment.questionIds) ? assignment.questionIds : [];
+    let correct = 0;
+    let wrong = 0;
+    let skipped = 0;
+    let earnedMarks = 0;
+    let pendingSubjectiveCount = 0;
+    const totalMarks = Number(assignment.totalMarks || 0);
+    const marksPerQuestion = totalMarks > 0 && qIds.length > 0 ? totalMarks / qIds.length : 1;
+    const pendingAnswerWrites = [];
+    for (const qId of qIds) {
+      const questionDoc = await db2.collection("questionBank").doc(qId).get();
+      if (!questionDoc.exists) continue;
+      const q = { id: questionDoc.id, ...questionDoc.data() };
+      const ans = effectiveAnswers.find((a) => a?.questionId === q.id);
+      const evalRes = gradeObjectiveQuestion(q, ans, marksPerQuestion);
+      if (evalRes.isSkipped) skipped++;
+      else if (evalRes.isSubjective) pendingSubjectiveCount++;
+      else if (evalRes.isCorrect) correct++;
+      else wrong++;
+      earnedMarks += evalRes.earnedMarks;
+      pendingAnswerWrites.push({
+        id: `${attemptId}_${q.id}`,
+        data: {
+          id: `${attemptId}_${q.id}`,
+          attemptId,
+          studentId: uid,
+          questionId: q.id,
+          selectedAnswer: ans?.selectedAnswer ?? null,
+          textAnswer: ans?.textAnswer ?? null,
+          matchingAnswer: ans?.matchingAnswer ?? null,
+          orderingAnswer: ans?.orderingAnswer ?? null,
+          earnedMarks: evalRes.earnedMarks,
+          maxMarks: marksPerQuestion,
+          isCorrect: evalRes.isSubjective ? false : evalRes.isCorrect,
+          gradingStatus: evalRes.isSubjective ? "PENDING_TEACHER" : "AUTO_GRADED",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      });
+    }
+    if (onBeforeCommit) {
+      await onBeforeCommit();
+    }
+    earnedMarks = Math.round(earnedMarks * 100) / 100;
+    const percentage = totalMarks > 0 ? Math.round(earnedMarks / totalMarks * 100) : 0;
+    const passed = percentage >= (attempt.passingScore || 50);
+    const gradingStatus = pendingSubjectiveCount > 0 ? "PENDING_TEACHER" : "AUTO_GRADED";
+    const updateData = {
+      status: "submitted",
+      gradingStatus,
+      submittedAt: nowIso,
+      ...gradingStatus === "AUTO_GRADED" ? { gradedAt: nowIso } : {},
+      correctAnswers: correct,
+      wrongAnswers: wrong,
+      skippedQuestions: skipped,
+      earnedMarks,
+      percentage,
+      passed,
+      lastGradingError: null,
+      updatedAt: nowIso
+    };
+    await db2.runTransaction(async (tx) => {
+      const currentDoc = await tx.get(attemptRef);
+      if (!currentDoc.exists) {
+        throw { status: 404, code: "ATTEMPT_NOT_FOUND", message: "Attempt not found" };
+      }
+      if (currentDoc.data().status !== "grading") {
+        throw {
+          status: 409,
+          code: "ATTEMPT_ALREADY_FINALIZED",
+          message: "Attempt state changed before grading commit."
+        };
+      }
+      for (const w of pendingAnswerWrites) {
+        tx.set(db2.collection("studentAnswers").doc(w.id), w.data, { merge: true });
+      }
+      tx.update(attemptRef, updateData);
+    });
+    return { ok: true, attempt: { ...attempt, ...updateData } };
+  } catch (err) {
+    if (err?.status === 409 || err?.status === 404) {
+      return {
+        ok: false,
+        status: err.status,
+        code: err.code || "ATTEMPT_STATE_CHANGED",
+        error: err.message || "\u062A\u063A\u064A\u0631\u062A \u062D\u0627\u0644\u0629 \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u0648\u0627\u062C\u0628 \u0642\u0628\u0644 \u062D\u0641\u0638 \u0627\u0644\u0646\u062A\u064A\u062C\u0629."
+      };
+    }
+    const detail = String(err?.message || err || "Unknown grading error").slice(0, 240);
+    if (lockedInGrading) {
+      await db2.runTransaction(async (tx) => {
+        const cur = await tx.get(attemptRef);
+        if (cur.exists && cur.data().status === "grading") {
+          tx.update(attemptRef, {
+            status: "grading_failed",
+            lastGradingError: detail,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+        }
+      }).catch(() => {
+      });
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "ASSIGNMENT_GRADING_INCOMPLETE_RETRYABLE",
+      error: "\u062A\u0639\u0630\u0631 \u0625\u0643\u0645\u0627\u0644 \u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0627\u062C\u0628 \u062D\u0627\u0644\u064A\u0627\u064B\u061B \u062A\u0645 \u062D\u0641\u0638 \u0625\u062C\u0627\u0628\u0627\u062A\u0643 \u0648\u064A\u0645\u0643\u0646\u0643 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0623\u0645\u0627\u0646.",
+      detail
+    };
+  }
+}
+async function loadAuthorizedAssignmentQuestions(params) {
+  const { db: db2, assignmentId, uid, isStaff } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const assignmentDoc = await db2.collection("assignments").doc(assignmentId).get();
+  if (!assignmentDoc.exists) {
+    return { ok: false, status: 404, code: "ASSIGNMENT_NOT_FOUND", error: "Assignment not found" };
+  }
+  const assignment = assignmentDoc.data();
+  if (!isStaff) {
+    if (assignment.status !== "published" && assignment.status !== "closed") {
+      return {
+        ok: false,
+        status: 403,
+        code: "ASSIGNMENT_UNAVAILABLE",
+        error: "\u0647\u0630\u0627 \u0627\u0644\u0648\u0627\u062C\u0628 \u063A\u064A\u0631 \u0645\u0646\u0634\u0648\u0631 \u0623\u0648 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u062D\u0627\u0644\u064A\u0627\u064B."
+      };
+    }
+    const [attemptsSnap, targetsSnap, studentDoc] = await Promise.all([
+      db2.collection("assignmentAttempts").where("assignmentId", "==", assignmentId).where("studentId", "==", uid).get(),
+      db2.collection("assignmentTargets").where("assignmentId", "==", assignmentId).get(),
+      db2.collection("students").doc(uid).get()
+    ]);
+    const hasAttempt = Array.isArray(attemptsSnap.docs) && attemptsSnap.docs.length > 0;
+    const student = studentDoc.exists ? studentDoc.data() : {};
+    const groupId = student.groupId || null;
+    const year = student.academicYear || student.grade || null;
+    const isTargeted = (targetsSnap.docs || []).some((d) => {
+      const t = d.data();
+      return t.targetType === "all" || t.targetType === "student" && t.targetId === uid || t.targetType === "group" && Boolean(groupId) && t.targetId === groupId || t.targetType === "academicYear" && Boolean(year) && t.targetId === year;
+    });
+    if (!hasAttempt && !isTargeted) {
+      return {
+        ok: false,
+        status: 403,
+        code: "ASSIGNMENT_ACCESS_DENIED",
+        error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0623\u0633\u0626\u0644\u0629 \u0647\u0630\u0627 \u0627\u0644\u0648\u0627\u062C\u0628."
+      };
+    }
+    if (!hasAttempt && !isAssignmentWindowOpen(assignment, nowMs)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "ASSIGNMENT_WINDOW_CLOSED",
+        error: "\u0647\u0630\u0627 \u0627\u0644\u0648\u0627\u062C\u0628 \u062E\u0627\u0631\u062C \u0646\u0627\u0641\u0630\u0629 \u0627\u0644\u0625\u062A\u0627\u062D\u0629 \u0627\u0644\u0632\u0645\u0646\u064A\u0629 \u062D\u0627\u0644\u064A\u0627\u064B."
+      };
+    }
+  }
+  const qIds = Array.isArray(assignment.questionIds) ? assignment.questionIds : [];
+  const result = [];
+  for (const qId of qIds) {
+    const questionDoc = await db2.collection("questionBank").doc(qId).get();
+    if (!questionDoc.exists) continue;
+    const q = { id: questionDoc.id, ...questionDoc.data() };
+    if (!isStaff && q.status !== "published") continue;
+    result.push(stripSensitiveQuestionFields(q, assignmentId + "_" + uid, false));
+  }
+  return { ok: true, questions: result };
 }
 function gradeObjectiveQuestion(q, ans, maxMarks) {
   if (isSubjectiveType(q)) {
@@ -13730,249 +14413,30 @@ gradingRouter.post("/exams/:attemptId/submit", authenticateFirebaseUser, async (
   if (!adminDb) {
     return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
   }
-  try {
-    const { attemptId } = req.params;
-    const { answers, durationSeconds } = req.body;
-    const uid = req.user.uid;
-    const email = req.user.email;
-    if (!Array.isArray(answers)) {
-      return res.status(400).json({ error: "Invalid answers format" });
-    }
-    const attemptRef = adminDb.collection("attempts").doc(attemptId);
-    const attempt = await adminDb.runTransaction(async (tx) => {
-      const attemptDoc = await tx.get(attemptRef);
-      if (!attemptDoc.exists) {
-        throw { status: 404, message: "Attempt not found" };
-      }
-      const data = attemptDoc.data();
-      if (data.studentId !== uid) {
-        throw { status: 403, message: "Permission denied. Attempt does not belong to user." };
-      }
-      if (data.status !== "in_progress") {
-        throw { status: 400, message: "Attempt is already submitted or graded." };
-      }
-      tx.update(attemptRef, {
-        status: "submitted",
-        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      return data;
-    });
-    const [examDoc, examQuestionsSnap, existingSubmissionsSnap] = await Promise.all([
-      adminDb.collection("exams").doc(attempt.examId).get(),
-      adminDb.collection("examQuestions").where("examId", "==", attempt.examId).get(),
-      adminDb.collection("studentSubmissions").where("examAttemptId", "==", attemptId).get()
-    ]);
-    const exam = examDoc.exists ? examDoc.data() : {};
-    const passingScore = exam.passingScore || attempt.passingScore || 50;
-    const submissionByQuestion = /* @__PURE__ */ new Map();
-    existingSubmissionsSnap.docs.forEach((d) => {
-      const sd = d.data();
-      if (sd.questionId) submissionByQuestion.set(sd.questionId, d.id);
-    });
-    let correct = 0;
-    let wrong = 0;
-    let skipped = 0;
-    let answeredQuestions = 0;
-    let earnedMarks = 0;
-    let computedTotalMarks = 0;
-    let pendingSubjectiveCount = 0;
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const batch = adminDb.batch();
-    const affectedTopics = /* @__PURE__ */ new Set();
-    for (const eqDoc of examQuestionsSnap.docs) {
-      const eqData = eqDoc.data();
-      const questionDoc = await adminDb.collection("questionBank").doc(eqData.questionId).get();
-      if (!questionDoc.exists) continue;
-      const q = { id: questionDoc.id, ...questionDoc.data() };
-      const maxMarks = Number(eqData.marks || q.defaultMarks || 10);
-      computedTotalMarks += maxMarks;
-      const ans = answers.find((a) => a.questionId === q.id);
-      const linkedSubId = ans?.submissionId || submissionByQuestion.get(q.id) || null;
-      if (linkedSubId && ans) {
-        ans.submissionId = linkedSubId;
-      }
-      const evalRes = gradeObjectiveQuestion(q, ans, maxMarks);
-      if (!evalRes.isSkipped) {
-        answeredQuestions++;
-      } else {
-        skipped++;
-      }
-      if (evalRes.isSubjective) {
-        pendingSubjectiveCount++;
-      } else if (!evalRes.isSkipped) {
-        if (evalRes.isCorrect) correct++;
-        else wrong++;
-      }
-      earnedMarks += evalRes.earnedMarks;
-      const saRef = adminDb.collection("studentAnswers").doc(`${attemptId}_${q.id}`);
-      batch.set(saRef, {
-        id: `${attemptId}_${q.id}`,
-        attemptId,
-        examId: attempt.examId,
-        studentId: uid,
-        questionId: q.id,
-        selectedAnswer: ans?.selectedAnswer ?? null,
-        textAnswer: ans?.textAnswer ?? null,
-        matchingAnswer: ans?.matchingAnswer ?? null,
-        orderingAnswer: Array.isArray(ans?.orderingAnswer) ? ans.orderingAnswer : null,
-        imageUrls: Array.isArray(ans?.imageUrls) ? ans.imageUrls : null,
-        submissionId: linkedSubId,
-        isCorrect: evalRes.isSubjective ? false : evalRes.isCorrect,
-        earnedMarks: evalRes.earnedMarks,
-        maxMarks,
-        gradingStatus: evalRes.isSubjective ? "PENDING_TEACHER" : "AUTO_GRADED",
-        timeSpentSeconds: Number(ans?.timeSpentSeconds || 0),
-        answeredAt: ans?.answeredAt || nowIso,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      }, { merge: true });
-      if (!evalRes.isSubjective && !evalRes.isSkipped) {
-        const topic = q.topic || "\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0639\u0627\u0645";
-        const topicId = q.topic || "general";
-        const chapterId = q.chapterId || exam.chapterId || "";
-        affectedTopics.add({ topic, chapterId });
-        const qaRef = adminDb.collection("questionAttempts").doc(`${uid}_${q.id}`);
-        batch.set(qaRef, {
-          id: `${uid}_${q.id}`,
-          studentId: uid,
-          questionId: q.id,
-          examAttemptId: attemptId,
-          isCorrect: evalRes.isCorrect,
-          userAnswer: ans?.matchingAnswer ? JSON.stringify(ans.matchingAnswer) : ans?.orderingAnswer ? ans.orderingAnswer : ans?.selectedAnswer ?? ans?.textAnswer ?? "",
-          earnedMarks: evalRes.earnedMarks,
-          maxMarks,
-          topic,
-          topicId,
-          chapterId,
-          attemptType: "EXAM_AUTO",
-          timeSpent: Number(ans?.timeSpentSeconds || 0),
-          createdAt: nowIso,
-          updatedAt: nowIso
-        }, { merge: true });
-        if (!evalRes.isCorrect) {
-          const mistakeRef = adminDb.collection("studentMistakes").doc(`${uid}_${q.id}`);
-          batch.set(mistakeRef, {
-            id: `${uid}_${q.id}`,
-            studentId: uid,
-            questionId: q.id,
-            questionText: q.questionText || "",
-            options: q.options || [],
-            userAnswer: ans?.matchingAnswer ? JSON.stringify(ans.matchingAnswer) : ans?.orderingAnswer ? ans.orderingAnswer : ans?.selectedAnswer ?? ans?.textAnswer ?? "",
-            correctAnswer: q.correctAnswer ?? q.orderingItems ?? "",
-            topic,
-            topicId,
-            chapterId,
-            lessonId: q.lessonId || exam.lessonId || "",
-            mistakeCategory: "Conceptual",
-            source: "AI_SUGGESTED",
-            teacherVerified: false,
-            earnedMarks: evalRes.earnedMarks,
-            maxMarks,
-            diagnosis: `\u0625\u062C\u0627\u0628\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0623\u0648 \u062E\u0627\u0637\u0626\u0629 \u0641\u064A \u0627\u0645\u062A\u062D\u0627\u0646 "${exam.title || "\u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646"}"`,
-            remediation: q.explanation || q.solution || "\u0631\u0627\u062C\u0639 \u062E\u0637\u0648\u0627\u062A \u0627\u0644\u062D\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A \u0644\u0647\u0630\u0627 \u0627\u0644\u0633\u0624\u0627\u0644.",
-            resolved: false,
-            attemptCount: 1,
-            lastAttemptedAt: nowIso,
-            createdAt: nowIso,
-            updatedAt: nowIso
-          }, { merge: true });
-        }
-      }
-    }
-    const totalMarks = computedTotalMarks > 0 ? computedTotalMarks : attempt.totalMarks || 100;
-    earnedMarks = Math.round(earnedMarks * 100) / 100;
-    const percentage = totalMarks > 0 ? Math.round(earnedMarks / totalMarks * 100) : 0;
-    const passed = percentage >= passingScore;
-    const gradingStatus = pendingSubjectiveCount > 0 ? "PENDING_TEACHER" : "AUTO_GRADED";
-    const updateData = {
-      status: "submitted",
-      gradingStatus,
-      submittedAt: nowIso,
-      durationSeconds: typeof durationSeconds === "number" ? durationSeconds : attempt.durationSeconds || 0,
-      answeredQuestions,
-      correctAnswers: correct,
-      wrongAnswers: wrong,
-      skippedQuestions: skipped,
-      earnedMarks,
-      totalMarks,
-      percentage,
-      passed,
-      passingScore,
-      chapterId: exam.chapterId || attempt.chapterId || "",
-      subjectId: exam.subjectId || attempt.subjectId || "",
-      updatedAt: nowIso
-    };
-    batch.update(attemptRef, updateData);
-    const statsRef = adminDb.collection("studentStats").doc(uid);
-    const statsDoc = await statsRef.get();
-    const curStats = statsDoc.exists ? statsDoc.data() : {
-      id: uid,
-      questionsAnswered: 0,
-      correctAnswers: 0,
-      wrongAnswers: 0,
-      successRate: 0,
-      timeSpent: 0,
-      weakChapters: {},
-      weakTopics: {},
-      weakDifficulties: { easy: 0, medium: 0, hard: 0, very_hard: 0 }
-    };
-    const nextTotalQ = (curStats.questionsAnswered || 0) + correct + wrong;
-    const nextCorrect = (curStats.correctAnswers || 0) + correct;
-    const nextWrong = (curStats.wrongAnswers || 0) + wrong;
-    batch.set(statsRef, {
-      ...curStats,
-      id: uid,
-      questionsAnswered: nextTotalQ,
-      correctAnswers: nextCorrect,
-      wrongAnswers: nextWrong,
-      successRate: nextTotalQ > 0 ? Math.round(nextCorrect / nextTotalQ * 100) : 0,
-      lastStudyDate: nowIso
-    }, { merge: true });
-    const auditRef = adminDb.collection("auditLogs").doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      actorUid: uid,
-      actorId: uid,
-      actorName: email || uid,
-      actorRole: "student",
-      action: "SUBMIT_EXAM_ATTEMPT",
-      targetType: "EXAM_ATTEMPT",
-      targetId: attemptId,
-      details: {
-        examId: attempt.examId,
-        earnedMarks,
-        totalMarks,
-        percentage,
-        gradingStatus
-      },
-      createdAt: nowIso,
-      timestamp: nowIso
-    });
-    await batch.commit();
-    for (const item of affectedTopics) {
-      updateTopicMasteryServer(uid, item.topic, item.topic, item.chapterId).catch(() => {
-      });
-    }
-    if (gradingStatus === "AUTO_GRADED") {
-      notifyExamResultPublished({
-        studentId: uid,
-        examId: attempt.examId,
-        examTitle: exam.title || "\u0627\u0645\u062A\u062D\u0627\u0646",
-        attemptId,
-        earnedMarks,
-        totalMarks,
-        percentage,
-        passed
-      }).catch((nErr) => console.warn("Smart notif error:", nErr));
-    }
-    return res.json({ success: true, attempt: { ...attempt, ...updateData } });
-  } catch (error) {
-    if (error?.status) {
-      return res.status(error.status).json({ error: error.message });
-    }
-    console.error("Error grading exam:", error);
-    return res.status(500).json({ error: "\u062D\u062F\u062B \u062E\u0637\u0623 \u0623\u062B\u0646\u0627\u0621 \u062A\u0633\u0644\u064A\u0645 \u0648\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0627\u0645\u062A\u062D\u0627\u0646." });
+  const { attemptId } = req.params;
+  const { answers, durationSeconds } = req.body;
+  const uid = req.user.uid;
+  const email = req.user.email;
+  if (!Array.isArray(answers)) {
+    return res.status(400).json({ error: "Invalid answers format" });
   }
+  const result = await executeExamSubmission({
+    db: adminDb,
+    attemptId,
+    answers,
+    durationSeconds,
+    uid,
+    email
+  });
+  if (result.ok === false) {
+    return res.status(result.status).json({
+      code: result.code,
+      error: result.error,
+      ...result.detail ? { detail: result.detail } : {},
+      ...result.attempt ? { attempt: result.attempt } : {}
+    });
+  }
+  return res.json({ success: true, attempt: result.attempt });
 });
 gradingRouter.get("/exams/:examId/results/:attemptId", authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
@@ -14475,87 +14939,27 @@ gradingRouter.post("/assignments/:attemptId/submit", authenticateFirebaseUser, a
   if (!adminDb) {
     return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
   }
-  try {
-    const { attemptId } = req.params;
-    const { answers } = req.body;
-    const uid = req.user.uid;
-    if (!Array.isArray(answers)) {
-      return res.status(400).json({ error: "Invalid answers format" });
-    }
-    const attemptRef = adminDb.collection("assignmentAttempts").doc(attemptId);
-    const attemptDoc = await attemptRef.get();
-    if (!attemptDoc.exists) {
-      return res.status(404).json({ error: "Attempt not found" });
-    }
-    const attempt = attemptDoc.data();
-    if (attempt.studentId !== uid) {
-      return res.status(403).json({ error: "Permission denied. Attempt does not belong to user." });
-    }
-    if (attempt.status !== "in_progress") {
-      return res.status(400).json({ error: "Attempt is already submitted or graded." });
-    }
-    const assignmentDoc = await adminDb.collection("assignments").doc(attempt.assignmentId).get();
-    if (!assignmentDoc.exists) return res.status(404).json({ error: "Assignment not found" });
-    const assignment = assignmentDoc.data();
-    const qIds = assignment.questionIds || [];
-    let correct = 0;
-    let wrong = 0;
-    let skipped = 0;
-    let earnedMarks = 0;
-    const totalMarks = assignment.totalMarks || 0;
-    const marksPerQuestion = totalMarks > 0 && qIds.length > 0 ? totalMarks / qIds.length : 1;
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const batch = adminDb.batch();
-    for (const qId of qIds) {
-      const questionDoc = await adminDb.collection("questionBank").doc(qId).get();
-      if (!questionDoc.exists) continue;
-      const q = { id: questionDoc.id, ...questionDoc.data() };
-      const ans = answers.find((a) => a.questionId === q.id);
-      const evalRes = gradeObjectiveQuestion(q, ans, marksPerQuestion);
-      if (evalRes.isSkipped) skipped++;
-      else if (!evalRes.isSubjective) {
-        if (evalRes.isCorrect) correct++;
-        else wrong++;
-      }
-      earnedMarks += evalRes.earnedMarks;
-      const saRef = adminDb.collection("studentAnswers").doc(`${attemptId}_${q.id}`);
-      batch.set(saRef, {
-        id: `${attemptId}_${q.id}`,
-        attemptId,
-        studentId: uid,
-        questionId: q.id,
-        selectedAnswer: ans?.selectedAnswer || null,
-        textAnswer: ans?.textAnswer || null,
-        matchingAnswer: ans?.matchingAnswer || null,
-        orderingAnswer: ans?.orderingAnswer || null,
-        earnedMarks: evalRes.earnedMarks,
-        maxMarks: marksPerQuestion,
-        isCorrect: evalRes.isCorrect,
-        gradingStatus: evalRes.isSubjective ? "PENDING_TEACHER" : "AUTO_GRADED",
-        createdAt: nowIso,
-        updatedAt: nowIso
-      }, { merge: true });
-    }
-    const percentage = totalMarks > 0 ? Math.round(earnedMarks / totalMarks * 100) : 0;
-    const passed = percentage >= (attempt.passingScore || 50);
-    const updateData = {
-      status: "submitted",
-      submittedAt: nowIso,
-      correctAnswers: correct,
-      wrongAnswers: wrong,
-      skippedQuestions: skipped,
-      earnedMarks,
-      percentage,
-      passed,
-      updatedAt: nowIso
-    };
-    batch.update(attemptRef, updateData);
-    await batch.commit();
-    return res.json({ success: true, attempt: { ...attempt, ...updateData } });
-  } catch (error) {
-    console.error("Error grading assignment:", error);
-    return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u0633\u0644\u064A\u0645 \u0648\u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0648\u0627\u062C\u0628 \u062D\u0627\u0644\u064A\u0627\u064B." });
+  const { attemptId } = req.params;
+  const { answers } = req.body;
+  const uid = req.user.uid;
+  if (!Array.isArray(answers)) {
+    return res.status(400).json({ error: "Invalid answers format" });
   }
+  const result = await executeAssignmentSubmission({
+    db: adminDb,
+    attemptId,
+    answers,
+    uid
+  });
+  if (result.ok === false) {
+    return res.status(result.status).json({
+      code: result.code,
+      error: result.error,
+      ...result.detail ? { detail: result.detail } : {},
+      ...result.attempt ? { attempt: result.attempt } : {}
+    });
+  }
+  return res.json({ success: true, attempt: result.attempt });
 });
 gradingRouter.get("/assignments/:assignmentId/questions", authenticateFirebaseUser, async (req, res) => {
   if (!adminDb) {
@@ -14567,18 +14971,19 @@ gradingRouter.get("/assignments/:assignmentId/questions", authenticateFirebaseUs
     const email = req.user.email;
     const emailVerified = req.user.email_verified === true;
     const staff = await isStaffUser2(uid, email, emailVerified);
-    const assignmentDoc = await adminDb.collection("assignments").doc(assignmentId).get();
-    if (!assignmentDoc.exists) return res.status(404).json({ error: "Assignment not found" });
-    const qIds = assignmentDoc.data().questionIds || [];
-    const result = [];
-    for (const qId of qIds) {
-      const questionDoc = await adminDb.collection("questionBank").doc(qId).get();
-      if (!questionDoc.exists) continue;
-      const q = { id: questionDoc.id, ...questionDoc.data() };
-      if (!staff && q.status !== "published") continue;
-      result.push(stripSensitiveQuestionFields(q, assignmentId + "_" + uid, false));
+    const result = await loadAuthorizedAssignmentQuestions({
+      db: adminDb,
+      assignmentId,
+      uid,
+      isStaff: staff
+    });
+    if (result.ok === false) {
+      return res.status(result.status).json({
+        code: result.code,
+        error: result.error
+      });
     }
-    return res.json(result);
+    return res.json(result.questions);
   } catch (error) {
     console.error("Error fetching assignment questions:", error);
     return res.status(500).json({ error: "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0627\u062C\u0628 \u062D\u0627\u0644\u064A\u0627\u064B." });
@@ -30432,9 +30837,21 @@ async function verifySolutionWithCas(params) {
   const remoteUrl = resolveCasVerifyUrl();
   if (remoteUrl) {
     try {
+      const headers = {
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      };
+      const internalSecret = String(process.env.CAS_INTERNAL_SECRET || "").trim();
+      if (internalSecret) {
+        headers["X-Miyar-Internal-Secret"] = internalSecret;
+      }
+      const forwardedAuth = String(params.authHeader || "").trim();
+      if (forwardedAuth && forwardedAuth.startsWith("Bearer ")) {
+        headers.Authorization = forwardedAuth;
+      }
       const response = await fetch(remoteUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers,
         body: JSON.stringify({
           steps: params.steps,
           rootsChecks: params.rootsChecks || [],
@@ -31424,7 +31841,8 @@ cortexIngestionRouter.post(
             sympyExpr: st.sympyExpr || null
           })),
           rootsChecks: sol.rootsChecks,
-          polarChecks: sol.polarChecks
+          polarChecks: sol.polarChecks,
+          authHeader: req.headers.authorization
         });
         if (casResult.overallStatus === "verified") verifiedCount++;
         else if (casResult.overallStatus === "flagged") flaggedCount++;
@@ -31585,7 +32003,8 @@ cortexIngestionRouter.post(
           sympyExpr: st.sympy_expr || st.sympyExpr || null
         })),
         rootsChecks: Array.isArray(req.body?.rootsChecks) ? req.body.rootsChecks : void 0,
-        polarChecks: Array.isArray(req.body?.polarChecks) ? req.body.polarChecks : void 0
+        polarChecks: Array.isArray(req.body?.polarChecks) ? req.body.polarChecks : void 0,
+        authHeader: req.headers.authorization
       });
       const { error: updErr } = await supabase.from("exercise_solutions").update({
         steps: incomingSteps,
@@ -31857,7 +32276,8 @@ async function runCasGateForAnswer(params) {
   const eqs = extractEquationsFromAnswer(params.answerMarkdown);
   return verifySolutionWithCas({
     domainProfile: params.domainProfile,
-    steps: eqs
+    steps: eqs,
+    authHeader: params.authHeader
   });
 }
 async function persistQaMemoryEntry(supabase, params) {
@@ -32209,7 +32629,11 @@ ${question}`;
         res.end();
         return;
       }
-      let casResult = await runCasGateForAnswer({ domainProfile, answerMarkdown: fullAnswer });
+      let casResult = await runCasGateForAnswer({
+        domainProfile,
+        answerMarkdown: fullAnswer,
+        authHeader: req.headers.authorization
+      });
       if (!socraticMode && domainProfile === "stem_math" && casResult.overallStatus === "flagged") {
         const failedReasons = casResult.diagnostics.filter((d) => !d.ok || d.status === "failed" || d.status === "flagged").map((d) => d.message).join("\n- ");
         try {
@@ -32229,7 +32653,11 @@ ${question}`;
           );
           const corrected = retry.text?.trim();
           if (corrected) {
-            const retryCas = await runCasGateForAnswer({ domainProfile, answerMarkdown: corrected });
+            const retryCas = await runCasGateForAnswer({
+              domainProfile,
+              answerMarkdown: corrected,
+              authHeader: req.headers.authorization
+            });
             if (retryCas.overallStatus !== "flagged") {
               fullAnswer = corrected;
               casResult = retryCas;
@@ -40751,29 +41179,41 @@ function createApp() {
   app2.use("/api/cortex", cortexIngestionRouter);
   app2.use("/api/cortex", cortexRouter);
   app2.get("/api/health", (_req, res) => {
-    const adminDiag = getAdminDiagnostics();
     res.json({
-      status: "ok",
-      message: "API is running",
-      firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== "none"),
-      hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || "").trim()),
-      nodeVersion: process.version,
-      firebase: {
-        credentialSource: adminDiag.credentialSource,
-        hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
-        serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
-        hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
-        splitEnvParsed: adminDiag.splitEnvParsed,
-        projectId: adminDiag.projectId,
-        projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
-        databaseId: adminDiag.databaseId,
-        authReady: adminDiag.authInitialized,
-        dbReady: adminDiag.dbInitialized,
-        preferRest: adminDiag.preferRest,
-        ...adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}
-      }
+      ok: true,
+      status: "healthy",
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
+  app2.get(
+    "/api/admin/health/diagnostics",
+    authenticatePlatformUser,
+    requirePlatformRoles(["admin", "super_admin"]),
+    (_req, res) => {
+      const adminDiag = getAdminDiagnostics();
+      res.json({
+        status: "ok",
+        message: "API is running",
+        firebaseAdminReady: Boolean(adminAuth && adminDb && adminDiag.credentialSource !== "none"),
+        hasSuperAdminConfig: Boolean(String(process.env.SUPER_ADMIN_EMAILS || "").trim()),
+        nodeVersion: process.version,
+        firebase: {
+          credentialSource: adminDiag.credentialSource,
+          hasServiceAccountJsonEnv: adminDiag.hasServiceAccountJsonEnv,
+          serviceAccountJsonParsed: adminDiag.serviceAccountJsonParsed,
+          hasSplitEnv: adminDiag.hasSplitClientEmailEnv && adminDiag.hasSplitPrivateKeyEnv,
+          splitEnvParsed: adminDiag.splitEnvParsed,
+          projectId: adminDiag.projectId,
+          projectIdMatchesConfig: adminDiag.projectIdMatchesConfig,
+          databaseId: adminDiag.databaseId,
+          authReady: adminDiag.authInitialized,
+          dbReady: adminDiag.dbInitialized,
+          preferRest: adminDiag.preferRest,
+          ...adminDiag.initErrorCode ? { initErrorCode: adminDiag.initErrorCode } : {}
+        }
+      });
+    }
+  );
   app2.post(
     "/api/sheets/import",
     authenticateFirebaseUser,
