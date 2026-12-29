@@ -65,6 +65,7 @@ export const ar = {
     flashcardsSub: 'قبل الامتحان بـ5 د',
     adaptivePractice: 'التدريب التكيفي',
     mistakes: 'دفتر أخطائي',
+    decisionCheck: 'فاحص الحل السريع',
     mistakesShort: 'دفتر الأخطاء',
     exams: 'الامتحانات',
     assignments: 'الواجبات',

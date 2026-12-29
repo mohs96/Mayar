@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   Ban,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   Crown,
   Download,
@@ -79,6 +81,7 @@ export function AdminSubscriptionsPage() {
   const [genBatchLabel, setGenBatchLabel] = useState('');
   const [genExpiresAt, setGenExpiresAt] = useState('');
   const [genBusy, setGenBusy] = useState(false);
+  const [copiedVoucherCode, setCopiedVoucherCode] = useState<string | null>(null);
 
   // Tab 3: Payments
   const [payments, setPayments] = useState<PaymentTransaction[]>([]);
@@ -272,6 +275,13 @@ export function AdminSubscriptionsPage() {
     } catch (err: any) {
       showToast('err', err?.message || 'تعذر إيقاف الكود.');
     }
+  };
+
+  const handleCopyVoucher = (code: string) => {
+    navigator.clipboard?.writeText(code).then(() => {
+      setCopiedVoucherCode(code);
+      setTimeout(() => setCopiedVoucherCode((prev) => (prev === code ? null : prev)), 1800);
+    });
   };
 
   const handleApprovePayment = async (tx: PaymentTransaction) => {
@@ -726,7 +736,22 @@ export function AdminSubscriptionsPage() {
                     {vouchers.map((v) => (
                       <tr key={v.code}>
                         <td dir="ltr" className="py-3 font-mono font-bold text-[#231B42]">
-                          {v.code}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{v.code}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyVoucher(v.code)}
+                              title="نسخ الكود"
+                              aria-label={`نسخ الكود ${v.code}`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#E5E3F0] bg-[#FAF9FE] text-[#4D3C82] hover:bg-[#EAE6F7] cursor-pointer"
+                            >
+                              {copiedVoucherCode === v.code ? (
+                                <Check className="h-3.5 w-3.5 text-[#1C5D3B]" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 text-[#5E5875]">
                           <div className="font-bold text-[#352C59]">{v.plan_name_ar || v.plan_id}</div>

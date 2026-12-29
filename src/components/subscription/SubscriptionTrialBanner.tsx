@@ -17,7 +17,7 @@ export function SubscriptionTrialBanner() {
     fetchMySubscription()
       .then((res) => setEntitlement(res.entitlement))
       .catch(() => {
-        // Silent if Supabase migration 0012 isn't applied yet
+        // Silent banner failure when offline or unauthenticated
       });
   };
 

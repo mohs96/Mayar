@@ -28,6 +28,7 @@ import { studyOsRouter } from './routes/studyOs';
 import { activeThinkingRouter } from './routes/activeThinking';
 import { rescueAndExamRouter } from './routes/rescueAndExam';
 import { focusAndAudioRouter } from './routes/focusAndAudio';
+import { decisionsRouter } from './routes/decisions';
 import { recordPlatformIncident } from './lib/errorTelemetry';
 import {
   getLiveTranslateWsUrl,
@@ -90,8 +91,8 @@ export function createApp(): express.Express {
   app.use('/api/uploads', uploadsRouter);
   app.use('/api/educational-files', educationalFilesRouter);
 
-  // Global JSON body parser & sanitization BEFORE all JSON-consuming routers (including curriculum-structurer)
-  app.use(express.json({ limit: process.env.VERCEL ? '4mb' : '35mb' }));
+  // Global JSON body parser & sanitization BEFORE all JSON-consuming routers (including curriculum-structurer and hybrid-ingestion)
+  app.use(express.json({ limit: process.env.VERCEL ? '10mb' : '35mb' }));
   app.use('/api', (req, res, next) => {
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (ct.includes('multipart/form-data') || ct.includes('application/octet-stream')) {
@@ -119,6 +120,7 @@ export function createApp(): express.Express {
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/student-curriculum', studentCurriculumRouter);
   app.use('/api/subscriptions', subscriptionsRouter);
+  app.use('/api/decisions', aiEndpointLimiter, decisionsRouter);
 
   // Apply AI rate limiter strictly to actual AI generation endpoints (NOT /ingest/* or /audit/* or metadata routes)
   app.post('/api/cortex/reason', aiEndpointLimiter);
@@ -264,15 +266,24 @@ export function createApp(): express.Express {
           message: err?.message || 'Internal server error',
         });
       }
+      if (err?.type === 'entity.too.large' || status === 413) {
+        return res.status(413).json({
+          ok: false,
+          error: 'حجم الطلب يتجاوز الحد المسموح به (10 MB). جرّب تقليل عدد الصفحات في الدفعة إلى صفحة واحدة.',
+          code: 'PAYLOAD_TOO_LARGE',
+        });
+      }
       const isJsonSyntaxError =
         err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400);
       if (isJsonSyntaxError) {
         return res.status(400).json({
+          ok: false,
           error: 'صيغة بيانات JSON المرسلة غير صالحة.',
           code: 'JSON_SYNTAX_ERROR',
         });
       }
       return res.status(status).json({
+        ok: false,
         error:
           status >= 500
             ? 'حدث خطأ داخلي في الخادم، يرجى المحاولة لاحقاً.'

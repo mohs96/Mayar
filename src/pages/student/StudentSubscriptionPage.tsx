@@ -36,6 +36,18 @@ import { uploadReceiptToSupabase } from '../../services/unifiedUploadService';
 
 type CheckoutTab = 'zaincash' | 'card' | 'voucher';
 
+function normalizeCodeInput(raw: string): string {
+  const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+  const persian = '۰۱۲۳۴۵۶۷۸۹';
+  return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[٠-٩]/g, (d) => String(arabicIndic.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(persian.indexOf(d)))
+    .replace(/[‐‑‒–—―−ـ]/g, '-')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
 export function StudentSubscriptionPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<MySubscriptionResponse | null>(null);
@@ -45,7 +57,7 @@ export function StudentSubscriptionPage() {
   // Quick voucher redemption box
   const [quickCode, setQuickCode] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
-  const [quickMsg, setQuickMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [quickMsg, setQuickMsg] = useState<{ type: 'ok' | 'err'; text: string; detail?: string } | null>(null);
 
   // Checkout Drawer
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
@@ -89,7 +101,7 @@ export function StudentSubscriptionPage() {
 
   const handleQuickRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = quickCode.trim().toUpperCase();
+    const cleaned = normalizeCodeInput(quickCode);
     if (!cleaned) {
       setQuickMsg({ type: 'err', text: 'يرجى إدخال كود تفعيل الاشتراك.' });
       return;
@@ -106,13 +118,22 @@ export function StudentSubscriptionPage() {
     try {
       const res = await redeemSubscriptionVoucher(cleaned);
       setQuickCode('');
+      if (res.entitlement) {
+        setData((prev) => (prev ? { ...prev, entitlement: res.entitlement } : prev));
+      }
+      const planName = res.redemption?.plan_name_ar || res.plan?.name_ar || res.entitlement.planNameAr || 'باقة مِعيار';
+      const durationDays = res.redemption?.duration_days ?? res.plan?.duration_days ?? res.entitlement.paidDaysRemaining;
       setQuickMsg({
         type: 'ok',
-        text: `تم تفعيل ${res.redemption.plan_name_ar} بنجاح لمدة ${res.redemption.duration_days} يوماً!`,
+        text: `تم تفعيل ${planName} بنجاح لمدة ${durationDays} يوماً!`,
       });
       await loadData();
     } catch (err: any) {
-      setQuickMsg({ type: 'err', text: err?.message || 'تعذر تفعيل الكود.' });
+      const detail =
+        err?.status >= 500 && (err?.pgCode || err?.detail)
+          ? [err.pgCode ? `رمز: ${err.pgCode}` : '', err.detail || ''].filter(Boolean).join(' — ')
+          : undefined;
+      setQuickMsg({ type: 'err', text: err?.message || 'تعذر تفعيل الكود.', detail });
     } finally {
       setQuickBusy(false);
     }
@@ -388,7 +409,12 @@ export function StudentSubscriptionPage() {
                 : 'bg-[#FDF2F0] text-[#9A3C2E]'
             }`}
           >
-            {quickMsg.text}
+            <div>{quickMsg.text}</div>
+            {quickMsg.detail ? (
+              <div dir="ltr" className="mt-1 font-mono text-[11px] font-normal opacity-80">
+                {quickMsg.detail}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -838,7 +864,10 @@ export function StudentSubscriptionPage() {
                     type="text"
                     dir="ltr"
                     value={quickCode}
-                    onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      setQuickCode(e.target.value.toUpperCase());
+                      setQuickMsg(null);
+                    }}
                     placeholder="SUB-S120-XXXX-XXXX"
                     className="w-full rounded-xl border border-[#D8D4E8] bg-white px-4 py-3 text-center font-mono text-base font-bold tracking-wider text-[#231B42] focus:border-[#4D3C82] focus:outline-none"
                   />
@@ -886,7 +915,12 @@ export function StudentSubscriptionPage() {
                     : 'border border-[#E8C5BF] bg-[#FDF2F0] text-[#9A3C2E]'
                 }`}
               >
-                {quickMsg.text}
+                <div>{quickMsg.text}</div>
+                {quickMsg.detail ? (
+                  <div dir="ltr" className="mt-1 font-mono text-[11px] font-normal opacity-80">
+                    {quickMsg.detail}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>

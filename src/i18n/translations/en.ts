@@ -67,6 +67,7 @@ export const en: TranslationDictionary = {
     flashcardsSub: '5-min exam recap',
     adaptivePractice: 'Adaptive Practice',
     mistakes: 'Mistake Log',
+    decisionCheck: 'Quick Solution Check',
     mistakesShort: 'Mistakes',
     exams: 'Exams',
     assignments: 'Assignments',

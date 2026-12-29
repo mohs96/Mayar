@@ -8,54 +8,123 @@ import { recordPlatformIncident } from './errorTelemetry';
 /**
  * Single-source-of-truth self-healing Gemini Client for ALL Miyar server endpoints.
  * Features:
- * - Normalizes model IDs (strips whitespace and leading `models/`)
- * - Candidate priority: explicit preferred/env override -> cachedWorkingModel -> active default chain
- * - Automatic `ai.models.list()` discovery (cached 15 min) on HTTP 404 / NOT_FOUND
- * - Fast-fail on genuine 401/403 API key errors (`GEMINI_INVALID_API_KEY`)
- * - Multi-model fallback on 404 / 429 / 503 / 504 / transient errors
+ * - Unified key resolution (`GEMINI_API_KEY` or `GOOGLE_API_KEY`, strips accidental quotes, ignores `VITE_*`)
+ * - Live `ai.models.list()` discovery (handles async-iterable Pager, `.page`, `.models`, and direct arrays)
+ * - Candidate priority: explicit preferred/env override -> cachedWorkingModel -> live discovered -> safe fallback
+ * - Strict error classification (missing/invalid/restricted key, rate limit, unavailable model, timeout, upstream)
+ * - Secret redaction across all messages and diagnostics
  * - Strips deprecated `thinkingBudget` / unsupported `thinkingConfig` on structured JSON calls
- * - Redacts API keys & secrets from all error messages
  */
 
-export const DEFAULT_GEMINI_PRIMARY_MODEL = 'gemini-3.8-flash';
-export const DEFAULT_GEMINI_SECONDARY_MODEL = 'gemini-3.6-flash';
-export const DEFAULT_GEMINI_LITE_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_SECONDARY_MODEL = 'gemini-2.5-flash-lite';
+export const DEFAULT_GEMINI_LITE_MODEL = 'gemini-2.5-flash-lite';
 export const DEFAULT_GEMINI_STABLE_FALLBACK = 'gemini-2.5-flash';
-export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-export const DEFAULT_GEMINI_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
-export const DEFAULT_GEMINI_EMBEDDING_MODEL = 'gemini-embedding-2';
+export const DEFAULT_GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
+export const DEFAULT_GEMINI_TRANSCRIBE_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_EMBEDDING_MODEL = 'text-embedding-004';
 
-export const DEFAULT_GEMINI_AUTO_CHAIN: readonly string[] = [
-  DEFAULT_GEMINI_PRIMARY_MODEL,
-  DEFAULT_GEMINI_SECONDARY_MODEL,
-  DEFAULT_GEMINI_LITE_MODEL,
-  DEFAULT_GEMINI_STABLE_FALLBACK,
+export const SAFE_DISCOVERY_FALLBACK_MODELS: readonly string[] = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
 
+export const DEFAULT_GEMINI_AUTO_CHAIN: readonly string[] = SAFE_DISCOVERY_FALLBACK_MODELS;
+
 const DISCOVERY_TTL_MS = 15 * 60 * 1000;
+const HEALTH_PROBE_BUDGET_MS = 9500;
 const EXCLUDED_MODEL_RE =
   /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|live-translate|transcribe)/i;
 const RETIRED_ENV_MODEL_RE =
   /^(?:gemini-1\.5(?:-|$)|gemini-2\.0(?:-|$)|gemini-3-pro-preview$|gemini-helium$|gemini-4-hydrogen$)/i;
 
+export type GeminiKeySource = 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | null;
+
+export interface ResolvedGeminiApiKey {
+  key: string;
+  source: GeminiKeySource;
+}
+
+export type GeminiClientErrorCode =
+  | 'GEMINI_API_KEY_MISSING'
+  | 'GEMINI_NOT_CONFIGURED'
+  | 'GEMINI_INVALID_API_KEY'
+  | 'GEMINI_KEY_RESTRICTED'
+  | 'GEMINI_RATE_LIMITED'
+  | 'GEMINI_MODEL_UNAVAILABLE'
+  | 'GEMINI_BAD_REQUEST'
+  | 'GEMINI_NETWORK_TIMEOUT'
+  | 'GEMINI_TIMEOUT'
+  | 'GEMINI_UPSTREAM_ERROR';
+
+interface DiscoveryErrorRecord {
+  code: GeminiClientErrorCode;
+  status: number | null;
+  message: string;
+  detail: string;
+  at: number;
+}
+
 let cachedAiInstance: GoogleGenAI | null = null;
 let cachedApiKey = '';
 let cachedWorkingModel: string | null = null;
 let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
+let lastDiscoveryError: DiscoveryErrorRecord | null = null;
 
-export type GeminiClientErrorCode =
-  | 'GEMINI_NOT_CONFIGURED'
-  | 'GEMINI_INVALID_API_KEY'
-  | 'GEMINI_RATE_LIMITED'
-  | 'GEMINI_MODEL_UNAVAILABLE'
-  | 'GEMINI_BAD_REQUEST'
-  | 'GEMINI_TIMEOUT';
+function stripSurroundingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
-export function sanitizeGeminiErrorMessage(raw: unknown, maxLen = 240): string {
+/**
+ * Resolves the server-side Gemini API key from environment variables.
+ * Strictly ignores any `VITE_*` variables so client keys are never used on the server.
+ */
+export function resolveGeminiApiKey(): ResolvedGeminiApiKey {
+  const primary = stripSurroundingQuotes(String(process.env.GEMINI_API_KEY || ''));
+  if (primary) {
+    return { key: primary, source: 'GEMINI_API_KEY' };
+  }
+  const fallback = stripSurroundingQuotes(String(process.env.GOOGLE_API_KEY || ''));
+  if (fallback) {
+    return { key: fallback, source: 'GOOGLE_API_KEY' };
+  }
+  return { key: '', source: null };
+}
+
+export function resetGeminiClientCacheForTests(): void {
+  cachedAiInstance = null;
+  cachedApiKey = '';
+  cachedWorkingModel = null;
+  cachedDiscoveredModels = null;
+  lastDiscoveryError = null;
+}
+
+export function getLastDiscoveryError(): DiscoveryErrorRecord | null {
+  return lastDiscoveryError ? { ...lastDiscoveryError } : null;
+}
+
+export function getCachedDiscoveredModels(): string[] {
+  return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
+}
+
+export function sanitizeGeminiErrorMessage(raw: unknown, maxLen = 280): string {
   let msg = String(raw || '').trim();
-  msg = msg.replace(/AIza[0-9A-Za-z\-_]{15,}/g, '[REDACTED_KEY]');
-  msg = msg.replace(/key=[0-9A-Za-z\-_]{10,}/gi, 'key=[REDACTED]');
-  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{12,}/gi, 'Bearer [REDACTED]');
+  const { key } = resolveGeminiApiKey();
+  if (key && key.length >= 8) {
+    msg = msg.split(key).join('[REDACTED_KEY]');
+  }
+  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[REDACTED_KEY]');
+  msg = msg.replace(/x-goog-api-key\s*[:=]\s*[^\s,;'"&}]+/gi, 'x-goog-api-key=[REDACTED]');
+  msg = msg.replace(/key=[0-9A-Za-z\-_]{8,}/gi, 'key=[REDACTED]');
+  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{10,}/gi, 'Bearer [REDACTED]');
   msg = msg.replace(/\s+/g, ' ').trim();
   if (msg.length > maxLen) {
     msg = `${msg.slice(0, maxLen)}...`;
@@ -64,7 +133,13 @@ export function sanitizeGeminiErrorMessage(raw: unknown, maxLen = 240): string {
 }
 
 export function extractGeminiErrorStatus(err: any): number | null {
-  const candidates = [err?.status, err?.statusCode, err?.code, err?.error?.code];
+  const candidates = [
+    err?.status,
+    err?.statusCode,
+    err?.response?.status,
+    err?.code,
+    err?.error?.code,
+  ];
   for (const val of candidates) {
     const n = Number(val);
     if (Number.isInteger(n) && n >= 100 && n <= 599) return n;
@@ -84,13 +159,178 @@ export function extractGeminiErrorCode(err: any): string | undefined {
 
 export function normalizeModelId(raw?: string | null): string {
   if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/^models\//i, '').trim();
+  return stripSurroundingQuotes(raw).replace(/^models\//i, '').trim();
 }
 
 export function isRetiredModelId(modelId: string): boolean {
   const norm = normalizeModelId(modelId);
   if (!norm) return true;
   return RETIRED_ENV_MODEL_RE.test(norm);
+}
+
+export interface ClassifiedGeminiError {
+  code: GeminiClientErrorCode;
+  status: number;
+  message: string;
+  isTransient: boolean;
+}
+
+export function classifyGeminiError(err: any): ClassifiedGeminiError {
+  if (err instanceof GeminiAutoDiscoveryError) {
+    return {
+      code: err.code,
+      status: err.status,
+      message: err.message,
+      isTransient: err.isTransient,
+    };
+  }
+
+  const rawStatus = extractGeminiErrorStatus(err);
+  const rawCode = String(extractGeminiErrorCode(err) || '').toUpperCase();
+  const msgRaw = String(err?.message || err || '');
+  const msgUpper = msgRaw.toUpperCase();
+  const msgLower = msgRaw.toLowerCase();
+
+  // 1. Invalid / expired / unauthenticated key
+  if (
+    msgUpper.includes('API_KEY_INVALID') ||
+    msgUpper.includes('API KEY NOT VALID') ||
+    msgUpper.includes('INVALID API KEY') ||
+    msgUpper.includes('API_KEY_EXPIRED') ||
+    msgUpper.includes('API KEY EXPIRED') ||
+    rawCode === 'API_KEY_INVALID' ||
+    rawCode === 'UNAUTHENTICATED' ||
+    rawStatus === 401
+  ) {
+    return {
+      code: 'GEMINI_INVALID_API_KEY',
+      status: 502,
+      message:
+        'مفتاح GEMINI_API_KEY غير صالح أو منتهي الصلاحية. تحقق من قيمة المفتاح في متغيرات البيئة على الخادم.',
+      isTransient: false,
+    };
+  }
+
+  // 2. Restricted key / referrer / IP / disabled API / billing / permission denied
+  if (
+    rawStatus === 403 ||
+    rawCode === 'PERMISSION_DENIED' ||
+    msgUpper.includes('PERMISSION_DENIED') ||
+    msgUpper.includes('API_KEY_SERVICE_BLOCKED') ||
+    msgUpper.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+    msgUpper.includes('API_KEY_IP_ADDRESS_BLOCKED') ||
+    msgUpper.includes('SERVICE_DISABLED') ||
+    msgLower.includes('requests from referer') ||
+    msgLower.includes('has not been used in project') ||
+    msgLower.includes('billing') ||
+    msgLower.includes('api key restricted') ||
+    msgLower.includes('forbidden')
+  ) {
+    return {
+      code: 'GEMINI_KEY_RESTRICTED',
+      status: 502,
+      message:
+        'مفتاح Gemini مقيّد أو لا يملك صلاحية الوصول إلى Generative Language API (تحقق من قيود IP/Referrer وتفعيل الفوترة والخدمة في Google Cloud).',
+      isTransient: false,
+    };
+  }
+
+  // 3. Rate limit / quota
+  if (
+    rawStatus === 429 ||
+    rawCode === 'RESOURCE_EXHAUSTED' ||
+    msgLower.includes('resource_exhausted') ||
+    msgLower.includes('quota') ||
+    msgLower.includes('rate limit')
+  ) {
+    return {
+      code: 'GEMINI_RATE_LIMITED',
+      status: 429,
+      message:
+        'تم تجاوز حصة طلبات Gemini مؤقتاً (HTTP 429). يرجى الانتظار دقيقة ثم إعادة المحاولة.',
+      isTransient: true,
+    };
+  }
+
+  // 4. Model not found / unavailable
+  if (
+    rawStatus === 404 ||
+    rawCode === 'NOT_FOUND' ||
+    msgLower.includes('not_found') ||
+    msgLower.includes('not found for api version') ||
+    msgLower.includes('no longer available') ||
+    msgLower.includes('is not found') ||
+    msgLower.includes('does not exist') ||
+    msgLower.includes('model not found')
+  ) {
+    return {
+      code: 'GEMINI_MODEL_UNAVAILABLE',
+      status: 502,
+      message:
+        'تعذر العثور على نموذج Gemini متاح للاستجابة حالياً رغم الاكتشاف التلقائي. تحقق من صلاحيات المفتاح أو احذف متغيرات نماذج البيئة القديمة.',
+      isTransient: true,
+    };
+  }
+
+  // 5. Timeout / deadline exceeded
+  if (
+    rawStatus === 504 ||
+    rawStatus === 408 ||
+    rawCode === 'DEADLINE_EXCEEDED' ||
+    rawCode === 'ETIMEDOUT' ||
+    err?.name === 'AbortError' ||
+    msgLower.includes('timed out') ||
+    msgLower.includes('timeout') ||
+    msgLower.includes('deadline')
+  ) {
+    return {
+      code: 'GEMINI_NETWORK_TIMEOUT',
+      status: 504,
+      message:
+        'انتهت مهلة الاتصال بخدمة Gemini. تحقق من الشبكة أو جرّب تقليل عدد الصفحات في الدفعة الواحدة.',
+      isTransient: true,
+    };
+  }
+
+  // 6. Client validation / bad request
+  if (rawStatus === 400 || rawCode === 'INVALID_ARGUMENT') {
+    return {
+      code: 'GEMINI_BAD_REQUEST',
+      status: 502,
+      message:
+        'رفضت خدمة Gemini الطلب (HTTP 400). تحقق من صحة إعدادات النموذج وحجم/صيغة الملف أو النص المرسل.',
+      isTransient: false,
+    };
+  }
+
+  // 7. Generic upstream error
+  return {
+    code: 'GEMINI_UPSTREAM_ERROR',
+    status: 502,
+    message:
+      'تعذر إتمام الاتصال بخدمة Gemini بسبب خطأ غير متوقع من المزوّد. راجع التفاصيل التقنية أدناه.',
+    isTransient: true,
+  };
+}
+
+export function getHttpStatusForGeminiErrorCode(code?: string): number {
+  switch (code) {
+    case 'GEMINI_API_KEY_MISSING':
+    case 'GEMINI_NOT_CONFIGURED':
+      return 503;
+    case 'GEMINI_RATE_LIMITED':
+      return 429;
+    case 'GEMINI_NETWORK_TIMEOUT':
+    case 'GEMINI_TIMEOUT':
+      return 504;
+    case 'GEMINI_INVALID_API_KEY':
+    case 'GEMINI_KEY_RESTRICTED':
+    case 'GEMINI_MODEL_UNAVAILABLE':
+    case 'GEMINI_BAD_REQUEST':
+    case 'GEMINI_UPSTREAM_ERROR':
+    default:
+      return 502;
+  }
 }
 
 export class GeminiAutoDiscoveryError extends Error {
@@ -119,6 +359,7 @@ export class GeminiAutoDiscoveryError extends Error {
 
   toJSONPayload() {
     return {
+      ok: false,
       code: this.code,
       error: this.message,
       detail: this.detail,
@@ -128,33 +369,35 @@ export class GeminiAutoDiscoveryError extends Error {
 }
 
 export function isGeminiApiKeyConfigured(): boolean {
-  return Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+  return resolveGeminiApiKey().key.length > 0;
 }
 
 export function getSharedGeminiClient(): GoogleGenAI {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
+  const { key } = resolveGeminiApiKey();
+  if (!key) {
     throw new GeminiAutoDiscoveryError({
-      code: 'GEMINI_NOT_CONFIGURED',
+      code: 'GEMINI_API_KEY_MISSING',
       status: 503,
-      message: 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في إعدادات البيئة.',
-      detail: 'GEMINI_API_KEY is empty',
+      message:
+        'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في إعدادات البيئة (Vercel / Server Env).',
+      detail: 'Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.',
       attemptedModels: [],
       isTransient: false,
     });
   }
-  if (!cachedAiInstance || cachedApiKey !== apiKey) {
+  if (!cachedAiInstance || cachedApiKey !== key) {
     cachedAiInstance = new GoogleGenAI({
-      apiKey,
+      apiKey: key,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
         },
       },
     });
-    cachedApiKey = apiKey;
+    cachedApiKey = key;
     cachedWorkingModel = null;
     cachedDiscoveredModels = null;
+    lastDiscoveryError = null;
   }
   return cachedAiInstance;
 }
@@ -164,54 +407,21 @@ export function getCachedWorkingModel(): string | null {
 }
 
 export function isInvalidKeyError(err: any): boolean {
-  const status = extractGeminiErrorStatus(err);
-  const msg = String(err?.message || '').toUpperCase();
-  const code = String(extractGeminiErrorCode(err) || '').toUpperCase();
-  if (
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('API KEY NOT VALID') ||
-    msg.includes('INVALID API KEY') ||
-    msg.includes('API_KEY_EXPIRED') ||
-    msg.includes('API KEY EXPIRED') ||
-    code === 'API_KEY_INVALID'
-  ) {
-    return true;
-  }
-  if (
-    (status === 401 || status === 403) &&
-    (msg.includes('PERMISSION_DENIED') ||
-      msg.includes('UNAUTHENTICATED') ||
-      msg.includes('CREDENTIALS') ||
-      msg.includes('API_KEY') ||
-      msg.includes('API KEY') ||
-      code === 'PERMISSION_DENIED' ||
-      code === 'UNAUTHENTICATED')
-  ) {
-    return true;
-  }
-  return false;
+  const classified = classifyGeminiError(err);
+  return (
+    classified.code === 'GEMINI_INVALID_API_KEY' ||
+    classified.code === 'GEMINI_KEY_RESTRICTED'
+  );
 }
 
 export function isModelNotFoundErr(err: any): boolean {
-  const status = extractGeminiErrorStatus(err);
-  const msg = String(err?.message || '').toLowerCase();
-  const code = String(extractGeminiErrorCode(err) || '').toUpperCase();
-  return (
-    status === 404 ||
-    code === 'NOT_FOUND' ||
-    msg.includes('not_found') ||
-    msg.includes('not found for api version') ||
-    msg.includes('no longer available') ||
-    msg.includes('is not found') ||
-    msg.includes('does not exist') ||
-    msg.includes('model not found')
-  );
+  return classifyGeminiError(err).code === 'GEMINI_MODEL_UNAVAILABLE';
 }
 
 export function isRateOrTransientErr(err: any): boolean {
   const status = extractGeminiErrorStatus(err);
-  const msg = String(err?.message || '').toLowerCase();
   const code = String(extractGeminiErrorCode(err) || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
   return (
     status === 429 ||
     status === 500 ||
@@ -221,6 +431,8 @@ export function isRateOrTransientErr(err: any): boolean {
     code === 'RESOURCE_EXHAUSTED' ||
     code === 'UNAVAILABLE' ||
     code === 'DEADLINE_EXCEEDED' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
     msg.includes('resource_exhausted') ||
     msg.includes('quota') ||
     msg.includes('rate limit') ||
@@ -236,7 +448,6 @@ export function isRateOrTransientErr(err: any): boolean {
 
 function rankDiscoveredModel(modelId: string): number {
   const lower = modelId.toLowerCase();
-  // Prefer newest flash over pro, penalize experimental/preview slightly unless newer major version
   const verMatch = lower.match(/gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
   const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
@@ -244,34 +455,65 @@ function rankDiscoveredModel(modelId: string): number {
   const isLite = lower.includes('lite');
   const isPreview = lower.includes('preview') || lower.includes('exp');
 
+  // Newest stable flash > flash-lite > pro
   let score = major * 1000 + minor * 100;
-  if (isFlash && !isLite) score += 80;
-  else if (isFlash && isLite) score += 50;
-  else if (lower.includes('pro')) score += 30;
-  if (!isPreview) score += 15;
+  if (!isPreview) score += 40;
+  if (isFlash && !isLite) score += 30;
+  else if (isFlash && isLite) score += 20;
+  else if (lower.includes('pro')) score += 10;
   return score;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err: any = new Error(`Request timed out after ${timeoutMs}ms`);
+      err.status = 504;
+      err.code = 'DEADLINE_EXCEEDED';
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
- * Calls `ai.models.list()` (cached 15 minutes) to discover active Gemini text/vision models.
+ * Discovers active Gemini models supporting `generateContent`.
+ * Handles async-iterable Pager, `.page`, `.models`, and direct arrays.
+ * Preserves upstream errors on failure rather than silently swallowing them.
  */
-export async function discoverAvailableGeminiModels(
+export async function discoverAvailableModels(
   ai?: GoogleGenAI,
-  forceRefresh = false
+  forceRefresh = false,
+  timeoutMs = 8000
 ): Promise<string[]> {
   if (
     !forceRefresh &&
     cachedDiscoveredModels &&
     Date.now() - cachedDiscoveredModels.fetchedAt < DISCOVERY_TTL_MS
   ) {
-    return cachedDiscoveredModels.models;
+    return [...cachedDiscoveredModels.models];
   }
 
   const client = ai || getSharedGeminiClient();
   const collected: string[] = [];
 
+  if (typeof (client as any)?.models?.list !== 'function') {
+    lastDiscoveryError = {
+      code: 'GEMINI_UPSTREAM_ERROR',
+      status: null,
+      message: 'models.list() is not available on client instance.',
+      detail: 'models.list() missing',
+      at: Date.now(),
+    };
+    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
+  }
+
   try {
-    const pager: any = await client.models.list();
+    const pager: any = await withTimeout(client.models.list(), timeoutMs);
     const processEntry = (m: any) => {
       const id = normalizeModelId(m?.name || m?.id || '');
       if (!id || !/gemini/i.test(id)) return;
@@ -290,26 +532,48 @@ export async function discoverAvailableGeminiModels(
       collected.push(id);
     };
 
-    if (pager && typeof pager[Symbol.asyncIterator] === 'function') {
+    if (Array.isArray(pager)) {
+      pager.forEach(processEntry);
+    } else if (pager && typeof pager[Symbol.asyncIterator] === 'function') {
       let guard = 0;
       for await (const item of pager) {
         processEntry(item);
-        if (++guard >= 120) break;
+        if (++guard >= 150) break;
       }
-    } else if (Array.isArray(pager?.models)) {
-      pager.models.forEach(processEntry);
     } else if (Array.isArray(pager?.page)) {
       pager.page.forEach(processEntry);
+    } else if (Array.isArray(pager?.models)) {
+      pager.models.forEach(processEntry);
     }
+
+    lastDiscoveryError = null;
   } catch (err: any) {
-    if (isInvalidKeyError(err)) {
-      throw err;
+    const classified = classifyGeminiError(err);
+    const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
+    lastDiscoveryError = {
+      code: classified.code,
+      status: extractGeminiErrorStatus(err),
+      message: classified.message,
+      detail: safeMsg,
+      at: Date.now(),
+    };
+
+    if (
+      classified.code === 'GEMINI_INVALID_API_KEY' ||
+      classified.code === 'GEMINI_KEY_RESTRICTED'
+    ) {
+      throw new GeminiAutoDiscoveryError({
+        code: classified.code,
+        status: classified.status,
+        message: classified.message,
+        detail: `models.list(): ${extractGeminiErrorStatus(err) ?? 'AUTH_ERROR'} (${safeMsg})`,
+        attemptedModels: [],
+        isTransient: false,
+      });
     }
-    console.warn(
-      '[GeminiAutoDiscovery] models.list() failed:',
-      sanitizeGeminiErrorMessage(err?.message || err)
-    );
-    return cachedDiscoveredModels?.models || [];
+
+    console.warn('[GeminiAutoDiscovery] models.list() failed:', safeMsg);
+    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
   }
 
   const unique = Array.from(new Set(collected)).sort(
@@ -319,7 +583,28 @@ export async function discoverAvailableGeminiModels(
   return unique;
 }
 
-export function buildCandidateModelChain(preferredModels?: string | string[]): string[] {
+/** Backward-compatible alias for `discoverAvailableModels`. */
+export const discoverAvailableGeminiModels = discoverAvailableModels;
+
+function getEnvOverrideModels(): string[] {
+  const candidates = [
+    process.env.GEMINI_VISION_MODEL,
+    process.env.PRIMARY_GEMINI_MODEL,
+    process.env.GEMINI_PRIMARY_MODEL,
+    process.env.GEMINI_MODEL,
+  ];
+  const out: string[] = [];
+  for (const c of candidates) {
+    const norm = normalizeModelId(c);
+    if (norm) out.push(norm);
+  }
+  return out;
+}
+
+export function buildCandidateModelChain(
+  preferredModels?: string | string[],
+  discoveredModels?: string[]
+): string[] {
   const allowLegacy =
     String(process.env.GEMINI_ALLOW_LEGACY_MODELS || '').toLowerCase() === 'true';
 
@@ -330,16 +615,20 @@ export function buildCandidateModelChain(preferredModels?: string | string[]): s
     rawList.push(preferredModels);
   }
 
-  rawList.push(
-    process.env.GEMINI_VISION_MODEL,
-    process.env.PRIMARY_GEMINI_MODEL,
-    process.env.GEMINI_PRIMARY_MODEL,
-    process.env.GEMINI_MODEL,
-    cachedWorkingModel,
-    process.env.GEMINI_SECONDARY_MODEL,
-    process.env.GEMINI_FALLBACK_MODEL,
-    ...DEFAULT_GEMINI_AUTO_CHAIN
-  );
+  // Priority: (1) env override, (2) cachedWorkingModel, (3) live discovered models
+  rawList.push(...getEnvOverrideModels());
+  rawList.push(cachedWorkingModel);
+
+  const liveModels =
+    discoveredModels !== undefined
+      ? discoveredModels
+      : cachedDiscoveredModels?.models || [];
+  rawList.push(...liveModels);
+
+  // (4) Safe fallback only if live discovery returned empty / transient error
+  if (liveModels.length === 0) {
+    rawList.push(...SAFE_DISCOVERY_FALLBACK_MODELS);
+  }
 
   const seen = new Set<string>();
   const out: string[] = [];
@@ -353,7 +642,7 @@ export function buildCandidateModelChain(preferredModels?: string | string[]): s
     out.push(id);
   }
 
-  return out.length > 0 ? out : [...DEFAULT_GEMINI_AUTO_CHAIN];
+  return out.length > 0 ? out : [...SAFE_DISCOVERY_FALLBACK_MODELS];
 }
 
 function stripUnsupportedThinkingConfig(
@@ -380,30 +669,20 @@ function stripUnsupportedThinkingConfig(
   return next;
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  if (!timeoutMs || timeoutMs <= 0) return promise;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const err: any = new Error(`Request timed out after ${timeoutMs}ms`);
-      err.status = 504;
-      err.code = 'DEADLINE_EXCEEDED';
-      reject(err);
-    }, timeoutMs);
-  });
-  return Promise.race([promise, timeoutPromise]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
 function buildExhaustedError(
   attempted: GeminiAttemptDiagnostic[],
   lastError: any
 ): GeminiAutoDiscoveryError {
+  const detailParts = attempted.map(
+    (a) => `${a.model}: ${a.status ?? a.code ?? 'ERR'} (${a.message.slice(0, 120)})`
+  );
+  if (detailParts.length === 0 && lastDiscoveryError) {
+    detailParts.push(
+      `models.list(): ${lastDiscoveryError.status ?? lastDiscoveryError.code} (${lastDiscoveryError.detail})`
+    );
+  }
   const detail =
-    attempted
-      .map((a) => `${a.model}: ${a.status ?? a.code ?? 'ERR'} (${a.message.slice(0, 90)})`)
-      .join(' | ') || sanitizeGeminiErrorMessage(lastError?.message || lastError);
+    detailParts.join(' | ') || sanitizeGeminiErrorMessage(lastError?.message || lastError);
 
   const allRateLimited =
     attempted.length > 0 &&
@@ -413,7 +692,8 @@ function buildExhaustedError(
     return new GeminiAutoDiscoveryError({
       code: 'GEMINI_RATE_LIMITED',
       status: 429,
-      message: 'تم تجاوز حصة طلبات Gemini على جميع النماذج المتاحة مؤقتاً. يرجى الانتظار دقيقة ثم إعادة المحاولة.',
+      message:
+        'تم تجاوز حصة طلبات Gemini على جميع النماذج المتاحة مؤقتاً. يرجى الانتظار دقيقة ثم إعادة المحاولة.',
       detail,
       attemptedModels: attempted,
       isTransient: true,
@@ -426,23 +706,45 @@ function buildExhaustedError(
 
   if (allTimeout) {
     return new GeminiAutoDiscoveryError({
-      code: 'GEMINI_TIMEOUT',
+      code: 'GEMINI_NETWORK_TIMEOUT',
       status: 504,
-      message: 'انتهت مهلة الاتصال بجميع نماذج Gemini المتاحة. جرّب تقليل عدد الصفحات في الدفعة الواحدة.',
+      message:
+        'انتهت مهلة الاتصال بجميع نماذج Gemini المتاحة. جرّب تقليل عدد الصفحات في الدفعة الواحدة.',
       detail,
       attemptedModels: attempted,
       isTransient: true,
     });
   }
 
+  const allUnavailable =
+    attempted.length > 0 &&
+    attempted.every(
+      (a) =>
+        a.status === 404 ||
+        a.code === 'NOT_FOUND' ||
+        a.code === 'GEMINI_MODEL_UNAVAILABLE'
+    );
+
+  if (allUnavailable) {
+    return new GeminiAutoDiscoveryError({
+      code: 'GEMINI_MODEL_UNAVAILABLE',
+      status: 502,
+      message:
+        'تعذر العثور على نموذج Gemini متاح للاستجابة حالياً رغم الاكتشاف التلقائي. تحقق من صلاحيات GEMINI_API_KEY أو احذف متغيرات نماذج البيئة القديمة.',
+      detail,
+      attemptedModels: attempted,
+      isTransient: true,
+    });
+  }
+
+  const classified = classifyGeminiError(lastError);
   return new GeminiAutoDiscoveryError({
-    code: 'GEMINI_MODEL_UNAVAILABLE',
-    status: 502,
-    message:
-      'تعذر العثور على نموذج Gemini متاح للاستجابة حالياً رغم الاكتشاف التلقائي. تحقق من صلاحيات GEMINI_API_KEY أو إعدادات نماذج البيئة.',
+    code: classified.code,
+    status: classified.status,
+    message: classified.message,
     detail,
     attemptedModels: attempted,
-    isTransient: true,
+    isTransient: classified.isTransient,
   });
 }
 
@@ -453,6 +755,10 @@ export interface AutoDiscoveryCallOptions {
   perModelTimeoutMs?: Record<string, number>;
   contextLabel?: string;
   stripThinking?: boolean;
+  /** Optional overall wall-clock deadline across all retries/fallbacks. */
+  deadlineAtMs?: number;
+  /** Skip pre-flight discovery (used when caller already refreshed discovery). */
+  skipInitialDiscovery?: boolean;
 }
 
 export interface AutoDiscoveryCallResult<T = any> {
@@ -462,8 +768,8 @@ export interface AutoDiscoveryCallResult<T = any> {
 }
 
 /**
- * Resilient `ai.models.generateContent` runner with automatic `models.list()` discovery
- * whenever candidate models return HTTP 404 / NOT_FOUND.
+ * Resilient `ai.models.generateContent` runner using live discovered models first
+ * and forcing one discovery refresh on HTTP 404 / NOT_FOUND (prepended ahead of static fallbacks).
  */
 export async function generateContentWithAutoDiscovery(
   paramsBuilder: (model: string) => Record<string, any>,
@@ -473,44 +779,74 @@ export async function generateContentWithAutoDiscovery(
   const label = options?.contextLabel || 'GeminiAuto';
   const attempted: GeminiAttemptDiagnostic[] = [];
   const triedKeys = new Set<string>();
-  const queue = [...buildCandidateModelChain(options?.preferredModels)];
-  let discoveredOnce = false;
+  let discoveredOnce = Boolean(options?.skipInitialDiscovery);
+  let discoveredModels: string[] = cachedDiscoveredModels?.models || [];
+
+  const getRemainingMs = (fallbackMs: number): number => {
+    if (!options?.deadlineAtMs) return fallbackMs;
+    const rem = options.deadlineAtMs - Date.now();
+    return Math.max(0, Math.min(fallbackMs, rem));
+  };
+
+  if (
+    !options?.skipInitialDiscovery &&
+    (!cachedDiscoveredModels || Date.now() - cachedDiscoveredModels.fetchedAt >= DISCOVERY_TTL_MS) &&
+    !options?.preferredModels
+  ) {
+    discoveredOnce = true;
+    const discBudget = getRemainingMs(6000);
+    if (discBudget > 0) {
+      discoveredModels = await discoverAvailableModels(ai, false, discBudget);
+    }
+  }
+
+  const queue = [...buildCandidateModelChain(options?.preferredModels, discoveredModels)];
   let lastError: any = null;
 
   while (queue.length > 0) {
+    if (options?.deadlineAtMs && Date.now() >= options.deadlineAtMs) {
+      const timeoutErr: any = new Error('Overall Gemini request deadline exceeded');
+      timeoutErr.status = 504;
+      timeoutErr.code = 'DEADLINE_EXCEEDED';
+      lastError = timeoutErr;
+      break;
+    }
+
     const model = queue.shift()!;
     const key = model.toLowerCase();
     if (triedKeys.has(key)) continue;
     triedKeys.add(key);
 
-    const timeoutMs =
+    const perModelDefault =
       options?.perModelTimeoutMs?.[model] ?? options?.timeoutMs ?? 60000;
+    const timeoutMs = getRemainingMs(perModelDefault);
+    if (timeoutMs <= 0) {
+      const timeoutErr: any = new Error('Overall Gemini request deadline exceeded');
+      timeoutErr.status = 504;
+      timeoutErr.code = 'DEADLINE_EXCEEDED';
+      lastError = timeoutErr;
+      break;
+    }
 
     const rawParams = paramsBuilder(model);
-    const cleanedConfig = stripUnsupportedThinkingConfig(
+    let cleanedConfig = stripUnsupportedThinkingConfig(
       rawParams.config,
       Boolean(options?.stripThinking)
     );
     let allowNoThinkingRetry = Boolean(cleanedConfig?.thinkingConfig);
+    let allowStripOptionalRetry = Boolean(
+      cleanedConfig?.responseSchema || cleanedConfig?.responseMimeType
+    );
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const cfg =
-        attempt === 1 && cleanedConfig
-          ? (() => {
-              const c = { ...cleanedConfig };
-              delete c.thinkingConfig;
-              return c;
-            })()
-          : cleanedConfig;
-
       try {
         const response = await withTimeout(
           ai.models.generateContent({
             ...rawParams,
             model,
-            ...(cfg ? { config: cfg } : {}),
+            ...(cleanedConfig ? { config: cleanedConfig } : {}),
           } as any),
-          timeoutMs
+          getRemainingMs(timeoutMs)
         );
         cachedWorkingModel = model;
         return { response, modelUsed: model, attemptedModels: attempted };
@@ -520,39 +856,70 @@ export async function generateContentWithAutoDiscovery(
         const code = extractGeminiErrorCode(err);
         const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
         const msgLower = safeMsg.toLowerCase();
+        const classified = classifyGeminiError(err);
 
-        // Fail fast on genuine invalid API key
-        if (isInvalidKeyError(err)) {
-          const diag: GeminiAttemptDiagnostic = { model, status, code, message: safeMsg };
+        // Fail fast on genuine invalid or restricted API key
+        if (
+          classified.code === 'GEMINI_INVALID_API_KEY' ||
+          classified.code === 'GEMINI_KEY_RESTRICTED'
+        ) {
+          const diag: GeminiAttemptDiagnostic = {
+            model,
+            status,
+            code: classified.code,
+            message: safeMsg,
+          };
           attempted.push(diag);
-          console.error(`[${label}] Invalid GEMINI_API_KEY:`, diag);
+          console.error(`[${label}] Key/auth error:`, diag);
           recordPlatformIncident({
-            code: 'GEMINI_INVALID_API_KEY',
+            code: classified.code,
             route: label,
-            status: status === 403 ? 403 : 401,
+            status: classified.status,
             modelUsed: model,
-            message: 'مفتاح GEMINI_API_KEY غير صالح أو مرفوض الصلاحية.',
+            message: classified.message,
             detail: safeMsg,
           });
           throw new GeminiAutoDiscoveryError({
-            code: 'GEMINI_INVALID_API_KEY',
-            status: status === 403 ? 403 : 401,
-            message:
-              'مفتاح GEMINI_API_KEY غير صالح أو لا يملك صلاحية الوصول إلى Gemini API. تحقق من إعدادات المفتاح على الخادم.',
-            detail: `${model}: ${status ?? 'AUTH_ERROR'} (${safeMsg})`,
+            code: classified.code,
+            status: classified.status,
+            message: classified.message,
+            detail: `${model}: ${status ?? classified.code} (${safeMsg})`,
             attemptedModels: attempted,
             isTransient: false,
           });
         }
 
-        // Retry once without thinkingConfig if model rejects it
+        // Retry once without thinkingConfig if model rejects thinking fields
         if (
           attempt === 0 &&
           allowNoThinkingRetry &&
           status === 400 &&
-          (msgLower.includes('thinking') || msgLower.includes('thinkinglevel') || msgLower.includes('thinkingbudget'))
+          (msgLower.includes('thinking') ||
+            msgLower.includes('thinkinglevel') ||
+            msgLower.includes('thinkingbudget'))
         ) {
           allowNoThinkingRetry = false;
+          const c = { ...(cleanedConfig || {}) };
+          delete c.thinkingConfig;
+          delete c.thinkingBudget;
+          cleanedConfig = c;
+          continue;
+        }
+
+        // Retry once stripping unsupported optional schema fields if rejected with HTTP 400
+        if (
+          attempt === 0 &&
+          allowStripOptionalRetry &&
+          status === 400 &&
+          (msgLower.includes('unknown name') ||
+            msgLower.includes('invalid json payload') ||
+            msgLower.includes('additionalproperties'))
+        ) {
+          allowStripOptionalRetry = false;
+          const c = { ...(cleanedConfig || {}) };
+          delete c.thinkingConfig;
+          delete c.thinkingBudget;
+          cleanedConfig = c;
           continue;
         }
 
@@ -560,31 +927,19 @@ export async function generateContentWithAutoDiscovery(
         attempted.push(diag);
         console.warn(`[${label}] Model failed:`, diag);
 
-        // On 404 / NOT_FOUND, dynamically discover active models once and append unseen candidates
-        if (isModelNotFoundErr(err)) {
+        // On 404 / NOT_FOUND, force-refresh live discovery once and prepend unseen live models
+        if (classified.code === 'GEMINI_MODEL_UNAVAILABLE') {
           if (cachedWorkingModel && cachedWorkingModel.toLowerCase() === key) {
             cachedWorkingModel = null;
           }
           if (!discoveredOnce) {
             discoveredOnce = true;
-            try {
-              const discovered = await discoverAvailableGeminiModels(ai, false);
-              for (const dModel of discovered) {
-                if (!triedKeys.has(dModel.toLowerCase())) {
-                  queue.push(dModel);
-                }
-              }
-            } catch (discErr: any) {
-              if (isInvalidKeyError(discErr)) {
-                throw new GeminiAutoDiscoveryError({
-                  code: 'GEMINI_INVALID_API_KEY',
-                  status: 401,
-                  message:
-                    'مفتاح GEMINI_API_KEY غير صالح أو لا يملك صلاحية الوصول إلى قائمة نماذج Gemini.',
-                  detail: sanitizeGeminiErrorMessage(discErr?.message || discErr),
-                  attemptedModels: attempted,
-                  isTransient: false,
-                });
+            const discBudget = getRemainingMs(5000);
+            if (discBudget > 0) {
+              const discovered = await discoverAvailableModels(ai, true, discBudget);
+              const unseen = discovered.filter((dModel) => !triedKeys.has(dModel.toLowerCase()));
+              if (unseen.length > 0) {
+                queue.unshift(...unseen);
               }
             }
           }
@@ -596,12 +951,12 @@ export async function generateContentWithAutoDiscovery(
           break;
         }
 
-        // Non-retryable client validation/schema/image error
+        // Non-retryable 400 validation error
         if (status && status >= 400 && status < 500) {
           throw new GeminiAutoDiscoveryError({
-            code: 'GEMINI_BAD_REQUEST',
-            status,
-            message: `رفضت خدمة Gemini الطلب (HTTP ${status}). تحقق من صحة وحجم الملف أو النص المرسل.`,
+            code: classified.code,
+            status: classified.status,
+            message: classified.message,
             detail: `${model}: ${status} (${safeMsg})`,
             attemptedModels: attempted,
             isTransient: false,
@@ -625,35 +980,60 @@ export async function generateContentWithAutoDiscovery(
 }
 
 /**
- * Health probe for `/api/admin/hybrid-ingestion/health`. Never leaks secrets.
+ * Live diagnostic health probe for `/api/admin/hybrid-ingestion/health`.
+ * Strictly enforces a <= 10s budget, never leaks secrets, and never masks errors.
  */
-export async function probeGeminiHealth(): Promise<GeminiHealthResponse> {
-  if (!isGeminiApiKeyConfigured()) {
+export async function probeGeminiHealth(options?: {
+  ai?: GoogleGenAI;
+  timeoutBudgetMs?: number;
+}): Promise<GeminiHealthResponse> {
+  const checkedAt = new Date().toISOString();
+  const resolved = resolveGeminiApiKey();
+
+  if (!resolved.key && !options?.ai) {
     return {
       ok: false,
       activeModel: null,
       availableModels: [],
-      errorCode: 'GEMINI_NOT_CONFIGURED',
-      detail: 'GEMINI_API_KEY غير مضبوط على الخادم.',
+      keyConfigured: false,
+      keySource: null,
+      errorCode: 'GEMINI_API_KEY_MISSING',
+      error:
+        'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في إعدادات البيئة (Vercel / Server Env).',
+      detail: 'Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.',
+      attemptedModels: [],
+      checkedAt,
     };
   }
 
-  try {
-    const ai = getSharedGeminiClient();
-    const availableModels = await discoverAvailableGeminiModels(ai, true);
+  const budgetMs = Math.min(options?.timeoutBudgetMs ?? HEALTH_PROBE_BUDGET_MS, 9800);
+  const deadlineAtMs = Date.now() + budgetMs;
+  let availableModels: string[] = [];
 
-    const { modelUsed } = await generateContentWithAutoDiscovery(
+  try {
+    const ai = options?.ai || getSharedGeminiClient();
+    const discTimeout = Math.max(1500, Math.min(5000, deadlineAtMs - Date.now() - 2000));
+    availableModels = await discoverAvailableModels(ai, true, discTimeout);
+
+    const candidateList = buildCandidateModelChain(
+      undefined,
+      availableModels.slice(0, 3)
+    ).slice(0, 4);
+
+    const { modelUsed, attemptedModels } = await generateContentWithAutoDiscovery(
       () => ({
-        contents: 'أجب بكلمة واحدة فقط: OK',
+        contents: 'ping',
         config: {
-          maxOutputTokens: 8,
+          maxOutputTokens: 4,
         },
       }),
       {
         ai,
-        preferredModels: availableModels.slice(0, 2),
-        timeoutMs: 12000,
+        preferredModels: candidateList,
+        timeoutMs: Math.max(1500, deadlineAtMs - Date.now()),
+        deadlineAtMs,
         stripThinking: true,
+        skipInitialDiscovery: true,
         contextLabel: 'GeminiHealthProbe',
       }
     );
@@ -662,23 +1042,39 @@ export async function probeGeminiHealth(): Promise<GeminiHealthResponse> {
       ok: true,
       activeModel: modelUsed,
       availableModels: availableModels.slice(0, 12),
+      keyConfigured: options?.ai ? true : Boolean(resolved.key),
+      keySource: resolved.source,
+      attemptedModels,
+      checkedAt,
     };
   } catch (err: any) {
-    if (err instanceof GeminiAutoDiscoveryError) {
-      return {
-        ok: false,
-        activeModel: null,
-        availableModels: cachedDiscoveredModels?.models.slice(0, 12) || [],
-        errorCode: err.code,
-        detail: err.detail || err.message,
-      };
-    }
+    const classified = classifyGeminiError(err);
+    const attempted =
+      err instanceof GeminiAutoDiscoveryError ? err.attemptedModels : [];
+    const safeDetail =
+      err instanceof GeminiAutoDiscoveryError
+        ? err.detail
+        : sanitizeGeminiErrorMessage(err?.message || err);
+    const discErr = getLastDiscoveryError();
+    const combinedDetail =
+      discErr && !safeDetail.includes(discErr.detail)
+        ? `${safeDetail} | discovery: ${discErr.code} (${discErr.detail})`
+        : safeDetail;
+
     return {
       ok: false,
       activeModel: null,
-      availableModels: cachedDiscoveredModels?.models.slice(0, 12) || [],
-      errorCode: 'GEMINI_HEALTH_FAILED',
-      detail: sanitizeGeminiErrorMessage(err?.message || err),
+      availableModels: (availableModels.length > 0
+        ? availableModels
+        : getCachedDiscoveredModels()
+      ).slice(0, 12),
+      keyConfigured: options?.ai ? true : Boolean(resolved.key),
+      keySource: resolved.source,
+      errorCode: classified.code,
+      error: classified.message,
+      detail: combinedDetail,
+      attemptedModels: attempted,
+      checkedAt,
     };
   }
 }

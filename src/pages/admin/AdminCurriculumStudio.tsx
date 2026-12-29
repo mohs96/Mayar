@@ -145,6 +145,8 @@ export function AdminCurriculumStudio() {
   // Gemini health probe
   const [health, setHealth] = useState<GeminiHealthResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [showHealthDetails, setShowHealthDetails] = useState(false);
+  const [expandedBatchId, setExpandedBatchId] = useState<string | null>(null);
 
   // Add Chapter Modal
   const [showAddChapter, setShowAddChapter] = useState(false);
@@ -286,8 +288,11 @@ export function AdminCurriculumStudio() {
         ok: false,
         activeModel: null,
         availableModels: [],
-        errorCode: err?.code || 'HEALTH_PROBE_FAILED',
-        detail: err?.detail || err?.message || 'فشل فحص اتصال Gemini',
+        errorCode: err?.code || 'NETWORK_ERROR',
+        error: err?.message || 'تعذر الوصول إلى نقطة فحص اتصال Gemini على الخادم.',
+        detail: err?.detail || undefined,
+        attemptedModels: Array.isArray(err?.attemptedModels) ? err.attemptedModels : [],
+        checkedAt: new Date().toISOString(),
       });
     } finally {
       setCheckingHealth(false);
@@ -897,6 +902,79 @@ export function AdminCurriculumStudio() {
             </div>
           </div>
 
+          {/* Transparent Gemini Health Diagnostic Strip */}
+          {health && !health.ok && (
+            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold">
+                      <span dir="ltr" className="font-mono bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded text-[11px] ml-1.5">
+                        {health.errorCode || 'GEMINI_ERROR'}
+                      </span>
+                      <span>{health.error || 'تعذر التحقق من اتصال Gemini.'}</span>
+                    </div>
+                    <div className="text-[11px] text-rose-700 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      {typeof health.keyConfigured === 'boolean' && (
+                        <span>
+                          المفتاح: {health.keyConfigured ? `مهيأ (${health.keySource || 'env'})` : 'غير مضبوط'}
+                        </span>
+                      )}
+                      {health.checkedAt && (
+                        <span dir="ltr">
+                          {new Date(health.checkedAt).toLocaleTimeString('en-GB', { hour12: false })}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {(health.detail || (health.attemptedModels && health.attemptedModels.length > 0)) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHealthDetails((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-100 text-[11px] font-bold text-rose-800 flex items-center gap-1 shrink-0 transition"
+                  >
+                    {showHealthDetails ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        إخفاء التفاصيل
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        التفاصيل التقنية
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+              {showHealthDetails && (
+                <div className="space-y-1.5 pt-1 border-t border-rose-200/70">
+                  {health.detail && (
+                    <p dir="ltr" className="text-[11px] bg-white/80 rounded-lg p-2 font-mono break-all text-left text-rose-950">
+                      {health.detail}
+                    </p>
+                  )}
+                  {health.attemptedModels && health.attemptedModels.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold">النماذج التي تمت تجربتها:</div>
+                      {health.attemptedModels.map((am, idx) => (
+                        <div
+                          key={`${am.model}-${idx}`}
+                          dir="ltr"
+                          className="text-[10px] font-mono bg-white/80 px-2 py-1 rounded text-left break-all"
+                        >
+                          {am.model} → {am.status ?? am.code ?? 'ERR'}: {am.message}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Selectors row */}
           <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             <div className="md:col-span-5">
@@ -1156,6 +1234,36 @@ export function AdminCurriculumStudio() {
                   />
                 </div>
 
+                {/* Inline Health Warning Banner Above Start Button */}
+                {health && !health.ok && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-bold">
+                          فحص اتصال Gemini غير ناجح ({health.errorCode || 'ERROR'})
+                        </div>
+                        <p className="text-[11px] text-amber-800 mt-0.5">
+                          {health.error || health.detail || 'قد تفشل الدفعات حتى يتم تصحيح إعدادات الاتصال.'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={runHealthProbe}
+                      disabled={checkingHealth}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition"
+                    >
+                      {checkingHealth ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      إعادة فحص الاتصال
+                    </button>
+                  </div>
+                )}
+
                 {/* Controls */}
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   {!isRunning ? (
@@ -1266,25 +1374,97 @@ export function AdminCurriculumStudio() {
 
                     {/* Per-batch status pills */}
                     {batches.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1 max-h-40 overflow-y-auto">
-                        {batches.map((b) => (
-                          <span
-                            key={b.id}
-                            title={b.errorMessage || b.modelUsed || ''}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 ${
-                              b.status === 'done'
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                : b.status === 'running'
-                                ? 'bg-[#EFEBF9] border-[#8B85C9] text-[#4D3C82]'
-                                : b.status === 'failed'
-                                ? 'bg-rose-50 border-rose-200 text-rose-700'
-                                : 'bg-gray-50 border-gray-200 text-gray-500'
-                            }`}
-                          >
-                            {b.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
-                            <span>ص {b.pages.join('-')}</span>
-                          </span>
-                        ))}
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                          {batches.map((b) => {
+                            const isFailed = b.status === 'failed';
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => {
+                                  if (isFailed) {
+                                    setExpandedBatchId((prev) => (prev === b.id ? null : b.id));
+                                  }
+                                }}
+                                title={b.errorCode ? `[${b.errorCode}] ${b.errorMessage || ''}` : b.errorMessage || b.modelUsed || ''}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 ${
+                                  b.status === 'done'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 cursor-default'
+                                    : b.status === 'running'
+                                    ? 'bg-[#EFEBF9] border-[#8B85C9] text-[#4D3C82] cursor-default'
+                                    : isFailed
+                                    ? 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100 cursor-pointer'
+                                    : 'bg-gray-50 border-gray-200 text-gray-500 cursor-default'
+                                }`}
+                              >
+                                {b.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>ص {b.pages.join('-')}</span>
+                                {isFailed && b.errorCode && (
+                                  <span dir="ltr" className="font-mono text-[9px] opacity-80">
+                                    ({b.errorCode})
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Expandable per-batch failure cards */}
+                        {batches
+                          .filter((b) => b.status === 'failed')
+                          .map((b) => {
+                            const isExpanded = expandedBatchId === b.id;
+                            return (
+                              <div
+                                key={`err-${b.id}`}
+                                className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-[11px] text-rose-900 space-y-1.5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedBatchId(isExpanded ? null : b.id)}
+                                  className="w-full flex items-center justify-between gap-2 text-right font-bold"
+                                >
+                                  <span className="flex items-center gap-1.5 flex-wrap">
+                                    <span>دفعة ص {b.pages.join('-')}</span>
+                                    {b.errorCode && (
+                                      <span dir="ltr" className="font-mono text-[10px] bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded">
+                                        {b.errorCode}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                </button>
+                                <p className="text-rose-800 leading-snug">{b.errorMessage}</p>
+                                {isExpanded && (
+                                  <div className="space-y-1 pt-1 border-t border-rose-200/70">
+                                    {b.errorDetail && (
+                                      <p dir="ltr" className="text-[10px] font-mono bg-white/80 rounded p-1.5 break-all text-left">
+                                        {b.errorDetail}
+                                      </p>
+                                    )}
+                                    {b.attemptedModels && b.attemptedModels.length > 0 && (
+                                      <div className="space-y-0.5">
+                                        {b.attemptedModels.map((am, idx) => (
+                                          <div
+                                            key={`${am.model}-${idx}`}
+                                            dir="ltr"
+                                            className="text-[10px] font-mono bg-white/70 px-1.5 py-0.5 rounded text-left break-all"
+                                          >
+                                            {am.model} → {am.status ?? am.code ?? 'ERR'}: {am.message}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                       </div>
                     )}
                   </div>

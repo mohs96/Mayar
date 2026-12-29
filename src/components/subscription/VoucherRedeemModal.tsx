@@ -10,12 +10,24 @@ interface VoucherRedeemModalProps {
   onSuccess?: () => void;
 }
 
+function normalizeCodeInput(raw: string): string {
+  const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+  const persian = '۰۱۲۳۴۵۶۷۸۹';
+  return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[٠-٩]/g, (d) => String(arabicIndic.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(persian.indexOf(d)))
+    .replace(/[‐‑‒–—―−ـ]/g, '-')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
 export function VoucherRedeemModal({ open, onClose, onSuccess }: VoucherRedeemModalProps) {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuthStore();
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; detail?: string } | null>(null);
   const [successInfo, setSuccessInfo] = useState<{
     planName: string;
     durationDays: number;
@@ -31,15 +43,15 @@ export function VoucherRedeemModal({ open, onClose, onSuccess }: VoucherRedeemMo
       navigate('/login');
       return;
     }
-    const cleaned = code.trim().toUpperCase();
+    const cleaned = normalizeCodeInput(code);
     if (!cleaned) {
-      setError('يرجى كتابة كود بطاقة الاشتراك الذي يبدأ بـ SUB-');
+      setError({ text: 'يرجى كتابة كود بطاقة الاشتراك الذي يبدأ بـ SUB-' });
       return;
     }
     if (cleaned.startsWith('MYR-')) {
-      setError(
-        'هذا كود تسجيل حساب وليس كود تفعيل اشتراك. يرجى إدخال كود بطاقة الاشتراك الذي يبدأ بـ SUB-'
-      );
+      setError({
+        text: 'هذا كود تسجيل حساب وليس كود تفعيل اشتراك. يرجى إدخال كود بطاقة الاشتراك الذي يبدأ بـ SUB-',
+      });
       return;
     }
     setSubmitting(true);
@@ -47,13 +59,20 @@ export function VoucherRedeemModal({ open, onClose, onSuccess }: VoucherRedeemMo
     try {
       const res = await redeemSubscriptionVoucher(cleaned);
       setSuccessInfo({
-        planName: res.redemption.plan_name_ar,
-        durationDays: res.redemption.duration_days,
-        endsAt: res.redemption.paid_ends_at,
+        planName: res.redemption?.plan_name_ar || res.plan?.name_ar || res.entitlement.planNameAr || 'باقة مِعيار',
+        durationDays: res.redemption?.duration_days ?? res.plan?.duration_days ?? res.entitlement.paidDaysRemaining,
+        endsAt: res.redemption?.paid_ends_at || res.entitlement.paidEndsAt || new Date().toISOString(),
       });
       onSuccess?.();
     } catch (err: any) {
-      setError(err?.message || 'تعذر تفعيل الكود، يرجى التأكد من صحته.');
+      const detail =
+        err?.status >= 500 && (err?.pgCode || err?.detail)
+          ? [err.pgCode ? `رمز: ${err.pgCode}` : '', err.detail || ''].filter(Boolean).join(' — ')
+          : undefined;
+      setError({
+        text: err?.message || 'تعذر تفعيل الكود، يرجى التأكد من صحته.',
+        detail,
+      });
     } finally {
       setSubmitting(false);
     }
@@ -156,7 +175,12 @@ export function VoucherRedeemModal({ open, onClose, onSuccess }: VoucherRedeemMo
 
             {error ? (
               <div className="rounded-xl border border-[#E8C5BF] bg-[#FDF2F0] px-3.5 py-2.5 text-xs font-semibold leading-relaxed text-[#9A3C2E]">
-                {error}
+                <div>{error.text}</div>
+                {error.detail ? (
+                  <div dir="ltr" className="mt-1 font-mono text-[11px] font-normal opacity-80">
+                    {error.detail}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

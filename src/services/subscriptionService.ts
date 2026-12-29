@@ -55,11 +55,17 @@ async function apiJson<T>(url: string, init?: RequestInit, requireAuth = true): 
   const res = await fetch(url, { ...init, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err: Error & { status?: number; code?: string; upgradeRequired?: boolean } = new Error(
-      data?.error || 'حدث خطأ أثناء تنفيذ الطلب.'
-    );
+    const err: Error & {
+      status?: number;
+      code?: string;
+      pgCode?: string;
+      detail?: string;
+      upgradeRequired?: boolean;
+    } = new Error(data?.error || 'حدث خطأ أثناء تنفيذ الطلب.');
     err.status = res.status;
     err.code = data?.code;
+    err.pgCode = data?.pgCode;
+    err.detail = data?.detail;
     err.upgradeRequired = Boolean(data?.upgradeRequired);
     throw err;
   }
@@ -76,10 +82,10 @@ export function fetchPublicPlans(): Promise<{ plans: SubscriptionPlan[] }> {
   return apiJson<{ plans: SubscriptionPlan[] }>('/api/subscriptions/plans', undefined, false);
 }
 
-export async function redeemSubscriptionVoucher(code: string): Promise<{
+export interface VoucherRedemptionResult {
   ok: boolean;
   message: string;
-  redemption: {
+  redemption?: {
     code: string;
     plan_id: string;
     plan_name_ar: string;
@@ -87,9 +93,32 @@ export async function redeemSubscriptionVoucher(code: string): Promise<{
     paid_ends_at: string;
     ai_daily_limit: number;
   };
+  plan?: {
+    id: string;
+    name_ar: string;
+    duration_days: number;
+    ai_daily_limit: number;
+  };
   entitlement: UserEntitlement;
+}
+
+export function verifySubscriptionVoucher(code: string): Promise<{
+  ok: boolean;
+  code: string;
+  plan_id: string;
+  plan_name_ar: string;
+  duration_days: number;
+  ai_daily_limit: number;
+  expires_at?: string | null;
 }> {
-  const res = await apiJson<any>('/api/subscriptions/redeem-voucher', {
+  return apiJson('/api/subscriptions/verify-voucher', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function redeemSubscriptionVoucher(code: string): Promise<VoucherRedemptionResult> {
+  const res = await apiJson<VoucherRedemptionResult>('/api/subscriptions/redeem-voucher', {
     method: 'POST',
     body: JSON.stringify({ code }),
   });

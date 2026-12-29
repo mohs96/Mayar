@@ -119,6 +119,12 @@ export interface ActivationFailure {
   detail?: string;
 }
 
+export function isActivationFailure(
+  value: { ok: boolean } | ActivationFailure
+): value is ActivationFailure {
+  return value.ok === false;
+}
+
 export interface ActivationPlanSummary {
   id: string;
   name_ar: string;
@@ -723,7 +729,7 @@ export async function verifyActivationCode(params: {
   }
 
   const normalized = validateNormalizedCode(params.rawCode);
-  if (!normalized.ok) return normalized;
+  if (isActivationFailure(normalized)) return normalized;
 
   try {
     const found = await findVoucherRow(supabase, normalized.code);
@@ -871,7 +877,7 @@ export async function redeemActivationCode(params: {
   }
 
   const normalized = validateNormalizedCode(params.rawCode);
-  if (!normalized.ok) return normalized;
+  if (isActivationFailure(normalized)) return normalized;
 
   const profileMeta = params.profileMeta;
 
@@ -1471,7 +1477,7 @@ export async function revokeSubscriptionVoucher(params: {
   }
 
   const normalized = validateNormalizedCode(params.rawCode);
-  if (!normalized.ok) return normalized;
+  if (isActivationFailure(normalized)) return normalized;
 
   const found = await findVoucherRow(supabase, normalized.code);
   if (found.error) {

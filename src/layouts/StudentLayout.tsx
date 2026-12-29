@@ -106,6 +106,7 @@ const NAV_GROUPS: NavGroup[] = [
       },
       { icon: Sparkles, labelKey: 'nav.adaptivePractice', path: '/student/adaptive-practice' },
       { icon: AlertTriangle, labelKey: 'nav.mistakes', path: '/student/mistakes' },
+      { icon: CheckSquare, labelKey: 'nav.decisionCheck', path: '/student/decision-check' },
     ],
   },
   {
@@ -172,6 +173,7 @@ const PRIMARY_BOTTOM_ITEMS: Array<NavItem & { activePaths: string[] }> = [
       '/student/flashcards',
       '/student/adaptive-practice',
       '/student/mistakes',
+      '/student/decision-check',
     ],
   },
   {

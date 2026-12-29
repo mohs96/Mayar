@@ -17,6 +17,7 @@ import {
 } from '../lib/entitlements';
 import {
   generateSubscriptionVouchers,
+  isActivationFailure,
   listSubscriptionVouchers,
   redeemActivationCode,
   revokeSubscriptionVoucher,
@@ -324,7 +325,7 @@ subscriptionsRouter.post(
       userId: user.uid,
     });
 
-    if (!result.ok) {
+    if (isActivationFailure(result)) {
       return res.status(result.httpStatus).json({
         ok: false,
         code: result.code,
@@ -360,7 +361,7 @@ subscriptionsRouter.post(
         profileMeta,
       });
 
-      if (!result.ok) {
+      if (isActivationFailure(result)) {
         return res.status(result.httpStatus).json({
           ok: false,
           code: result.code,
@@ -865,7 +866,7 @@ subscriptionsRouter.post(
       createdBy: req.platformUser?.email || req.platformUser?.uid || 'admin',
     });
 
-    if (!result.ok) {
+    if (isActivationFailure(result)) {
       return res.status(result.httpStatus).json({
         ok: false,
         code: result.code,
@@ -900,7 +901,7 @@ subscriptionsRouter.get('/admin/vouchers', ...adminOnly, async (req, res: Respon
     limit: format === 'csv' ? 2000 : 300,
   });
 
-  if (!result.ok) {
+  if (isActivationFailure(result)) {
     return res.status(result.httpStatus).json({
       ok: false,
       code: result.code,
@@ -954,7 +955,7 @@ subscriptionsRouter.patch(
       actor: req.platformUser?.email || req.platformUser?.uid || 'admin',
     });
 
-    if (!result.ok) {
+    if (isActivationFailure(result)) {
       return res.status(result.httpStatus).json({
         ok: false,
         code: result.code,

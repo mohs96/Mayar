@@ -21,6 +21,7 @@ const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard').t
 const StudentStudyPlan = lazy(() => import('./pages/student/StudentStudyPlan').then((m) => ({ default: m.StudentStudyPlan })));
 const StudyOsDashboard = lazy(() => import('./pages/student/StudyOsDashboard').then((m) => ({ default: m.StudyOsDashboard })));
 const StudentMistakes = lazy(() => import('./pages/student/StudentMistakes').then((m) => ({ default: m.StudentMistakes })));
+const DecisionCheckPage = lazy(() => import('./pages/student/DecisionCheckPage').then((m) => ({ default: m.DecisionCheckPage })));
 const StudentAdaptivePractice = lazy(() => import('./pages/student/StudentAdaptivePractice').then((m) => ({ default: m.StudentAdaptivePractice })));
 const StudentAchievements = lazy(() => import('./pages/student/StudentAchievements').then((m) => ({ default: m.StudentAchievements })));
 const StudentProgress = lazy(() => import('./pages/student/StudentProgress').then((m) => ({ default: m.StudentProgress })));
@@ -171,6 +172,7 @@ export default function App() {
                 <Route path="legacy-study-plan" element={<StudentStudyPlan />} />
                 <Route path="adaptive-practice" element={<StudentAdaptivePractice />} />
                 <Route path="mistakes" element={<StudentMistakes />} />
+                <Route path="decision-check" element={<DecisionCheckPage />} />
                 <Route path="achievements" element={<StudentAchievements />} />
                 <Route path="progress" element={<StudentProgress />} />
                 <Route path="flashcards" element={<StudentFlashcards />} />

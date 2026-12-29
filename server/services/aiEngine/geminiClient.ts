@@ -1,6 +1,12 @@
 import { GoogleGenAI, Schema, ThinkingLevel } from '@google/genai';
 import type { AiEngineUsageTokens } from './types';
 import {
+  GeminiAutoDiscoveryError,
+  getSharedGeminiClient,
+  isGeminiApiKeyConfigured,
+  sanitizeGeminiErrorMessage,
+} from '../../lib/geminiClient';
+import {
   DEFAULT_GEMINI_LITE_MODEL,
   DEFAULT_GEMINI_PRIMARY_MODEL,
   DEFAULT_GEMINI_SECONDARY_MODEL,
@@ -58,54 +64,26 @@ export class AiEngineError extends Error {
   }
 }
 
-let cachedClient: GoogleGenAI | null = null;
-let cachedApiKey = '';
-
 export function isGeminiConfigured(): boolean {
-  return Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+  return isGeminiApiKeyConfigured();
 }
 
 export function getGeminiClient(): GoogleGenAI {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    throw new AiEngineError(
-      'GEMINI_NOT_CONFIGURED',
-      503,
-      'خدمة الذكاء الاصطناعي غير مهيأة حالياً لعدم توفر مفتاح الخادم.',
-      false
-    );
+  try {
+    return getSharedGeminiClient();
+  } catch (err: any) {
+    if (err instanceof GeminiAutoDiscoveryError) {
+      throw new AiEngineError(
+        'GEMINI_NOT_CONFIGURED',
+        err.status,
+        err.message,
+        err.isTransient,
+        err.detail,
+        err.attemptedModels
+      );
+    }
+    throw err;
   }
-  if (!cachedClient || cachedApiKey !== apiKey) {
-    cachedClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-    cachedApiKey = apiKey;
-  }
-  return cachedClient;
-}
-
-function isTransientError(err: any): boolean {
-  const status = Number(err?.status || err?.code || 0);
-  const msg = String(err?.message || '').toLowerCase();
-  return (
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate limit') ||
-    msg.includes('unavailable') ||
-    msg.includes('timeout') ||
-    msg.includes('timed out') ||
-    msg.includes('econnreset') ||
-    msg.includes('fetch failed')
-  );
 }
 
 function extractBalancedJson(rawText: string): string {
@@ -114,7 +92,6 @@ function extractBalancedJson(rawText: string): string {
     throw new Error('استجابة فارغة من نموذج الذكاء الاصطناعي.');
   }
 
-  // Strip optional code fences
   const unfenced = trimmed
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
@@ -152,44 +129,22 @@ export interface StructuredGeminiCallResult<T> {
   tokensUsed: AiEngineUsageTokens;
 }
 
-async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new AiEngineError('GEMINI_TIMEOUT', 504, 'انتهت مهلة الاتصال بمحرك الذكاء الاصطناعي.', true));
-    }, timeoutMs);
-  });
-
-  try {
-    return await Promise.race([promise, timeoutPromise]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 export async function generateStructuredWithGemini<T>(
   options: StructuredGeminiCallOptions
 ): Promise<StructuredGeminiCallResult<T>> {
   const ai = getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 55000;
-  const primaryThinking = options.thinkingLevel ?? ThinkingLevel.LOW;
-  const fallbackThinking = options.fallbackThinkingLevel ?? ThinkingLevel.MINIMAL;
 
   try {
     const { response, modelUsed } = await generateContentWithFallback(
       ai,
-      (modelName) => {
-        const activeThinking: ThinkingLevel | undefined =
-          modelName === FALLBACK_GEMINI_MODEL ? fallbackThinking : primaryThinking;
+      () => {
         const config: Record<string, any> = {
           systemInstruction: options.systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: options.responseSchema,
           ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
         };
-        if (activeThinking) {
-          config.thinkingConfig = { thinkingLevel: activeThinking };
-        }
         return {
           contents: options.contents,
           config,
@@ -232,7 +187,8 @@ export async function generateStructuredWithGemini<T>(
     throw new AiEngineError(
       'GEMINI_UNAVAILABLE',
       503,
-      err?.message || 'تعذر إتمام الطلب عبر محرك الذكاء الاصطناعي حالياً. يرجى المحاولة مجدداً.',
+      sanitizeGeminiErrorMessage(err?.message || err) ||
+        'تعذر إتمام الطلب عبر محرك الذكاء الاصطناعي حالياً. يرجى المحاولة مجدداً.',
       true
     );
   }

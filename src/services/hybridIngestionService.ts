@@ -30,30 +30,47 @@ export class HybridApiError extends Error {
   }
 }
 
+function tryParseJson(rawText: string): any {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
 async function parseHybridResponse<T>(res: Response): Promise<T> {
-  const contentType = res.headers.get('content-type') || '';
-  const data: any = contentType.includes('application/json')
-    ? await res.json().catch(() => null)
-    : null;
+  const rawText = await res.text().catch(() => '');
+  const data: any = tryParseJson(rawText);
 
   if (!res.ok) {
+    if (data && typeof data === 'object') {
+      throw new HybridApiError({
+        status: res.status,
+        code: String(data.code || data.errorCode || `HTTP_${res.status}`),
+        message: String(
+          data.error || data.message || `فشل الطلب إلى الخادم (HTTP ${res.status}).`
+        ),
+        detail: data.detail ? String(data.detail) : undefined,
+        attemptedModels: Array.isArray(data.attemptedModels)
+          ? data.attemptedModels
+          : undefined,
+      });
+    }
     throw new HybridApiError({
       status: res.status,
-      code: String(data?.code || `HTTP_${res.status}`),
-      message: String(
-        data?.error || data?.message || `فشل الطلب إلى الخادم (HTTP ${res.status}).`
-      ),
-      detail: data?.detail ? String(data.detail) : undefined,
-      attemptedModels: Array.isArray(data?.attemptedModels)
-        ? data.attemptedModels
-        : undefined,
+      code: `NON_JSON_HTTP_${res.status}`,
+      message: `الخادم أعاد استجابة غير متوقعة (${res.status})`,
+      detail: rawText.slice(0, 240) || undefined,
     });
   }
   if (!data) {
     throw new HybridApiError({
       status: res.status,
-      code: 'INVALID_JSON_RESPONSE',
-      message: 'استجابة غير متوقعة من الخادم.',
+      code: `NON_JSON_HTTP_${res.status}`,
+      message: `الخادم أعاد استجابة غير متوقعة (${res.status})`,
+      detail: rawText.slice(0, 240) || undefined,
     });
   }
   return data as T;
@@ -64,17 +81,46 @@ export async function probeHybridGeminiHealth(): Promise<GeminiHealthResponse> {
   const res = await fetch('/api/admin/hybrid-ingestion/health', {
     method: 'GET',
     headers,
+    cache: 'no-store',
   });
-  const data = await res.json().catch(() => null);
-  if (data && typeof data.ok === 'boolean') {
-    return data as GeminiHealthResponse;
+  const rawText = await res.text().catch(() => '');
+  const data = tryParseJson(rawText);
+  if (data && typeof data === 'object' && typeof data.ok === 'boolean') {
+    return {
+      ok: data.ok,
+      activeModel: data.activeModel ?? null,
+      availableModels: Array.isArray(data.availableModels) ? data.availableModels : [],
+      keyConfigured: typeof data.keyConfigured === 'boolean' ? data.keyConfigured : undefined,
+      keySource: data.keySource ?? null,
+      errorCode: data.errorCode ? String(data.errorCode) : undefined,
+      error: data.error ? String(data.error) : undefined,
+      detail: data.detail ? String(data.detail) : undefined,
+      attemptedModels: Array.isArray(data.attemptedModels) ? data.attemptedModels : [],
+      checkedAt: data.checkedAt ? String(data.checkedAt) : new Date().toISOString(),
+    };
   }
-  throw new HybridApiError({
-    status: res.status,
-    code: String(data?.code || `HTTP_${res.status}`),
-    message: String(data?.error || 'تعذر فحص اتصال Gemini.'),
-    detail: data?.detail,
-  });
+  if (!data) {
+    return {
+      ok: false,
+      activeModel: null,
+      availableModels: [],
+      errorCode: `NON_JSON_HTTP_${res.status}`,
+      error: `الخادم أعاد استجابة غير متوقعة (${res.status})`,
+      detail: rawText.slice(0, 240) || undefined,
+      attemptedModels: [],
+      checkedAt: new Date().toISOString(),
+    };
+  }
+  return {
+    ok: false,
+    activeModel: null,
+    availableModels: [],
+    errorCode: String(data.code || data.errorCode || `HTTP_${res.status}`),
+    error: String(data.error || data.message || `تعذر فحص اتصال Gemini (HTTP ${res.status}).`),
+    detail: data.detail ? String(data.detail) : undefined,
+    attemptedModels: Array.isArray(data.attemptedModels) ? data.attemptedModels : [],
+    checkedAt: data.checkedAt ? String(data.checkedAt) : new Date().toISOString(),
+  };
 }
 
 export async function createHybridChapter(params: {

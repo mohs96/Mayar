@@ -7,9 +7,12 @@ import {
 } from '../middleware/platformAuth';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
 import {
+  classifyGeminiError,
   GeminiAutoDiscoveryError,
   generateContentWithAutoDiscovery,
+  getHttpStatusForGeminiErrorCode,
   probeGeminiHealth,
+  resolveGeminiApiKey,
   sanitizeGeminiErrorMessage,
 } from '../lib/geminiClient';
 import {
@@ -42,7 +45,7 @@ import type {
 export const hybridIngestionRouter = express.Router();
 
 const MAX_BATCH_PAGES = 4;
-const MAX_BATCH_BASE64_BYTES = Math.floor(3.5 * 1024 * 1024);
+const MAX_BATCH_BASE64_BYTES = Math.floor(6 * 1024 * 1024);
 
 hybridIngestionRouter.use(authenticatePlatformUser);
 hybridIngestionRouter.use(requirePlatformRoles(['admin', 'teacher']));
@@ -366,23 +369,41 @@ ${params.existingUnitsSummary || 'لا توجد فصول أو دروس مسجل�
 - ارجع JSON صالحاً فقط.${params.learnedRulesBlock ? `\n\n${params.learnedRulesBlock}` : ''}`;
 }
 
-function buildErrorResponse(res: express.Response, err: any, fallbackMessage: string, route = 'hybrid-ingestion') {
+function buildErrorResponse(
+  res: express.Response,
+  err: any,
+  fallbackMessage: string,
+  route = 'hybrid-ingestion',
+  pageNumbers: number[] = []
+) {
   if (err instanceof GeminiAutoDiscoveryError) {
-    return res.status(err.status).json(err.toJSONPayload());
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      ...(pageNumbers.length > 0 ? { pageNumbers } : {}),
+    });
   }
   const message = sanitizeGeminiErrorMessage(err?.message || err) || fallbackMessage;
+  const isParseErr =
+    /json/i.test(message) && /(parse|empty|structured)/i.test(message);
+  const code = String(
+    err?.code || (isParseErr ? 'GEMINI_JSON_PARSE_ERROR' : 'HYBRID_INGEST_ERROR')
+  );
   recordPlatformIncident({
-    code: err?.code || 'HYBRID_INGEST_ERROR',
+    code,
     route,
     status: 500,
     message: fallbackMessage,
     detail: message,
   });
-  return res.status(500).json({
-    code: err?.code || 'HYBRID_INGEST_ERROR',
-    error: fallbackMessage,
+  return res.status(isParseErr ? 502 : 500).json({
+    ok: false,
+    code,
+    error: isParseErr
+      ? 'أعاد Gemini استجابة غير مطابقة لصيغة JSON المطلوبة. أعد محاولة هذه الدفعة.'
+      : fallbackMessage,
     detail: message,
-    attemptedModels: [],
+    attemptedModels: Array.isArray(err?.attemptedModels) ? err.attemptedModels : [],
+    ...(pageNumbers.length > 0 ? { pageNumbers } : {}),
   });
 }
 
@@ -489,8 +510,27 @@ function collectDescendantUnitIds(units: any[], rootChapterId: string): Set<stri
  * GET /api/admin/hybrid-ingestion/health
  */
 hybridIngestionRouter.get('/health', async (_req, res) => {
-  const health = await probeGeminiHealth();
-  return res.status(health.ok ? 200 : 503).json(health);
+  try {
+    const health = await probeGeminiHealth();
+    const status = health.ok ? 200 : getHttpStatusForGeminiErrorCode(health.errorCode);
+    return res.status(status).json(health);
+  } catch (err: any) {
+    const classified = classifyGeminiError(err);
+    const resolved = resolveGeminiApiKey();
+    const status = getHttpStatusForGeminiErrorCode(classified.code);
+    return res.status(status).json({
+      ok: false,
+      activeModel: null,
+      availableModels: [],
+      keyConfigured: Boolean(resolved.key),
+      keySource: resolved.source,
+      errorCode: classified.code,
+      error: classified.message,
+      detail: sanitizeGeminiErrorMessage(err?.message || err),
+      attemptedModels: [],
+      checkedAt: new Date().toISOString(),
+    });
+  }
 });
 
 /**
@@ -603,9 +643,12 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
 
   if (totalBytes > MAX_BATCH_BASE64_BYTES) {
     return res.status(413).json({
+      ok: false,
       code: 'BATCH_PAYLOAD_TOO_LARGE',
-      error: 'حجم صور هذه الدفعة يتجاوز الحد الآمن (3.5 MB). قلّل عدد الصفحات في الدفعة إلى 1 صفحة ثم أعد المحاولة.',
+      error: 'حجم صور هذه الدفعة يتجاوز الحد الآمن (6 MB). قلّل عدد الصفحات في الدفعة إلى 1 صفحة ثم أعد المحاولة.',
       detail: `Payload bytes: ${totalBytes}, limit: ${MAX_BATCH_BASE64_BYTES}`,
+      attemptedModels: [],
+      pageNumbers: pages.map((p) => Number(p.pageNumber)).filter((n) => Number.isFinite(n)),
     });
   }
 
@@ -625,16 +668,22 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
 
     if (tbErr || !textbook) {
       return res.status(404).json({
+        ok: false,
         code: 'TEXTBOOK_NOT_FOUND',
         error: 'الكتاب الدراسي المحدد غير موجود في قاعدة البيانات.',
         detail: tbErr?.message,
+        attemptedModels: [],
+        pageNumbers,
       });
     }
     if (unitsErr) {
       return res.status(500).json({
+        ok: false,
         code: 'UNITS_FETCH_FAILED',
         error: 'تعذر قراءة هيكل فصول الكتاب.',
         detail: unitsErr.message,
+        attemptedModels: [],
+        pageNumbers,
       });
     }
 
@@ -646,8 +695,11 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
 
     if (chapterUnitId !== 'auto' && !targetChapter) {
       return res.status(404).json({
+        ok: false,
         code: 'CHAPTER_NOT_FOUND',
         error: 'الفصل المحدد غير موجود ضمن هذا الكتاب.',
+        attemptedModels: [],
+        pageNumbers,
       });
     }
 
@@ -1246,7 +1298,13 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
     };
     return res.json(payload);
   } catch (err: any) {
-    return buildErrorResponse(res, err, 'فشل تحليل وحفظ دفعة الصفحات عبر Gemini.');
+    return buildErrorResponse(
+      res,
+      err,
+      'فشل تحليل وحفظ دفعة الصفحات عبر Gemini.',
+      'hybrid-ingestion/batch',
+      pageNumbers
+    );
   }
 });
 

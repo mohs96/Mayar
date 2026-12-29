@@ -68,8 +68,13 @@ export interface GeminiHealthResponse {
   ok: boolean;
   activeModel: string | null;
   availableModels: string[];
+  keyConfigured?: boolean;
+  keySource?: 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | null;
   errorCode?: string;
+  error?: string;
   detail?: string;
+  attemptedModels?: GeminiAttemptDiagnostic[];
+  checkedAt?: string;
 }
 
 export interface QuizletSolutionStep {
