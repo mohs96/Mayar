@@ -4,6 +4,14 @@ import type {
   GeminiHealthResponse,
 } from '../../shared/smartCurriculumTypes';
 import { recordPlatformIncident } from './errorTelemetry';
+import {
+  AiClientError,
+  executeGeminiRequestOnGroq,
+  getHttpStatusForAiErrorCode,
+  resolveAiProviderOrNull,
+  sanitizeAiErrorMessage,
+  stripEnvQuotes,
+} from '../services/aiClient';
 
 /**
  * Single-source-of-truth self-healing Gemini Client for ALL Miyar server endpoints.
@@ -116,20 +124,7 @@ export function getCachedDiscoveredModels(): string[] {
 }
 
 export function sanitizeGeminiErrorMessage(raw: unknown, maxLen = 280): string {
-  let msg = String(raw || '').trim();
-  const { key } = resolveGeminiApiKey();
-  if (key && key.length >= 8) {
-    msg = msg.split(key).join('[REDACTED_KEY]');
-  }
-  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[REDACTED_KEY]');
-  msg = msg.replace(/x-goog-api-key\s*[:=]\s*[^\s,;'"&}]+/gi, 'x-goog-api-key=[REDACTED]');
-  msg = msg.replace(/key=[0-9A-Za-z\-_]{8,}/gi, 'key=[REDACTED]');
-  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{10,}/gi, 'Bearer [REDACTED]');
-  msg = msg.replace(/\s+/g, ' ').trim();
-  if (msg.length > maxLen) {
-    msg = `${msg.slice(0, maxLen)}...`;
-  }
-  return msg;
+  return sanitizeAiErrorMessage(raw, maxLen);
 }
 
 export function extractGeminiErrorStatus(err: any): number | null {
@@ -314,23 +309,7 @@ export function classifyGeminiError(err: any): ClassifiedGeminiError {
 }
 
 export function getHttpStatusForGeminiErrorCode(code?: string): number {
-  switch (code) {
-    case 'GEMINI_API_KEY_MISSING':
-    case 'GEMINI_NOT_CONFIGURED':
-      return 503;
-    case 'GEMINI_RATE_LIMITED':
-      return 429;
-    case 'GEMINI_NETWORK_TIMEOUT':
-    case 'GEMINI_TIMEOUT':
-      return 504;
-    case 'GEMINI_INVALID_API_KEY':
-    case 'GEMINI_KEY_RESTRICTED':
-    case 'GEMINI_MODEL_UNAVAILABLE':
-    case 'GEMINI_BAD_REQUEST':
-    case 'GEMINI_UPSTREAM_ERROR':
-    default:
-      return 502;
-  }
+  return getHttpStatusForAiErrorCode(code);
 }
 
 export class GeminiAutoDiscoveryError extends Error {
@@ -759,6 +738,10 @@ export interface AutoDiscoveryCallOptions {
   deadlineAtMs?: number;
   /** Skip pre-flight discovery (used when caller already refreshed discovery). */
   skipInitialDiscovery?: boolean;
+  /** Force Gemini path (used internally by aiClient.ts when AI_PROVIDER=gemini). */
+  forceGemini?: boolean;
+  /** Prefer fast model (`GROQ_FAST_MODEL`) when executing on Groq. */
+  fast?: boolean;
 }
 
 export interface AutoDiscoveryCallResult<T = any> {
@@ -768,15 +751,42 @@ export interface AutoDiscoveryCallResult<T = any> {
 }
 
 /**
- * Resilient `ai.models.generateContent` runner using live discovered models first
- * and forcing one discovery refresh on HTTP 404 / NOT_FOUND (prepended ahead of static fallbacks).
+ * Resilient AI runner that routes transparently to Groq (primary default via `aiClient.ts`)
+ * or live auto-discovered Gemini models when Gemini is selected/injected.
  */
 export async function generateContentWithAutoDiscovery(
   paramsBuilder: (model: string) => Record<string, any>,
   options?: AutoDiscoveryCallOptions
 ): Promise<AutoDiscoveryCallResult<any>> {
-  const ai = options?.ai || getSharedGeminiClient();
   const label = options?.contextLabel || 'GeminiAuto';
+
+  if (!options?.forceGemini && !options?.ai) {
+    const activeProvider = resolveAiProviderOrNull();
+    const explicitProvider = stripEnvQuotes(process.env.AI_PROVIDER).toLowerCase();
+    if (activeProvider === 'groq' || explicitProvider === 'groq') {
+      try {
+        const rawParams = paramsBuilder('groq');
+        return await executeGeminiRequestOnGroq(rawParams, {
+          timeoutMs: options?.timeoutMs,
+          deadlineAtMs: options?.deadlineAtMs,
+          fast: options?.fast,
+        });
+      } catch (err: any) {
+        if (err instanceof AiClientError) {
+          recordPlatformIncident({
+            code: err.code,
+            route: label,
+            status: err.status,
+            message: err.message,
+            detail: err.detail,
+          });
+        }
+        throw err;
+      }
+    }
+  }
+
+  const ai = options?.ai || getSharedGeminiClient();
   const attempted: GeminiAttemptDiagnostic[] = [];
   const triedKeys = new Set<string>();
   let discoveredOnce = Boolean(options?.skipInitialDiscovery);

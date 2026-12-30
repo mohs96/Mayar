@@ -10,6 +10,14 @@ import {
 } from '../services/aiEngine/geminiClient';
 import { generateContentWithFallback } from '../lib/aiModels';
 import {
+  getSharedGeminiClient,
+} from '../lib/geminiClient';
+import {
+  AiClientError,
+  resolveAiProvider,
+  resolveAiProviderOrNull,
+} from '../services/aiClient';
+import {
   AiLanguage,
   IRAQI_MASTER_TEACHER_PEDAGOGY,
   appendLanguageInstruction,
@@ -41,23 +49,21 @@ async function withTimeout<T>(promise: Promise<T>, ms: number = LEARNING_AI_TIME
   }
 }
 
-const getAiClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured");
+const getAiClient = (): GoogleGenAI => {
+  const provider = resolveAiProviderOrNull();
+  if (provider === 'groq') {
+    return undefined as unknown as GoogleGenAI;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      }
-    }
-  });
+  if (provider === 'gemini') {
+    return getSharedGeminiClient();
+  }
+  // Throws structured AiClientError('AI_KEY_MISSING', 503)
+  resolveAiProvider();
+  return undefined as unknown as GoogleGenAI;
 };
 
 async function generateLearningAiWithFallback(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | undefined,
   request: { contents: any; config?: any },
   options?: {
     models?: string[];

@@ -14,6 +14,11 @@ import {
   generateContentWithFallback,
   runWithModelFallback,
 } from '../lib/aiModels';
+import {
+  AiClientError,
+  generateText,
+  resolveAiProviderOrNull,
+} from '../services/aiClient';
 import { generateChunkEmbedding768 } from '../lib/visionIngestion';
 import {
   listPublicVerifiedFaqs,
@@ -434,26 +439,38 @@ cortexReasonRouter.post(
 
       const userPrompt = `${currentStep ? `الخطوة الحالية التي يقف عندها الطالب: ${currentStep}\n\n` : ''}المصادر المفعّلة فقط:\n${sourceBlock}\n\nسؤال الطالب:\n${question}`;
 
-      const ai = getGeminiClient();
-      const { result: stream } = await runWithModelFallback(
-        (model) =>
-          ai.models.generateContentStream({
-            model,
-            contents: userPrompt,
-            config: {
-              systemInstruction,
-            },
-          }),
-        { contextLabel: 'MiyarStudio:stream' }
-      );
-
       let fullAnswer = '';
-      for await (const chunk of stream) {
-        if (closed) break;
-        const deltaText = chunk?.text;
-        if (deltaText) {
-          fullAnswer += deltaText;
-          writeSse(res, 'delta', { text: deltaText });
+      if (resolveAiProviderOrNull() === 'groq') {
+        const resText = await generateText({
+          prompt: userPrompt,
+          systemInstruction,
+          contextLabel: 'MiyarStudio:stream',
+        });
+        fullAnswer = resText.text;
+        if (!closed && fullAnswer) {
+          writeSse(res, 'delta', { text: fullAnswer });
+        }
+      } else {
+        const ai = getGeminiClient();
+        const { result: stream } = await runWithModelFallback(
+          (model) =>
+            ai.models.generateContentStream({
+              model,
+              contents: userPrompt,
+              config: {
+                systemInstruction,
+              },
+            }),
+          { contextLabel: 'MiyarStudio:stream' }
+        );
+
+        for await (const chunk of stream) {
+          if (closed) break;
+          const deltaText = chunk?.text;
+          if (deltaText) {
+            fullAnswer += deltaText;
+            writeSse(res, 'delta', { text: deltaText });
+          }
         }
       }
 
@@ -476,7 +493,7 @@ cortexReasonRouter.post(
 
         try {
           const { response: retry } = await generateContentWithFallback(
-            ai,
+            resolveAiProviderOrNull() === 'groq' ? (undefined as any) : getGeminiClient(),
             () => ({
               contents: userPrompt,
               config: {
@@ -530,7 +547,9 @@ cortexReasonRouter.post(
       res.end();
     } catch (err: any) {
       if (!closed) {
-        if (err instanceof GeminiChainError) {
+        if (err instanceof AiClientError) {
+          writeSse(res, 'error', err.toJSONPayload());
+        } else if (err instanceof GeminiChainError) {
           writeSse(res, 'error', err.toJSONPayload());
         } else {
           writeSse(res, 'error', { error: err?.message || 'تعذر توليد الإجابة المستندة للمصادر.' });
@@ -834,7 +853,7 @@ miyarStudioRouter.post(
         isPaidOrStaffForAudio = Boolean(quota.entitlement.isPaid || quota.entitlement.isStaff);
       }
 
-      const ai = getGeminiClient();
+      const ai = resolveAiProviderOrNull() === 'groq' ? (undefined as any) : getGeminiClient();
       let payload: any = {};
 
       if (artifactType === 'audio_overview') {
@@ -1016,6 +1035,10 @@ miyarStudioRouter.post(
 
       return res.json({ cached: false, artifactType, payload: responsePayload });
     } catch (err: any) {
+      if (err instanceof AiClientError) {
+        if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
+        return res.status(err.status).json(err.toJSONPayload());
+      }
       if (err instanceof GeminiChainError) {
         console.error(`[MiyarStudio:generate:${artifactType}] ${err.code}:`, err.detail);
         return res.status(err.status).json(err.toJSONPayload());

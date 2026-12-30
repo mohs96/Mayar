@@ -17,6 +17,11 @@ import {
   getGeminiModelChain,
   type AttemptedModelDiagnostic,
 } from '../../lib/aiModels';
+import {
+  AiClientError,
+  isAnyAiProviderConfigured,
+  resolveAiProviderOrNull,
+} from '../aiClient';
 
 export {
   DEFAULT_GEMINI_LITE_MODEL,
@@ -65,7 +70,7 @@ export class AiEngineError extends Error {
 }
 
 export function isGeminiConfigured(): boolean {
-  return isGeminiApiKeyConfigured();
+  return isAnyAiProviderConfigured();
 }
 
 export function getGeminiClient(): GoogleGenAI {
@@ -132,7 +137,8 @@ export interface StructuredGeminiCallResult<T> {
 export async function generateStructuredWithGemini<T>(
   options: StructuredGeminiCallOptions
 ): Promise<StructuredGeminiCallResult<T>> {
-  const ai = getGeminiClient();
+  const activeProvider = resolveAiProviderOrNull();
+  const ai = activeProvider === 'groq' ? (undefined as unknown as GoogleGenAI) : getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 55000;
 
   try {
@@ -171,6 +177,16 @@ export async function generateStructuredWithGemini<T>(
       },
     };
   } catch (err: any) {
+    if (err instanceof AiClientError) {
+      throw new AiEngineError(
+        err.code,
+        err.status,
+        err.message,
+        err.isTransient,
+        err.detail,
+        err.attemptedModels
+      );
+    }
     if (err instanceof GeminiChainError) {
       throw new AiEngineError(
         err.code,

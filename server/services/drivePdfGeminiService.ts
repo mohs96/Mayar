@@ -5,6 +5,11 @@ import { GoogleGenAI, Schema, Type } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
 import { PRIMARY_GEMINI_MODEL } from './aiEngine/geminiClient';
 import { generateContentWithFallback } from '../lib/aiModels';
+import { getSharedGeminiClient } from '../lib/geminiClient';
+import {
+  extractTextFromPdfBase64,
+  resolveAiProviderOrNull,
+} from './aiClient';
 import {
   DriveApiClientError,
   DriveFileMeta,
@@ -223,19 +228,9 @@ const VALID_ROUNDS = new Set([
   'supplementary',
 ]);
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY غير مضبوط على الخادم.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+function getGeminiClient(): GoogleGenAI | undefined {
+  if (resolveAiProviderOrNull() === 'groq') return undefined;
+  return getSharedGeminiClient();
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -857,7 +852,7 @@ async function extractPdfSampleTextFallbackFromPath(
 }
 
 async function generatePdfExtractionWithFallback(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | undefined,
   parts: any[]
 ): Promise<{ text: string; modelUsed: string }> {
   const { response, modelUsed } = await generateContentWithFallback(
@@ -1073,13 +1068,45 @@ async function analyzePdfBufferWithGemini(
   const lessonByTitle = new Map<string, { id: string; chapterId: string; unitId: string; title: string }>();
   lessons.forEach((l) => lessonByTitle.set(normalizeArabicKey(l.title), l));
 
-  // 2. Prepare multimodal payload for Gemini (inlineData <= 18MB, else Files API streaming from disk or Buffer)
+  // 2. Prepare payload (on Groq extract text server-side via pdfjs-dist; on Gemini use inlineData / Files API)
+  const activeProvider = resolveAiProviderOrNull();
   const ai = getGeminiClient();
   const parts: any[] = [];
   let uploadedFileName: string | null = null;
 
   try {
-    if (buffer && buffer.length <= MAX_INLINE_PDF_BYTES) {
+    if (activeProvider === 'groq') {
+      if (filePath) {
+        const extracted = await extractPdfSampleTextFallbackFromPath(filePath);
+        if (extracted?.sampleText?.trim()) {
+          parts.push({
+            text: `[محتوى نصي مستخرج من ملف PDF (${extracted.totalPages} صفحة)]\n${extracted.sampleText}`,
+          });
+        } else {
+          const diskBuf = await fs.promises.readFile(filePath);
+          parts.push({
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: diskBuf.toString('base64'),
+            },
+          });
+        }
+      } else if (buffer) {
+        const extractedText = await extractTextFromPdfBase64(buffer.toString('base64'));
+        if (extractedText) {
+          parts.push({
+            text: `[محتوى نصي مستخرج من ملف PDF]\n${extractedText}`,
+          });
+        } else {
+          parts.push({
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: buffer.toString('base64'),
+            },
+          });
+        }
+      }
+    } else if (buffer && buffer.length <= MAX_INLINE_PDF_BYTES) {
       parts.push({
         inlineData: {
           mimeType: 'application/pdf',
@@ -1094,7 +1121,7 @@ async function analyzePdfBufferWithGemini(
           data: diskBuf.toString('base64'),
         },
       });
-    } else if (filePath) {
+    } else if (filePath && ai) {
       const uploaded = await uploadLargePdfFileToGeminiFiles(ai, filePath, meta.name);
       uploadedFileName = uploaded.name;
       parts.push({
@@ -1103,7 +1130,7 @@ async function analyzePdfBufferWithGemini(
           mimeType: 'application/pdf',
         },
       });
-    } else if (buffer) {
+    } else if (buffer && ai) {
       const uploaded = await uploadLargePdfToGeminiFiles(ai, buffer, meta.name);
       uploadedFileName = uploaded.name;
       parts.push({

@@ -170,13 +170,13 @@ export interface GenerateContentFallbackResult<T = any> {
 }
 
 export async function generateContentWithFallback(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | undefined,
   paramsBuilder: (model: string) => Record<string, any>,
   options?: GenerateContentFallbackOptions
 ): Promise<GenerateContentFallbackResult<any>> {
   try {
     return await generateContentWithAutoDiscovery(paramsBuilder, {
-      ai,
+      ...(ai ? { ai } : {}),
       preferredModels: options?.preferredModels,
       timeoutMs: options?.timeoutMs,
       perModelTimeoutMs: options?.perModelTimeoutMs,

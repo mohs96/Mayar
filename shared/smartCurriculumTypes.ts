@@ -66,13 +66,18 @@ export interface GeminiAttemptDiagnostic {
 
 export interface GeminiHealthResponse {
   ok: boolean;
+  provider?: 'groq' | 'gemini' | null;
+  model?: string | null;
   activeModel: string | null;
+  latencyMs?: number;
   availableModels: string[];
   keyConfigured?: boolean;
-  keySource?: 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | null;
+  keySource?: 'GROQ_API_KEY' | 'GEMINI_API_KEY' | 'GOOGLE_API_KEY' | null;
+  code?: string;
   errorCode?: string;
   error?: string;
   detail?: string;
+  retryAfter?: string;
   attemptedModels?: GeminiAttemptDiagnostic[];
   checkedAt?: string;
 }

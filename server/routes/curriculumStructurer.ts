@@ -8,10 +8,10 @@ import {
 } from '../middleware/auth';
 import { Type } from '@google/genai';
 import {
-  getGeminiClient,
   isGeminiConfigured,
 } from '../services/aiEngine/geminiClient';
 import { GeminiChainError, generateContentWithFallback } from '../lib/aiModels';
+import { AiClientError } from '../services/aiClient';
 import {
   IRAQI_MATH_CHAPTERS,
   type AiExtractedTopicDraft,
@@ -603,8 +603,9 @@ curriculumStructurerRouter.post(
     if (!isGeminiConfigured()) {
       return res.status(503).json({
         error:
-          'خدمة التفصيل الذكي غير مهيأة حالياً لأن مفتاح GEMINI_API_KEY غير مضبوط على الخادم.',
-        code: 'GEMINI_NOT_CONFIGURED',
+          'لا يوجد مفتاح مزوّد ذكاء اصطناعي مضبوط على الخادم (GROQ_API_KEY أو GEMINI_API_KEY).',
+        code: 'AI_KEY_MISSING',
+        errorCode: 'AI_KEY_MISSING',
       });
     }
 
@@ -633,7 +634,6 @@ curriculumStructurerRouter.post(
     }
 
     try {
-      const ai = getGeminiClient();
       const parts: Array<Record<string, any>> = [];
 
       if (cleanedBase64) {
@@ -664,7 +664,7 @@ curriculumStructurerRouter.post(
         'أنت خبير تربوي متخصص في هيكلة مناهج الرياضيات للصف السادس العلمي العراقي بأسلوب بطاقات تعليمية واضحة ومنظمة (Course Hero / Photomath / Quizlet). التزم تماماً بالصيغة المطلوبة (JSON) ولا تختلق مسائل غير مستندة إلى المادة المعطاة، واستخدم LaTeX نظيفاً داخل $...$ أو $$...$$.';
 
       const { response, modelUsed } = await generateContentWithFallback(
-        ai,
+        undefined as any,
         () => ({
           contents: [{ role: 'user', parts }],
           config: {
@@ -705,6 +705,14 @@ curriculumStructurerRouter.post(
         topics,
       });
     } catch (err: any) {
+      if (err instanceof AiClientError) {
+        if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
+        return res.status(err.status).json({
+          ...err.toJSONPayload(),
+          errorCode: err.code,
+          statusDetail: err.detail,
+        });
+      }
       if (err instanceof GeminiChainError) {
         console.error(
           `[CurriculumStructurer POST /ai-extract] ${err.code} (${err.status}):`,

@@ -869,12 +869,18 @@ export function AdminCurriculumStudio() {
                   {health.ok ? (
                     <>
                       <Wifi className="w-3.5 h-3.5" />
-                      <span>متصل: {health.activeModel}</span>
+                      <span>
+                        متصل ({health.provider === 'groq' ? 'Groq' : health.provider === 'gemini' ? 'Gemini' : 'AI'}): {health.model || health.activeModel}
+                        {typeof health.latencyMs === 'number' ? ` · ${health.latencyMs}ms` : ''}
+                      </span>
                     </>
                   ) : (
                     <>
                       <WifiOff className="w-3.5 h-3.5" />
-                      <span>{health.errorCode || 'غير متصل'}</span>
+                      <span>
+                        {health.provider === 'groq' ? 'Groq: ' : health.provider === 'gemini' ? 'Gemini: ' : ''}
+                        {health.code || health.errorCode || 'غير متصل'}
+                      </span>
                     </>
                   )}
                 </div>
@@ -890,7 +896,7 @@ export function AdminCurriculumStudio() {
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                فحص اتصال Gemini
+                فحص اتصال {health?.provider === 'groq' ? 'Groq' : health?.provider === 'gemini' ? 'Gemini' : 'الذكاء الاصطناعي'}
               </button>
               <Link
                 to={studySuitePreviewUrl}
@@ -911,9 +917,12 @@ export function AdminCurriculumStudio() {
                   <div className="space-y-0.5">
                     <div className="font-bold">
                       <span dir="ltr" className="font-mono bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded text-[11px] ml-1.5">
-                        {health.errorCode || 'GEMINI_ERROR'}
+                        {health.code || health.errorCode || 'AI_ERROR'}
                       </span>
-                      <span>{health.error || 'تعذر التحقق من اتصال Gemini.'}</span>
+                      <span>
+                        {health.error ||
+                          `تعذر التحقق من اتصال ${health.provider === 'groq' ? 'Groq' : health.provider === 'gemini' ? 'Gemini' : 'مزوّد الذكاء الاصطناعي'}.`}
+                      </span>
                     </div>
                     <div className="text-[11px] text-rose-700 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                       {typeof health.keyConfigured === 'boolean' && (
@@ -1241,7 +1250,7 @@ export function AdminCurriculumStudio() {
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <div>
                         <div className="font-bold">
-                          فحص اتصال Gemini غير ناجح ({health.errorCode || 'ERROR'})
+                          فحص اتصال {health.provider === 'groq' ? 'Groq' : health.provider === 'gemini' ? 'Gemini' : 'الذكاء الاصطناعي'} غير ناجح ({health.code || health.errorCode || 'ERROR'})
                         </div>
                         <p className="text-[11px] text-amber-800 mt-0.5">
                           {health.error || health.detail || 'قد تفشل الدفعات حتى يتم تصحيح إعدادات الاتصال.'}

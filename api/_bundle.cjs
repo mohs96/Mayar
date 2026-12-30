@@ -4,6 +4,9 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
 var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
@@ -25,6 +28,1692 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// server/lib/errorTelemetry.ts
+function scrubSecretsAndPii(raw, maxLen = 280) {
+  let msg = String(raw || "").trim();
+  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]");
+  msg = msg.replace(/sb_secret_[0-9A-Za-z\-_]{8,}/gi, "[REDACTED_SB_SECRET]");
+  msg = msg.replace(/key=[0-9A-Za-z\-_]{6,}/gi, "key=[REDACTED]");
+  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{8,}/gi, "Bearer [REDACTED]");
+  msg = msg.replace(/eyJ[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+/g, "[REDACTED_JWT]");
+  msg = msg.replace(
+    /(password|token|secret|api_?key|authorization)\s*[:=]\s*["']?[^\s"',}]+/gi,
+    "$1=[REDACTED]"
+  );
+  msg = msg.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]");
+  msg = msg.replace(/\s+/g, " ").trim();
+  if (msg.length > maxLen) {
+    msg = `${msg.slice(0, maxLen)}...`;
+  }
+  return msg;
+}
+function recordPlatformIncident(input) {
+  try {
+    const code = scrubSecretsAndPii(input.code || "RUNTIME_ERROR", 64).toUpperCase().replace(/[^A-Z0-9_:-]/g, "_") || "RUNTIME_ERROR";
+    const route = scrubSecretsAndPii(input.route || "internal", 120) || "internal";
+    const status = typeof input.status === "number" && Number.isFinite(input.status) ? Math.round(input.status) : null;
+    const message = scrubSecretsAndPii(input.message || "Runtime incident", 240);
+    const detail = input.detail ? scrubSecretsAndPii(input.detail, 300) : void 0;
+    const modelUsed = input.modelUsed ? scrubSecretsAndPii(input.modelUsed, 80) : void 0;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const existing = incidentsBuffer.find((it) => it.code === code && it.route === route);
+    if (existing) {
+      existing.hitCount += 1;
+      existing.lastSeenAt = now;
+      existing.status = status ?? existing.status;
+      if (modelUsed) existing.modelUsed = modelUsed;
+      if (message) existing.message = message;
+      if (detail) existing.detail = detail;
+      return;
+    }
+    const rec = {
+      id: `inc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      code,
+      route,
+      status,
+      ...modelUsed ? { modelUsed } : {},
+      message,
+      ...detail ? { detail } : {},
+      hitCount: 1,
+      firstSeenAt: now,
+      lastSeenAt: now
+    };
+    incidentsBuffer.unshift(rec);
+    if (incidentsBuffer.length > MAX_INCIDENTS) {
+      incidentsBuffer.length = MAX_INCIDENTS;
+    }
+  } catch {
+  }
+}
+function getRecentPlatformIncidents(limit = 30) {
+  const safeLimit = Math.max(1, Math.min(limit, MAX_INCIDENTS));
+  return incidentsBuffer.slice(0, safeLimit).map((it) => ({ ...it }));
+}
+var MAX_INCIDENTS, incidentsBuffer;
+var init_errorTelemetry = __esm({
+  "server/lib/errorTelemetry.ts"() {
+    MAX_INCIDENTS = 80;
+    incidentsBuffer = [];
+  }
+});
+
+// server/services/aiClient.ts
+function stripEnvQuotes(raw) {
+  const trimmed = String(raw || "").trim();
+  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+function getRawGroqApiKey() {
+  return stripEnvQuotes(process.env.GROQ_API_KEY);
+}
+function getRawGeminiApiKey() {
+  const primary = stripEnvQuotes(process.env.GEMINI_API_KEY);
+  if (primary) return { key: primary, source: "GEMINI_API_KEY" };
+  const fallback = stripEnvQuotes(process.env.GOOGLE_API_KEY);
+  if (fallback) return { key: fallback, source: "GOOGLE_API_KEY" };
+  return { key: "", source: null };
+}
+function resolveGroqConfig() {
+  return {
+    apiKey: getRawGroqApiKey(),
+    model: stripEnvQuotes(process.env.GROQ_MODEL) || DEFAULT_GROQ_MODEL,
+    fastModel: stripEnvQuotes(process.env.GROQ_FAST_MODEL) || DEFAULT_GROQ_FAST_MODEL,
+    visionModel: stripEnvQuotes(process.env.GROQ_VISION_MODEL) || ""
+  };
+}
+function resolveAiProviderOrNull() {
+  const explicit = stripEnvQuotes(process.env.AI_PROVIDER).toLowerCase();
+  if (explicit === "groq") return "groq";
+  if (explicit === "gemini") return "gemini";
+  if (getRawGroqApiKey().length > 0) return "groq";
+  if (getRawGeminiApiKey().key.length > 0) return "gemini";
+  return null;
+}
+function resolveAiProvider() {
+  const explicit = stripEnvQuotes(process.env.AI_PROVIDER).toLowerCase();
+  if (explicit === "groq") {
+    if (!getRawGroqApiKey()) {
+      throw new AiClientError({
+        code: "AI_KEY_MISSING",
+        status: 503,
+        provider: "groq",
+        message: "\u0645\u0641\u062A\u0627\u062D GROQ_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629.",
+        detail: "AI_PROVIDER=groq is set, but GROQ_API_KEY is empty or missing.",
+        isTransient: false
+      });
+    }
+    return "groq";
+  }
+  if (explicit === "gemini") {
+    if (!getRawGeminiApiKey().key) {
+      throw new AiClientError({
+        code: "AI_KEY_MISSING",
+        status: 503,
+        provider: "gemini",
+        message: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629.",
+        detail: "AI_PROVIDER=gemini is set, but GEMINI_API_KEY and GOOGLE_API_KEY are empty or missing.",
+        isTransient: false
+      });
+    }
+    return "gemini";
+  }
+  if (getRawGroqApiKey().length > 0) return "groq";
+  if (getRawGeminiApiKey().key.length > 0) return "gemini";
+  throw new AiClientError({
+    code: "AI_KEY_MISSING",
+    status: 503,
+    provider: null,
+    message: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY).",
+    detail: "Neither GROQ_API_KEY nor GEMINI_API_KEY / GOOGLE_API_KEY is configured in server environment.",
+    isTransient: false
+  });
+}
+function isAnyAiProviderConfigured() {
+  const explicit = stripEnvQuotes(process.env.AI_PROVIDER).toLowerCase();
+  if (explicit === "groq") return getRawGroqApiKey().length > 0;
+  if (explicit === "gemini") return getRawGeminiApiKey().key.length > 0;
+  return getRawGroqApiKey().length > 0 || getRawGeminiApiKey().key.length > 0;
+}
+function getActiveKeyInfo() {
+  const provider = resolveAiProviderOrNull();
+  if (provider === "groq") {
+    const key = getRawGroqApiKey();
+    return {
+      provider: "groq",
+      keyConfigured: key.length > 0,
+      keySource: key.length > 0 ? "GROQ_API_KEY" : null
+    };
+  }
+  if (provider === "gemini") {
+    const { key, source } = getRawGeminiApiKey();
+    return {
+      provider: "gemini",
+      keyConfigured: key.length > 0,
+      keySource: source
+    };
+  }
+  return {
+    provider: null,
+    keyConfigured: false,
+    keySource: null
+  };
+}
+function sanitizeAiErrorMessage(raw, maxLen = 320) {
+  let msg = String(raw || "").trim();
+  const groqKey = getRawGroqApiKey();
+  if (groqKey && groqKey.length >= 6) {
+    msg = msg.split(groqKey).join("[REDACTED_KEY]");
+  }
+  const { key: geminiKey } = getRawGeminiApiKey();
+  if (geminiKey && geminiKey.length >= 6) {
+    msg = msg.split(geminiKey).join("[REDACTED_KEY]");
+  }
+  msg = msg.replace(/gsk_[0-9A-Za-z\-_]{8,}/g, "[REDACTED_KEY]");
+  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]");
+  msg = msg.replace(/AQ\.[0-9A-Za-z\-_]{8,}/g, "[REDACTED_KEY]");
+  msg = msg.replace(/x-goog-api-key\s*[:=]\s*[^\s,;'"&}]+/gi, "x-goog-api-key=[REDACTED]");
+  msg = msg.replace(/key=[0-9A-Za-z\-_]{8,}/gi, "key=[REDACTED]");
+  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{6,}/gi, "Bearer [REDACTED]");
+  msg = msg.replace(/Authorization\s*[:=]\s*[^\s,;'"&}]+/gi, "Authorization=[REDACTED]");
+  msg = msg.replace(/\s+/g, " ").trim();
+  if (msg.length > maxLen) {
+    msg = `${msg.slice(0, maxLen)}...`;
+  }
+  return msg;
+}
+function stripReasoningAndFences(raw) {
+  let text = String(raw || "");
+  text = text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
+  text = text.replace(/^\s*<think\b[^>]*>/i, "").trim();
+  const fenceMatch = text.match(/^```(?:json|JSON|text|markdown)?\s*\r?\n?([\s\S]*?)\r?\n?```\s*$/);
+  if (fenceMatch && typeof fenceMatch[1] === "string") {
+    text = fenceMatch[1].trim();
+  }
+  return text.trim();
+}
+function parseDefensiveJson(raw, provider = "groq") {
+  const cleaned = stripReasoningAndFences(raw);
+  if (!cleaned) {
+    throw new AiClientError({
+      code: "AI_EMPTY_RESPONSE",
+      status: 502,
+      provider,
+      message: "\u0623\u0639\u0627\u062F \u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u0641\u0627\u0631\u063A\u0629.",
+      detail: "Model output was empty after stripping reasoning tags.",
+      isTransient: true
+    });
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const objStart = cleaned.indexOf("{");
+    const objEnd = cleaned.lastIndexOf("}");
+    if (objStart >= 0 && objEnd > objStart) {
+      try {
+        return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+      } catch {
+      }
+    }
+    const arrStart = cleaned.indexOf("[");
+    const arrEnd = cleaned.lastIndexOf("]");
+    if (arrStart >= 0 && arrEnd > arrStart) {
+      try {
+        return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+      } catch {
+      }
+    }
+    throw new AiClientError({
+      code: "AI_INVALID_JSON",
+      status: 502,
+      provider,
+      message: "\u0623\u0639\u0627\u062F \u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u063A\u064A\u0631 \u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u0635\u064A\u063A\u0629 JSON \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629.",
+      detail: `Failed to parse JSON response: ${sanitizeAiErrorMessage(cleaned, 180)}`,
+      isTransient: true
+    });
+  }
+}
+function getHttpStatusForAiErrorCode(code) {
+  switch (code) {
+    case "AI_KEY_MISSING":
+    case "GEMINI_API_KEY_MISSING":
+    case "GEMINI_NOT_CONFIGURED":
+      return 503;
+    case "AI_KEY_INVALID":
+      return 401;
+    case "AI_KEY_RESTRICTED":
+      return 403;
+    case "AI_RATE_LIMITED":
+    case "GEMINI_RATE_LIMITED":
+    case "GEMINI_QUOTA_EXCEEDED":
+      return 429;
+    case "AI_VISION_UNSUPPORTED":
+    case "AI_PDF_TEXT_REQUIRED":
+    case "AI_AUDIO_UNSUPPORTED":
+      return 422;
+    case "GEMINI_NETWORK_TIMEOUT":
+    case "GEMINI_TIMEOUT":
+      return 504;
+    case "AI_MODEL_UNAVAILABLE":
+    case "AI_EMPTY_RESPONSE":
+    case "AI_INVALID_JSON":
+    case "AI_UPSTREAM_ERROR":
+    case "GEMINI_INVALID_API_KEY":
+    case "GEMINI_KEY_RESTRICTED":
+    case "GEMINI_MODEL_UNAVAILABLE":
+    case "GEMINI_MODEL_NOT_FOUND":
+    case "GEMINI_BAD_REQUEST":
+    case "GEMINI_UNAVAILABLE":
+    case "GEMINI_UPSTREAM_ERROR":
+    default:
+      return 502;
+  }
+}
+function normalizeGroqError(params) {
+  const { status, errorBody, rawText, err, retryAfter, model } = params;
+  const apiErr = errorBody?.error || {};
+  const errCode = String(apiErr?.code || err?.code || "").toLowerCase();
+  const errType = String(apiErr?.type || "").toLowerCase();
+  const rawMessage = String(apiErr?.message || rawText || err?.message || err || "");
+  const lower = rawMessage.toLowerCase();
+  const safeDetail = sanitizeAiErrorMessage(
+    model ? `${model}: ${status ?? "ERR"} (${rawMessage})` : rawMessage
+  );
+  const attemptedModels = model ? [{ model, status: status ?? null, code: errCode || void 0, message: sanitizeAiErrorMessage(rawMessage, 220) }] : [];
+  if (status === 401 || errCode === "invalid_api_key" || lower.includes("invalid api key")) {
+    return new AiClientError({
+      code: "AI_KEY_INVALID",
+      status: 401,
+      provider: "groq",
+      message: "\u0645\u0641\u062A\u0627\u062D GROQ_API_KEY \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u0645\u0646\u062A\u0647\u064A \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0642\u064A\u0645\u062A\u0647 \u0641\u064A \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629.",
+      detail: safeDetail,
+      isTransient: false,
+      attemptedModels
+    });
+  }
+  if (status === 403 || errCode === "forbidden" || lower.includes("permission") || lower.includes("access denied")) {
+    return new AiClientError({
+      code: "AI_KEY_RESTRICTED",
+      status: 403,
+      provider: "groq",
+      message: "\u0645\u0641\u062A\u0627\u062D Groq \u0645\u0642\u064A\u0651\u062F \u0623\u0648 \u0644\u0627 \u064A\u0645\u0644\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0627\u0644\u0645\u0637\u0644\u0648\u0628.",
+      detail: safeDetail,
+      isTransient: false,
+      attemptedModels
+    });
+  }
+  if (status === 429 || errCode === "rate_limit_exceeded" || errType === "tokens" || lower.includes("rate limit")) {
+    return new AiClientError({
+      code: "AI_RATE_LIMITED",
+      status: 429,
+      provider: "groq",
+      message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u062F \u0637\u0644\u0628\u0627\u062A Groq \u0645\u0624\u0642\u062A\u0627\u064B (HTTP 429). \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u0642\u0644\u064A\u0644\u0627\u064B \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+      detail: safeDetail,
+      isTransient: true,
+      ...retryAfter ? { retryAfter } : {},
+      attemptedModels
+    });
+  }
+  if ((status === 400 || status === 404) && (errCode === "model_not_found" || errCode === "model_decommissioned" || lower.includes("model_not_found") || lower.includes("does not exist") || lower.includes("model not found") || lower.includes("decommissioned")) || status === 404) {
+    return new AiClientError({
+      code: "AI_MODEL_UNAVAILABLE",
+      status: 502,
+      provider: "groq",
+      message: `\u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0627\u0644\u0645\u0637\u0644\u0648\u0628 (${model || "GROQ_MODEL"}) \u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u0639\u0644\u0649 \u062D\u0633\u0627\u0628 Groq \u0627\u0644\u062D\u0627\u0644\u064A.`,
+      detail: safeDetail,
+      isTransient: false,
+      attemptedModels
+    });
+  }
+  if (err?.name === "AbortError" || lower.includes("aborted") || lower.includes("timed out") || lower.includes("timeout")) {
+    return new AiClientError({
+      code: "AI_UPSTREAM_ERROR",
+      status: 502,
+      provider: "groq",
+      message: "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062E\u062F\u0645\u0629 Groq. \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+      detail: safeDetail || "Groq request timed out.",
+      isTransient: true,
+      attemptedModels
+    });
+  }
+  return new AiClientError({
+    code: "AI_UPSTREAM_ERROR",
+    status: 502,
+    provider: "groq",
+    message: "\u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u062E\u062F\u0645\u0629 Groq \u0628\u0633\u0628\u0628 \u062E\u0637\u0623 \u063A\u064A\u0631 \u0645\u062A\u0648\u0642\u0639 \u0645\u0646 \u0627\u0644\u0645\u0632\u0648\u0651\u062F.",
+    detail: safeDetail || `HTTP ${status ?? "NETWORK_ERROR"}`,
+    isTransient: true,
+    attemptedModels
+  });
+}
+async function extractTextFromPdfBase64(base64Data, maxPages = 40) {
+  const clean = String(base64Data || "").replace(/^data:application\/pdf;base64,/i, "").replace(/\s+/g, "");
+  if (!clean) return "";
+  const buffer = Buffer.from(clean, "base64");
+  if (buffer.byteLength === 0) return "";
+  const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(buffer),
+    useWorkerFetch: false,
+    isEvalSupported: false
+  });
+  const doc = await loadingTask.promise;
+  try {
+    const totalPages = Math.min(Number(doc.numPages || 0), maxPages);
+    const chunks = [];
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await doc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const pageText = (textContent?.items || []).map((item) => item?.str || "").join(" ").replace(/\s+/g, " ").trim();
+      if (pageText) {
+        chunks.push(`[\u0635\u0641\u062D\u0629 ${pageNum}]: ${pageText}`);
+      }
+    }
+    return chunks.join("\n\n").slice(0, 9e4).trim();
+  } finally {
+    await doc.cleanup().catch(() => {
+    });
+    await loadingTask.destroy().catch(() => {
+    });
+  }
+}
+function summarizeGeminiSchemaForPrompt(schema, depth = 0) {
+  if (!schema || typeof schema !== "object" || depth > 8) return "any";
+  const rawType = String(schema.type || "").toUpperCase();
+  if (rawType === "ARRAY") {
+    return `[${summarizeGeminiSchemaForPrompt(schema.items, depth + 1)}]`;
+  }
+  if (rawType === "OBJECT" || schema.properties) {
+    const props = schema.properties || {};
+    const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+    const entries = Object.entries(props).map(([k, v]) => {
+      const opt = required.has(k) ? "" : "?";
+      return `"${k}"${opt}: ${summarizeGeminiSchemaForPrompt(v, depth + 1)}`;
+    });
+    return `{ ${entries.join(", ")} }`;
+  }
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    return schema.enum.map((e) => JSON.stringify(e)).join(" | ");
+  }
+  if (rawType === "INTEGER" || rawType === "NUMBER") return "number";
+  if (rawType === "BOOLEAN") return "boolean";
+  return "string";
+}
+function stripDataUrlPrefix(b64) {
+  const s = String(b64 || "").trim();
+  const idx = s.indexOf(",");
+  if (s.startsWith("data:") && idx >= 0) {
+    return s.slice(idx + 1).replace(/\s+/g, "");
+  }
+  return s.replace(/\s+/g, "");
+}
+async function convertGeminiContentsToGroqMessages(contents, config) {
+  const groqCfg = resolveGroqConfig();
+  const expectsJson = config?.responseMimeType === "application/json" || Boolean(config?.responseSchema);
+  let usesVision = false;
+  const messages = [];
+  let systemText = "";
+  if (typeof config?.systemInstruction === "string") {
+    systemText = config.systemInstruction.trim();
+  } else if (Array.isArray(config?.systemInstruction?.parts)) {
+    systemText = config.systemInstruction.parts.map((p) => typeof p === "string" ? p : p?.text || "").join("\n").trim();
+  }
+  if (expectsJson) {
+    const schemaSummary = config?.responseSchema ? summarizeGeminiSchemaForPrompt(config.responseSchema) : "";
+    const jsonRules = [
+      "\u0623\u062E\u0631\u062C \u0643\u0627\u0626\u0646 JSON \u0635\u0627\u0644\u062D\u0627\u064B \u0641\u0642\u0637 \u0628\u062F\u0648\u0646 \u0623\u064A \u0646\u0635 \u062E\u0627\u0631\u062C JSON \u0623\u0648 \u0639\u0644\u0627\u0645\u0627\u062A Markdown \u0623\u0648 \u0648\u0633\u0648\u0645 \u062A\u0641\u0643\u064A\u0631.",
+      schemaSummary ? `Required JSON schema structure:
+${schemaSummary}` : ""
+    ].filter(Boolean).join("\n");
+    systemText = systemText ? `${systemText}
+
+${jsonRules}` : jsonRules;
+  }
+  if (systemText) {
+    messages.push({ role: "system", content: systemText });
+  }
+  const normalizeSingleRole = (rawRole) => String(rawRole || "").toLowerCase() === "model" || String(rawRole || "").toLowerCase() === "assistant" ? "assistant" : "user";
+  const processPart = async (part) => {
+    if (part == null) return null;
+    if (typeof part === "string") {
+      return { type: "text", text: part };
+    }
+    if (typeof part.text === "string") {
+      return { type: "text", text: part.text };
+    }
+    if (part.inlineData) {
+      const mimeType = String(part.inlineData.mimeType || "").toLowerCase().trim();
+      const data = stripDataUrlPrefix(String(part.inlineData.data || ""));
+      if (mimeType.startsWith("image/")) {
+        if (!groqCfg.visionModel) {
+          throw new AiClientError({
+            code: "AI_VISION_UNSUPPORTED",
+            status: 422,
+            provider: "groq",
+            message: "\u0645\u0632\u0648\u0651\u062F Groq \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0627 \u064A\u062F\u0639\u0645 \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0635\u0648\u0631 \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0627\u0644\u0646\u0635 \u0623\u0648 \u062A\u0641\u0639\u064A\u0644 \u0645\u0648\u062F\u064A\u0644 \u0631\u0624\u064A\u0629 \u0641\u064A GROQ_VISION_MODEL.",
+            detail: "GROQ_VISION_MODEL is not configured.",
+            isTransient: false
+          });
+        }
+        usesVision = true;
+        return {
+          type: "image_url",
+          image_url: { url: `data:${mimeType};base64,${data}` }
+        };
+      }
+      if (mimeType === "application/pdf") {
+        try {
+          const extractedText = await extractTextFromPdfBase64(data);
+          if (!extractedText) {
+            throw new Error("No extractable text found in PDF");
+          }
+          return {
+            type: "text",
+            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF \u0627\u0644\u0645\u0631\u0641\u0642]
+${extractedText}`
+          };
+        } catch {
+          throw new AiClientError({
+            code: "AI_PDF_TEXT_REQUIRED",
+            status: 422,
+            provider: "groq",
+            message: "\u0645\u0632\u0648\u0651\u062F Groq \u0644\u0627 \u064A\u0642\u0628\u0644 \u0645\u0644\u0641\u0627\u062A PDF \u0627\u0644\u062E\u0627\u0645 \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635 \u0623\u0648 \u0625\u062F\u062E\u0627\u0644\u0647 \u0623\u0648\u0644\u0627\u064B.",
+            detail: "Raw application/pdf binary is unsupported on Groq chat/completions.",
+            isTransient: false
+          });
+        }
+      }
+      if (mimeType.startsWith("audio/")) {
+        throw new AiClientError({
+          code: "AI_AUDIO_UNSUPPORTED",
+          status: 422,
+          provider: "groq",
+          message: "\u0645\u0632\u0648\u0651\u062F Groq \u0627\u0644\u0646\u0635\u064A \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0627 \u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0644\u0644\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0635\u0648\u062A\u064A\u0629 \u0639\u0628\u0631 \u0648\u0627\u062C\u0647\u0629 \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629.",
+          detail: `Unsupported inlineData audio mimeType (${mimeType}) on Groq chat/completions.`,
+          isTransient: false
+        });
+      }
+      throw new AiClientError({
+        code: "AI_PDF_TEXT_REQUIRED",
+        status: 422,
+        provider: "groq",
+        message: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0631\u0641\u0642 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u0639\u0644\u0649 \u0645\u0632\u0648\u0651\u062F Groq\u061B \u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C.",
+        detail: `Unsupported inlineData mimeType (${mimeType || "unknown"}) on Groq chat/completions.`,
+        isTransient: false
+      });
+    }
+    if (part.fileData) {
+      throw new AiClientError({
+        code: "AI_PDF_TEXT_REQUIRED",
+        status: 422,
+        provider: "groq",
+        message: "\u0645\u0632\u0648\u0651\u062F Groq \u0644\u0627 \u064A\u0642\u0628\u0644 \u0645\u0644\u0641\u0627\u062A PDF \u0627\u0644\u062E\u0627\u0645 \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635 \u0623\u0648 \u0625\u062F\u062E\u0627\u0644\u0647 \u0623\u0648\u0644\u0627\u064B.",
+        detail: "Raw application/pdf binary is unsupported on Groq chat/completions.",
+        isTransient: false
+      });
+    }
+    return null;
+  };
+  const pushPartsMessage = async (role, rawParts) => {
+    const converted = [];
+    for (const p of rawParts) {
+      const item = await processPart(p);
+      if (item) converted.push(item);
+    }
+    if (converted.length === 0) return;
+    if (converted.every((c) => c.type === "text")) {
+      messages.push({
+        role,
+        content: converted.map((c) => c.text).join("\n\n")
+      });
+    } else {
+      messages.push({ role, content: converted });
+    }
+  };
+  if (typeof contents === "string") {
+    messages.push({ role: "user", content: contents });
+  } else if (Array.isArray(contents)) {
+    const isContentObjects = contents.every(
+      (item) => item && typeof item === "object" && ("parts" in item || "role" in item)
+    );
+    if (isContentObjects) {
+      for (const item of contents) {
+        const role = normalizeSingleRole(item.role);
+        const rawParts = Array.isArray(item.parts) ? item.parts : [item];
+        await pushPartsMessage(role, rawParts);
+      }
+    } else {
+      await pushPartsMessage("user", contents);
+    }
+  } else if (contents && typeof contents === "object") {
+    if (Array.isArray(contents.parts)) {
+      await pushPartsMessage(normalizeSingleRole(contents.role), contents.parts);
+    } else {
+      await pushPartsMessage(normalizeSingleRole(contents.role), [contents]);
+    }
+  }
+  if (!messages.some((m) => m.role === "user")) {
+    messages.push({ role: "user", content: "\u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u0644\u0644\u0645\u062D\u062A\u0648\u0649." });
+  }
+  if (expectsJson && !messages.some((m) => typeof m.content === "string" && /json/i.test(m.content))) {
+    messages.unshift({
+      role: "system",
+      content: "Respond strictly with a valid JSON object."
+    });
+  }
+  return { messages, usesVision, expectsJson };
+}
+async function callGroqChatCompletions(options) {
+  const cfg = resolveGroqConfig();
+  if (!cfg.apiKey) {
+    throw new AiClientError({
+      code: "AI_KEY_MISSING",
+      status: 503,
+      provider: "groq",
+      message: "\u0645\u0641\u062A\u0627\u062D GROQ_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629.",
+      detail: "GROQ_API_KEY is missing or empty.",
+      isTransient: false
+    });
+  }
+  const model = options.model || (options.fast ? cfg.fastModel : cfg.model);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GROQ_TIMEOUT_MS;
+  const maxCompletionTokens = Math.max(
+    options.maxCompletionTokens ?? DEFAULT_GROQ_MAX_COMPLETION_TOKENS,
+    HEALTH_CHECK_MIN_COMPLETION_TOKENS
+  );
+  const fetchFn = options.fetchImpl || fetch;
+  const bodyPayload = {
+    model,
+    messages: options.messages,
+    max_completion_tokens: maxCompletionTokens
+  };
+  if (typeof options.temperature === "number" && Number.isFinite(options.temperature)) {
+    bodyPayload.temperature = options.temperature;
+  }
+  if (options.expectsJson) {
+    bodyPayload.response_format = { type: "json_object" };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const response = await fetchFn(GROQ_CHAT_COMPLETIONS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: controller.signal
+    });
+    const latencyMs = Date.now() - startedAt;
+    const retryAfter = response.headers?.get?.("retry-after") || void 0;
+    const rawText = await response.text().catch(() => "");
+    let parsedBody = null;
+    try {
+      parsedBody = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsedBody = null;
+    }
+    if (!response.ok) {
+      throw normalizeGroqError({
+        status: response.status,
+        errorBody: parsedBody,
+        rawText,
+        retryAfter,
+        model
+      });
+    }
+    const rawContent = parsedBody?.choices?.[0]?.message?.content;
+    if (typeof rawContent !== "string" || !rawContent.trim()) {
+      throw new AiClientError({
+        code: "AI_EMPTY_RESPONSE",
+        status: 502,
+        provider: "groq",
+        message: "\u0623\u0639\u0627\u062F \u0645\u0632\u0648\u0651\u062F Groq \u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u0641\u0627\u0631\u063A\u0629.",
+        detail: `${model}: choices[0].message.content was empty or null.`,
+        isTransient: true,
+        attemptedModels: [
+          { model, status: response.status, code: "AI_EMPTY_RESPONSE", message: "Empty message content" }
+        ]
+      });
+    }
+    const cleanedText = stripReasoningAndFences(rawContent);
+    if (!cleanedText) {
+      throw new AiClientError({
+        code: "AI_EMPTY_RESPONSE",
+        status: 502,
+        provider: "groq",
+        message: "\u0623\u0639\u0627\u062F \u0645\u0632\u0648\u0651\u062F Groq \u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u0641\u0627\u0631\u063A\u0629 \u0628\u0639\u062F \u0625\u0632\u0627\u0644\u0629 \u0648\u0633\u0648\u0645 \u0627\u0644\u062A\u0641\u0643\u064A\u0631.",
+        detail: `${model}: content empty after stripping <think> tags.`,
+        isTransient: true,
+        attemptedModels: [
+          { model, status: response.status, code: "AI_EMPTY_RESPONSE", message: "Empty after <think> strip" }
+        ]
+      });
+    }
+    const usageObj = parsedBody?.usage || {};
+    return {
+      text: cleanedText,
+      rawContent,
+      modelUsed: String(parsedBody?.model || model),
+      latencyMs,
+      usage: {
+        promptTokens: typeof usageObj.prompt_tokens === "number" ? usageObj.prompt_tokens : void 0,
+        outputTokens: typeof usageObj.completion_tokens === "number" ? usageObj.completion_tokens : void 0,
+        totalTokens: typeof usageObj.total_tokens === "number" ? usageObj.total_tokens : void 0
+      }
+    };
+  } catch (err) {
+    if (err instanceof AiClientError) throw err;
+    throw normalizeGroqError({ err, model });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function generateText(options) {
+  const provider = resolveAiProvider();
+  if (provider === "groq") {
+    const config = {};
+    if (options.systemInstruction) config.systemInstruction = options.systemInstruction;
+    const { messages, usesVision } = await convertGeminiContentsToGroqMessages(
+      options.contents ?? options.prompt ?? "",
+      config
+    );
+    const groqCfg = resolveGroqConfig();
+    const res = await callGroqChatCompletions({
+      messages,
+      model: usesVision ? groqCfg.visionModel : options.fast ? groqCfg.fastModel : groqCfg.model,
+      temperature: options.temperature,
+      maxCompletionTokens: options.maxCompletionTokens,
+      expectsJson: false,
+      timeoutMs: options.timeoutMs ?? DEFAULT_GROQ_TIMEOUT_MS
+    });
+    return {
+      text: res.text,
+      modelUsed: res.modelUsed,
+      provider: "groq",
+      usage: res.usage
+    };
+  }
+  const { generateContentWithAutoDiscovery: generateContentWithAutoDiscovery2 } = await Promise.resolve().then(() => (init_geminiClient(), geminiClient_exports));
+  const { response, modelUsed } = await generateContentWithAutoDiscovery2(
+    () => ({
+      contents: options.contents ?? options.prompt ?? "",
+      config: {
+        ...options.systemInstruction ? { systemInstruction: options.systemInstruction } : {},
+        ...typeof options.temperature === "number" ? { temperature: options.temperature } : {},
+        ...options.maxCompletionTokens ? { maxOutputTokens: options.maxCompletionTokens } : {}
+      }
+    }),
+    {
+      contextLabel: options.contextLabel || "AiClient:text",
+      timeoutMs: options.timeoutMs,
+      forceGemini: true
+    }
+  );
+  const text = stripReasoningAndFences(String(response?.text || ""));
+  if (!text) {
+    throw new AiClientError({
+      code: "AI_EMPTY_RESPONSE",
+      status: 502,
+      provider: "gemini",
+      message: "\u0623\u0639\u0627\u062F \u0645\u0632\u0648\u0651\u062F Gemini \u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u0641\u0627\u0631\u063A\u0629.",
+      detail: `${modelUsed}: empty response text.`,
+      isTransient: true
+    });
+  }
+  return {
+    text,
+    modelUsed,
+    provider: "gemini",
+    usage: {
+      promptTokens: response?.usageMetadata?.promptTokenCount,
+      outputTokens: response?.usageMetadata?.candidatesTokenCount,
+      totalTokens: response?.usageMetadata?.totalTokenCount
+    }
+  };
+}
+async function executeGeminiRequestOnGroq(rawParams, options) {
+  const cfg = resolveGroqConfig();
+  const config = rawParams?.config || {};
+  const { messages, usesVision, expectsJson } = await convertGeminiContentsToGroqMessages(
+    rawParams?.contents,
+    config
+  );
+  const remainingMs = options?.deadlineAtMs ? Math.max(1e3, Math.min(options?.timeoutMs ?? DEFAULT_GROQ_TIMEOUT_MS, options.deadlineAtMs - Date.now())) : options?.timeoutMs ?? DEFAULT_GROQ_TIMEOUT_MS;
+  const model = usesVision ? cfg.visionModel : options?.fast ? cfg.fastModel : cfg.model;
+  const result = await callGroqChatCompletions({
+    messages,
+    model,
+    temperature: typeof config.temperature === "number" ? config.temperature : void 0,
+    maxCompletionTokens: typeof config.maxOutputTokens === "number" && config.maxOutputTokens > 0 ? Math.max(config.maxOutputTokens, HEALTH_CHECK_MIN_COMPLETION_TOKENS) : DEFAULT_GROQ_MAX_COMPLETION_TOKENS,
+    expectsJson,
+    timeoutMs: remainingMs,
+    fetchImpl: options?.fetchImpl
+  });
+  const finalText = expectsJson ? JSON.stringify(parseDefensiveJson(result.text, "groq")) : result.text;
+  return {
+    response: {
+      text: finalText,
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [{ text: finalText }]
+          }
+        }
+      ],
+      usageMetadata: {
+        promptTokenCount: result.usage.promptTokens,
+        candidatesTokenCount: result.usage.outputTokens,
+        totalTokenCount: result.usage.totalTokens
+      }
+    },
+    modelUsed: result.modelUsed,
+    attemptedModels: []
+  };
+}
+async function probeAiHealth(options) {
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  let provider;
+  try {
+    provider = resolveAiProvider();
+  } catch (err) {
+    const keyInfo = getActiveKeyInfo();
+    const code = err instanceof AiClientError ? err.code : "AI_KEY_MISSING";
+    return {
+      ok: false,
+      provider: keyInfo.provider,
+      model: null,
+      activeModel: null,
+      availableModels: [],
+      keyConfigured: false,
+      keySource: keyInfo.keySource,
+      code,
+      errorCode: code,
+      error: err?.message || "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY).",
+      detail: err instanceof AiClientError ? err.detail : sanitizeAiErrorMessage(err?.message || err),
+      attemptedModels: [],
+      checkedAt
+    };
+  }
+  if (provider === "groq") {
+    const cfg = resolveGroqConfig();
+    const availableModels = Array.from(
+      /* @__PURE__ */ new Set([cfg.model, cfg.fastModel, ...cfg.visionModel ? [cfg.visionModel] : []])
+    );
+    const timeoutMs = Math.min(options?.timeoutBudgetMs ?? DEFAULT_GROQ_HEALTH_TIMEOUT_MS, DEFAULT_GROQ_HEALTH_TIMEOUT_MS);
+    try {
+      const res = await callGroqChatCompletions({
+        messages: [{ role: "user", content: "Reply with OK only." }],
+        model: cfg.model,
+        maxCompletionTokens: HEALTH_CHECK_MIN_COMPLETION_TOKENS,
+        timeoutMs,
+        fetchImpl: options?.fetchImpl
+      });
+      return {
+        ok: true,
+        provider: "groq",
+        model: res.modelUsed,
+        activeModel: res.modelUsed,
+        latencyMs: res.latencyMs,
+        availableModels,
+        keyConfigured: true,
+        keySource: "GROQ_API_KEY",
+        attemptedModels: [],
+        checkedAt
+      };
+    } catch (err) {
+      const normalized = err instanceof AiClientError ? err : normalizeGroqError({ err, model: cfg.model });
+      return {
+        ok: false,
+        provider: "groq",
+        model: null,
+        activeModel: null,
+        availableModels,
+        keyConfigured: Boolean(cfg.apiKey),
+        keySource: cfg.apiKey ? "GROQ_API_KEY" : null,
+        code: normalized.code,
+        errorCode: normalized.code,
+        error: normalized.message,
+        detail: normalized.detail,
+        attemptedModels: normalized.attemptedModels,
+        checkedAt,
+        ...normalized.retryAfter ? { retryAfter: normalized.retryAfter } : {}
+      };
+    }
+  }
+  const startedAt = Date.now();
+  const { probeGeminiHealth: probeGeminiHealth2 } = await Promise.resolve().then(() => (init_geminiClient(), geminiClient_exports));
+  const gemHealth = await probeGeminiHealth2({
+    timeoutBudgetMs: options?.timeoutBudgetMs
+  });
+  const latencyMs = Date.now() - startedAt;
+  if (gemHealth.ok) {
+    return {
+      ok: true,
+      provider: "gemini",
+      model: gemHealth.activeModel,
+      activeModel: gemHealth.activeModel,
+      latencyMs,
+      availableModels: gemHealth.availableModels,
+      keyConfigured: Boolean(gemHealth.keyConfigured),
+      keySource: gemHealth.keySource ?? null,
+      attemptedModels: gemHealth.attemptedModels || [],
+      checkedAt: gemHealth.checkedAt || checkedAt
+    };
+  }
+  const gemCodeMap = {
+    GEMINI_API_KEY_MISSING: "AI_KEY_MISSING",
+    GEMINI_NOT_CONFIGURED: "AI_KEY_MISSING",
+    GEMINI_INVALID_API_KEY: "AI_KEY_INVALID",
+    GEMINI_KEY_RESTRICTED: "AI_KEY_RESTRICTED",
+    GEMINI_RATE_LIMITED: "AI_RATE_LIMITED",
+    GEMINI_MODEL_UNAVAILABLE: "AI_MODEL_UNAVAILABLE",
+    GEMINI_NETWORK_TIMEOUT: "AI_UPSTREAM_ERROR",
+    GEMINI_TIMEOUT: "AI_UPSTREAM_ERROR"
+  };
+  const unifiedCode = gemCodeMap[gemHealth.errorCode || ""] || "AI_UPSTREAM_ERROR";
+  return {
+    ok: false,
+    provider: "gemini",
+    model: null,
+    activeModel: null,
+    availableModels: gemHealth.availableModels,
+    keyConfigured: Boolean(gemHealth.keyConfigured),
+    keySource: gemHealth.keySource ?? null,
+    code: unifiedCode,
+    errorCode: unifiedCode,
+    error: gemHealth.error,
+    detail: gemHealth.detail,
+    attemptedModels: gemHealth.attemptedModels || [],
+    checkedAt: gemHealth.checkedAt || checkedAt
+  };
+}
+var GROQ_CHAT_COMPLETIONS_URL, DEFAULT_GROQ_MODEL, DEFAULT_GROQ_FAST_MODEL, DEFAULT_GROQ_TIMEOUT_MS, DEFAULT_GROQ_HEALTH_TIMEOUT_MS, DEFAULT_GROQ_MAX_COMPLETION_TOKENS, HEALTH_CHECK_MIN_COMPLETION_TOKENS, AiClientError;
+var init_aiClient = __esm({
+  "server/services/aiClient.ts"() {
+    GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
+    DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+    DEFAULT_GROQ_FAST_MODEL = "openai/gpt-oss-20b";
+    DEFAULT_GROQ_TIMEOUT_MS = 45e3;
+    DEFAULT_GROQ_HEALTH_TIMEOUT_MS = 12e3;
+    DEFAULT_GROQ_MAX_COMPLETION_TOKENS = 4096;
+    HEALTH_CHECK_MIN_COMPLETION_TOKENS = 128;
+    AiClientError = class extends Error {
+      constructor(params) {
+        super(params.message);
+        this.name = "AiClientError";
+        this.code = params.code;
+        this.status = params.status;
+        this.detail = params.detail;
+        this.provider = params.provider;
+        this.isTransient = Boolean(params.isTransient);
+        this.retryAfter = params.retryAfter;
+        this.attemptedModels = params.attemptedModels || [];
+      }
+      toJSONPayload() {
+        return {
+          ok: false,
+          code: this.code,
+          error: this.message,
+          detail: this.detail,
+          provider: this.provider,
+          ...this.retryAfter ? { retryAfter: this.retryAfter } : {},
+          ...this.attemptedModels.length > 0 ? { attemptedModels: this.attemptedModels } : {}
+        };
+      }
+    };
+  }
+});
+
+// server/lib/geminiClient.ts
+var geminiClient_exports = {};
+__export(geminiClient_exports, {
+  DEFAULT_GEMINI_AUTO_CHAIN: () => DEFAULT_GEMINI_AUTO_CHAIN,
+  DEFAULT_GEMINI_EMBEDDING_MODEL: () => DEFAULT_GEMINI_EMBEDDING_MODEL,
+  DEFAULT_GEMINI_LITE_MODEL: () => DEFAULT_GEMINI_LITE_MODEL,
+  DEFAULT_GEMINI_PRIMARY_MODEL: () => DEFAULT_GEMINI_PRIMARY_MODEL,
+  DEFAULT_GEMINI_SECONDARY_MODEL: () => DEFAULT_GEMINI_SECONDARY_MODEL,
+  DEFAULT_GEMINI_STABLE_FALLBACK: () => DEFAULT_GEMINI_STABLE_FALLBACK,
+  DEFAULT_GEMINI_TRANSCRIBE_MODEL: () => DEFAULT_GEMINI_TRANSCRIBE_MODEL,
+  DEFAULT_GEMINI_TTS_MODEL: () => DEFAULT_GEMINI_TTS_MODEL,
+  GeminiAutoDiscoveryError: () => GeminiAutoDiscoveryError,
+  SAFE_DISCOVERY_FALLBACK_MODELS: () => SAFE_DISCOVERY_FALLBACK_MODELS,
+  buildCandidateModelChain: () => buildCandidateModelChain,
+  classifyGeminiError: () => classifyGeminiError,
+  discoverAvailableGeminiModels: () => discoverAvailableGeminiModels,
+  discoverAvailableModels: () => discoverAvailableModels,
+  extractGeminiErrorCode: () => extractGeminiErrorCode,
+  extractGeminiErrorStatus: () => extractGeminiErrorStatus,
+  generateContentWithAutoDiscovery: () => generateContentWithAutoDiscovery,
+  getCachedDiscoveredModels: () => getCachedDiscoveredModels,
+  getCachedWorkingModel: () => getCachedWorkingModel,
+  getHttpStatusForGeminiErrorCode: () => getHttpStatusForGeminiErrorCode,
+  getLastDiscoveryError: () => getLastDiscoveryError,
+  getSharedGeminiClient: () => getSharedGeminiClient,
+  isGeminiApiKeyConfigured: () => isGeminiApiKeyConfigured,
+  isInvalidKeyError: () => isInvalidKeyError,
+  isModelNotFoundErr: () => isModelNotFoundErr,
+  isRateOrTransientErr: () => isRateOrTransientErr,
+  isRetiredModelId: () => isRetiredModelId,
+  normalizeModelId: () => normalizeModelId,
+  probeGeminiHealth: () => probeGeminiHealth,
+  resetGeminiClientCacheForTests: () => resetGeminiClientCacheForTests,
+  resolveGeminiApiKey: () => resolveGeminiApiKey,
+  sanitizeGeminiErrorMessage: () => sanitizeGeminiErrorMessage
+});
+function stripSurroundingQuotes(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+function resolveGeminiApiKey() {
+  const primary = stripSurroundingQuotes(String(process.env.GEMINI_API_KEY || ""));
+  if (primary) {
+    return { key: primary, source: "GEMINI_API_KEY" };
+  }
+  const fallback = stripSurroundingQuotes(String(process.env.GOOGLE_API_KEY || ""));
+  if (fallback) {
+    return { key: fallback, source: "GOOGLE_API_KEY" };
+  }
+  return { key: "", source: null };
+}
+function resetGeminiClientCacheForTests() {
+  cachedAiInstance = null;
+  cachedApiKey = "";
+  cachedWorkingModel = null;
+  cachedDiscoveredModels = null;
+  lastDiscoveryError = null;
+}
+function getLastDiscoveryError() {
+  return lastDiscoveryError ? { ...lastDiscoveryError } : null;
+}
+function getCachedDiscoveredModels() {
+  return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
+}
+function sanitizeGeminiErrorMessage(raw, maxLen = 280) {
+  return sanitizeAiErrorMessage(raw, maxLen);
+}
+function extractGeminiErrorStatus(err) {
+  const candidates = [
+    err?.status,
+    err?.statusCode,
+    err?.response?.status,
+    err?.code,
+    err?.error?.code
+  ];
+  for (const val of candidates) {
+    const n = Number(val);
+    if (Number.isInteger(n) && n >= 100 && n <= 599) return n;
+  }
+  const msg = String(err?.message || "");
+  const match = msg.match(/\b(400|401|403|404|408|409|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : null;
+}
+function extractGeminiErrorCode(err) {
+  const raw = err?.error?.status || err?.code || err?.error?.code;
+  if (typeof raw === "string" && raw.trim()) {
+    return raw.trim().toUpperCase().slice(0, 64);
+  }
+  return void 0;
+}
+function normalizeModelId(raw) {
+  if (typeof raw !== "string") return "";
+  return stripSurroundingQuotes(raw).replace(/^models\//i, "").trim();
+}
+function isRetiredModelId(modelId) {
+  const norm = normalizeModelId(modelId);
+  if (!norm) return true;
+  return RETIRED_ENV_MODEL_RE.test(norm);
+}
+function classifyGeminiError(err) {
+  if (err instanceof GeminiAutoDiscoveryError) {
+    return {
+      code: err.code,
+      status: err.status,
+      message: err.message,
+      isTransient: err.isTransient
+    };
+  }
+  const rawStatus = extractGeminiErrorStatus(err);
+  const rawCode = String(extractGeminiErrorCode(err) || "").toUpperCase();
+  const msgRaw = String(err?.message || err || "");
+  const msgUpper = msgRaw.toUpperCase();
+  const msgLower = msgRaw.toLowerCase();
+  if (msgUpper.includes("API_KEY_INVALID") || msgUpper.includes("API KEY NOT VALID") || msgUpper.includes("INVALID API KEY") || msgUpper.includes("API_KEY_EXPIRED") || msgUpper.includes("API KEY EXPIRED") || rawCode === "API_KEY_INVALID" || rawCode === "UNAUTHENTICATED" || rawStatus === 401) {
+    return {
+      code: "GEMINI_INVALID_API_KEY",
+      status: 502,
+      message: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u0645\u0646\u062A\u0647\u064A \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0641\u064A \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
+      isTransient: false
+    };
+  }
+  if (rawStatus === 403 || rawCode === "PERMISSION_DENIED" || msgUpper.includes("PERMISSION_DENIED") || msgUpper.includes("API_KEY_SERVICE_BLOCKED") || msgUpper.includes("API_KEY_HTTP_REFERRER_BLOCKED") || msgUpper.includes("API_KEY_IP_ADDRESS_BLOCKED") || msgUpper.includes("SERVICE_DISABLED") || msgLower.includes("requests from referer") || msgLower.includes("has not been used in project") || msgLower.includes("billing") || msgLower.includes("api key restricted") || msgLower.includes("forbidden")) {
+    return {
+      code: "GEMINI_KEY_RESTRICTED",
+      status: 502,
+      message: "\u0645\u0641\u062A\u0627\u062D Gemini \u0645\u0642\u064A\u0651\u062F \u0623\u0648 \u0644\u0627 \u064A\u0645\u0644\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 Generative Language API (\u062A\u062D\u0642\u0642 \u0645\u0646 \u0642\u064A\u0648\u062F IP/Referrer \u0648\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0641\u0648\u062A\u0631\u0629 \u0648\u0627\u0644\u062E\u062F\u0645\u0629 \u0641\u064A Google Cloud).",
+      isTransient: false
+    };
+  }
+  if (rawStatus === 429 || rawCode === "RESOURCE_EXHAUSTED" || msgLower.includes("resource_exhausted") || msgLower.includes("quota") || msgLower.includes("rate limit")) {
+    return {
+      code: "GEMINI_RATE_LIMITED",
+      status: 429,
+      message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u0635\u0629 \u0637\u0644\u0628\u0627\u062A Gemini \u0645\u0624\u0642\u062A\u0627\u064B (HTTP 429). \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u062F\u0642\u064A\u0642\u0629 \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+      isTransient: true
+    };
+  }
+  if (rawStatus === 404 || rawCode === "NOT_FOUND" || msgLower.includes("not_found") || msgLower.includes("not found for api version") || msgLower.includes("no longer available") || msgLower.includes("is not found") || msgLower.includes("does not exist") || msgLower.includes("model not found")) {
+    return {
+      code: "GEMINI_MODEL_UNAVAILABLE",
+      status: 502,
+      message: "\u062A\u0639\u0630\u0631 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0646\u0645\u0648\u0630\u062C Gemini \u0645\u062A\u0627\u062D \u0644\u0644\u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0631\u063A\u0645 \u0627\u0644\u0627\u0643\u062A\u0634\u0627\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0623\u0648 \u0627\u062D\u0630\u0641 \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0628\u064A\u0626\u0629 \u0627\u0644\u0642\u062F\u064A\u0645\u0629.",
+      isTransient: true
+    };
+  }
+  if (rawStatus === 504 || rawStatus === 408 || rawCode === "DEADLINE_EXCEEDED" || rawCode === "ETIMEDOUT" || err?.name === "AbortError" || msgLower.includes("timed out") || msgLower.includes("timeout") || msgLower.includes("deadline")) {
+    return {
+      code: "GEMINI_NETWORK_TIMEOUT",
+      status: 504,
+      message: "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062E\u062F\u0645\u0629 Gemini. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0634\u0628\u0643\u0629 \u0623\u0648 \u062C\u0631\u0651\u0628 \u062A\u0642\u0644\u064A\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0648\u0627\u062D\u062F\u0629.",
+      isTransient: true
+    };
+  }
+  if (rawStatus === 400 || rawCode === "INVALID_ARGUMENT") {
+    return {
+      code: "GEMINI_BAD_REQUEST",
+      status: 502,
+      message: "\u0631\u0641\u0636\u062A \u062E\u062F\u0645\u0629 Gemini \u0627\u0644\u0637\u0644\u0628 (HTTP 400). \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u062D\u0629 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0648\u062D\u062C\u0645/\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0631\u0633\u0644.",
+      isTransient: false
+    };
+  }
+  return {
+    code: "GEMINI_UPSTREAM_ERROR",
+    status: 502,
+    message: "\u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062E\u062F\u0645\u0629 Gemini \u0628\u0633\u0628\u0628 \u062E\u0637\u0623 \u063A\u064A\u0631 \u0645\u062A\u0648\u0642\u0639 \u0645\u0646 \u0627\u0644\u0645\u0632\u0648\u0651\u062F. \u0631\u0627\u062C\u0639 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u062A\u0642\u0646\u064A\u0629 \u0623\u062F\u0646\u0627\u0647.",
+    isTransient: true
+  };
+}
+function getHttpStatusForGeminiErrorCode(code) {
+  return getHttpStatusForAiErrorCode(code);
+}
+function isGeminiApiKeyConfigured() {
+  return resolveGeminiApiKey().key.length > 0;
+}
+function getSharedGeminiClient() {
+  const { key } = resolveGeminiApiKey();
+  if (!key) {
+    throw new GeminiAutoDiscoveryError({
+      code: "GEMINI_API_KEY_MISSING",
+      status: 503,
+      message: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 (Vercel / Server Env).",
+      detail: "Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.",
+      attemptedModels: [],
+      isTransient: false
+    });
+  }
+  if (!cachedAiInstance || cachedApiKey !== key) {
+    cachedAiInstance = new import_genai.GoogleGenAI({
+      apiKey: key,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build"
+        }
+      }
+    });
+    cachedApiKey = key;
+    cachedWorkingModel = null;
+    cachedDiscoveredModels = null;
+    lastDiscoveryError = null;
+  }
+  return cachedAiInstance;
+}
+function getCachedWorkingModel() {
+  return cachedWorkingModel;
+}
+function isInvalidKeyError(err) {
+  const classified = classifyGeminiError(err);
+  return classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED";
+}
+function isModelNotFoundErr(err) {
+  return classifyGeminiError(err).code === "GEMINI_MODEL_UNAVAILABLE";
+}
+function isRateOrTransientErr(err) {
+  const status = extractGeminiErrorStatus(err);
+  const code = String(extractGeminiErrorCode(err) || "").toUpperCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || code === "RESOURCE_EXHAUSTED" || code === "UNAVAILABLE" || code === "DEADLINE_EXCEEDED" || code === "ECONNRESET" || code === "ETIMEDOUT" || msg.includes("resource_exhausted") || msg.includes("quota") || msg.includes("rate limit") || msg.includes("unavailable") || msg.includes("overloaded") || msg.includes("timeout") || msg.includes("timed out") || msg.includes("deadline") || msg.includes("econnreset") || msg.includes("fetch failed");
+}
+function rankDiscoveredModel(modelId) {
+  const lower = modelId.toLowerCase();
+  const verMatch = lower.match(/gemini-(\d+)(?:\.(\d+))?/);
+  const major = verMatch ? Number(verMatch[1]) : 0;
+  const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+  const isFlash = lower.includes("flash");
+  const isLite = lower.includes("lite");
+  const isPreview = lower.includes("preview") || lower.includes("exp");
+  let score = major * 1e3 + minor * 100;
+  if (!isPreview) score += 40;
+  if (isFlash && !isLite) score += 30;
+  else if (isFlash && isLite) score += 20;
+  else if (lower.includes("pro")) score += 10;
+  return score;
+}
+function withTimeout(promise, timeoutMs) {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`Request timed out after ${timeoutMs}ms`);
+      err.status = 504;
+      err.code = "DEADLINE_EXCEEDED";
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+async function discoverAvailableModels(ai, forceRefresh = false, timeoutMs = 8e3) {
+  if (!forceRefresh && cachedDiscoveredModels && Date.now() - cachedDiscoveredModels.fetchedAt < DISCOVERY_TTL_MS) {
+    return [...cachedDiscoveredModels.models];
+  }
+  const client = ai || getSharedGeminiClient();
+  const collected = [];
+  if (typeof client?.models?.list !== "function") {
+    lastDiscoveryError = {
+      code: "GEMINI_UPSTREAM_ERROR",
+      status: null,
+      message: "models.list() is not available on client instance.",
+      detail: "models.list() missing",
+      at: Date.now()
+    };
+    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
+  }
+  try {
+    const pager = await withTimeout(client.models.list(), timeoutMs);
+    const processEntry = (m) => {
+      const id = normalizeModelId(m?.name || m?.id || "");
+      if (!id || !/gemini/i.test(id)) return;
+      if (EXCLUDED_MODEL_RE.test(id) || isRetiredModelId(id)) return;
+      const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : Array.isArray(m?.supportedActions) ? m.supportedActions : [];
+      if (methods.length > 0 && !methods.some((act) => /generatecontent/i.test(String(act)))) {
+        return;
+      }
+      collected.push(id);
+    };
+    if (Array.isArray(pager)) {
+      pager.forEach(processEntry);
+    } else if (pager && typeof pager[Symbol.asyncIterator] === "function") {
+      let guard = 0;
+      for await (const item of pager) {
+        processEntry(item);
+        if (++guard >= 150) break;
+      }
+    } else if (Array.isArray(pager?.page)) {
+      pager.page.forEach(processEntry);
+    } else if (Array.isArray(pager?.models)) {
+      pager.models.forEach(processEntry);
+    }
+    lastDiscoveryError = null;
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
+    lastDiscoveryError = {
+      code: classified.code,
+      status: extractGeminiErrorStatus(err),
+      message: classified.message,
+      detail: safeMsg,
+      at: Date.now()
+    };
+    if (classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED") {
+      throw new GeminiAutoDiscoveryError({
+        code: classified.code,
+        status: classified.status,
+        message: classified.message,
+        detail: `models.list(): ${extractGeminiErrorStatus(err) ?? "AUTH_ERROR"} (${safeMsg})`,
+        attemptedModels: [],
+        isTransient: false
+      });
+    }
+    console.warn("[GeminiAutoDiscovery] models.list() failed:", safeMsg);
+    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
+  }
+  const unique = Array.from(new Set(collected)).sort(
+    (a, b) => rankDiscoveredModel(b) - rankDiscoveredModel(a)
+  );
+  cachedDiscoveredModels = { models: unique, fetchedAt: Date.now() };
+  return unique;
+}
+function getEnvOverrideModels() {
+  const candidates = [
+    process.env.GEMINI_VISION_MODEL,
+    process.env.PRIMARY_GEMINI_MODEL,
+    process.env.GEMINI_PRIMARY_MODEL,
+    process.env.GEMINI_MODEL
+  ];
+  const out = [];
+  for (const c of candidates) {
+    const norm = normalizeModelId(c);
+    if (norm) out.push(norm);
+  }
+  return out;
+}
+function buildCandidateModelChain(preferredModels, discoveredModels) {
+  const allowLegacy = String(process.env.GEMINI_ALLOW_LEGACY_MODELS || "").toLowerCase() === "true";
+  const rawList = [];
+  if (Array.isArray(preferredModels)) {
+    rawList.push(...preferredModels);
+  } else if (preferredModels) {
+    rawList.push(preferredModels);
+  }
+  rawList.push(...getEnvOverrideModels());
+  rawList.push(cachedWorkingModel);
+  const liveModels = discoveredModels !== void 0 ? discoveredModels : cachedDiscoveredModels?.models || [];
+  rawList.push(...liveModels);
+  if (liveModels.length === 0) {
+    rawList.push(...SAFE_DISCOVERY_FALLBACK_MODELS);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const raw of rawList) {
+    const id = normalizeModelId(raw);
+    if (!id) continue;
+    if (!allowLegacy && isRetiredModelId(id)) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(id);
+  }
+  return out.length > 0 ? out : [...SAFE_DISCOVERY_FALLBACK_MODELS];
+}
+function stripUnsupportedThinkingConfig(config, stripAllThinking) {
+  if (!config || typeof config !== "object") return config;
+  const next = { ...config };
+  const isStructuredJson = next.responseMimeType === "application/json" || Boolean(next.responseSchema);
+  if (stripAllThinking || isStructuredJson) {
+    delete next.thinkingConfig;
+    delete next.thinkingBudget;
+    return next;
+  }
+  if (next.thinkingConfig && typeof next.thinkingConfig === "object") {
+    const tc = { ...next.thinkingConfig };
+    if ("thinkingBudget" in tc) delete tc.thinkingBudget;
+    if (Object.keys(tc).length === 0) delete next.thinkingConfig;
+    else next.thinkingConfig = tc;
+  }
+  return next;
+}
+function buildExhaustedError(attempted, lastError) {
+  const detailParts = attempted.map(
+    (a) => `${a.model}: ${a.status ?? a.code ?? "ERR"} (${a.message.slice(0, 120)})`
+  );
+  if (detailParts.length === 0 && lastDiscoveryError) {
+    detailParts.push(
+      `models.list(): ${lastDiscoveryError.status ?? lastDiscoveryError.code} (${lastDiscoveryError.detail})`
+    );
+  }
+  const detail = detailParts.join(" | ") || sanitizeGeminiErrorMessage(lastError?.message || lastError);
+  const allRateLimited = attempted.length > 0 && attempted.every((a) => a.status === 429 || a.code === "RESOURCE_EXHAUSTED");
+  if (allRateLimited) {
+    return new GeminiAutoDiscoveryError({
+      code: "GEMINI_RATE_LIMITED",
+      status: 429,
+      message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u0635\u0629 \u0637\u0644\u0628\u0627\u062A Gemini \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0645\u0624\u0642\u062A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u062F\u0642\u064A\u0642\u0629 \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+      detail,
+      attemptedModels: attempted,
+      isTransient: true
+    });
+  }
+  const allTimeout = attempted.length > 0 && attempted.every((a) => a.status === 504 || a.code === "DEADLINE_EXCEEDED");
+  if (allTimeout) {
+    return new GeminiAutoDiscoveryError({
+      code: "GEMINI_NETWORK_TIMEOUT",
+      status: 504,
+      message: "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062C\u0645\u064A\u0639 \u0646\u0645\u0627\u0630\u062C Gemini \u0627\u0644\u0645\u062A\u0627\u062D\u0629. \u062C\u0631\u0651\u0628 \u062A\u0642\u0644\u064A\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0648\u0627\u062D\u062F\u0629.",
+      detail,
+      attemptedModels: attempted,
+      isTransient: true
+    });
+  }
+  const allUnavailable = attempted.length > 0 && attempted.every(
+    (a) => a.status === 404 || a.code === "NOT_FOUND" || a.code === "GEMINI_MODEL_UNAVAILABLE"
+  );
+  if (allUnavailable) {
+    return new GeminiAutoDiscoveryError({
+      code: "GEMINI_MODEL_UNAVAILABLE",
+      status: 502,
+      message: "\u062A\u0639\u0630\u0631 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0646\u0645\u0648\u0630\u062C Gemini \u0645\u062A\u0627\u062D \u0644\u0644\u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0631\u063A\u0645 \u0627\u0644\u0627\u0643\u062A\u0634\u0627\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0627\u062A GEMINI_API_KEY \u0623\u0648 \u0627\u062D\u0630\u0641 \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0628\u064A\u0626\u0629 \u0627\u0644\u0642\u062F\u064A\u0645\u0629.",
+      detail,
+      attemptedModels: attempted,
+      isTransient: true
+    });
+  }
+  const classified = classifyGeminiError(lastError);
+  return new GeminiAutoDiscoveryError({
+    code: classified.code,
+    status: classified.status,
+    message: classified.message,
+    detail,
+    attemptedModels: attempted,
+    isTransient: classified.isTransient
+  });
+}
+async function generateContentWithAutoDiscovery(paramsBuilder, options) {
+  const label = options?.contextLabel || "GeminiAuto";
+  if (!options?.forceGemini && !options?.ai) {
+    const activeProvider = resolveAiProviderOrNull();
+    const explicitProvider = stripEnvQuotes(process.env.AI_PROVIDER).toLowerCase();
+    if (activeProvider === "groq" || explicitProvider === "groq") {
+      try {
+        const rawParams = paramsBuilder("groq");
+        return await executeGeminiRequestOnGroq(rawParams, {
+          timeoutMs: options?.timeoutMs,
+          deadlineAtMs: options?.deadlineAtMs,
+          fast: options?.fast
+        });
+      } catch (err) {
+        if (err instanceof AiClientError) {
+          recordPlatformIncident({
+            code: err.code,
+            route: label,
+            status: err.status,
+            message: err.message,
+            detail: err.detail
+          });
+        }
+        throw err;
+      }
+    }
+  }
+  const ai = options?.ai || getSharedGeminiClient();
+  const attempted = [];
+  const triedKeys = /* @__PURE__ */ new Set();
+  let discoveredOnce = Boolean(options?.skipInitialDiscovery);
+  let discoveredModels = cachedDiscoveredModels?.models || [];
+  const getRemainingMs = (fallbackMs) => {
+    if (!options?.deadlineAtMs) return fallbackMs;
+    const rem = options.deadlineAtMs - Date.now();
+    return Math.max(0, Math.min(fallbackMs, rem));
+  };
+  if (!options?.skipInitialDiscovery && (!cachedDiscoveredModels || Date.now() - cachedDiscoveredModels.fetchedAt >= DISCOVERY_TTL_MS) && !options?.preferredModels) {
+    discoveredOnce = true;
+    const discBudget = getRemainingMs(6e3);
+    if (discBudget > 0) {
+      discoveredModels = await discoverAvailableModels(ai, false, discBudget);
+    }
+  }
+  const queue = [...buildCandidateModelChain(options?.preferredModels, discoveredModels)];
+  let lastError = null;
+  while (queue.length > 0) {
+    if (options?.deadlineAtMs && Date.now() >= options.deadlineAtMs) {
+      const timeoutErr = new Error("Overall Gemini request deadline exceeded");
+      timeoutErr.status = 504;
+      timeoutErr.code = "DEADLINE_EXCEEDED";
+      lastError = timeoutErr;
+      break;
+    }
+    const model = queue.shift();
+    const key = model.toLowerCase();
+    if (triedKeys.has(key)) continue;
+    triedKeys.add(key);
+    const perModelDefault = options?.perModelTimeoutMs?.[model] ?? options?.timeoutMs ?? 6e4;
+    const timeoutMs = getRemainingMs(perModelDefault);
+    if (timeoutMs <= 0) {
+      const timeoutErr = new Error("Overall Gemini request deadline exceeded");
+      timeoutErr.status = 504;
+      timeoutErr.code = "DEADLINE_EXCEEDED";
+      lastError = timeoutErr;
+      break;
+    }
+    const rawParams = paramsBuilder(model);
+    let cleanedConfig = stripUnsupportedThinkingConfig(
+      rawParams.config,
+      Boolean(options?.stripThinking)
+    );
+    let allowNoThinkingRetry = Boolean(cleanedConfig?.thinkingConfig);
+    let allowStripOptionalRetry = Boolean(
+      cleanedConfig?.responseSchema || cleanedConfig?.responseMimeType
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            ...rawParams,
+            model,
+            ...cleanedConfig ? { config: cleanedConfig } : {}
+          }),
+          getRemainingMs(timeoutMs)
+        );
+        cachedWorkingModel = model;
+        return { response, modelUsed: model, attemptedModels: attempted };
+      } catch (err) {
+        lastError = err;
+        const status = extractGeminiErrorStatus(err);
+        const code = extractGeminiErrorCode(err);
+        const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
+        const msgLower = safeMsg.toLowerCase();
+        const classified = classifyGeminiError(err);
+        if (classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED") {
+          const diag2 = {
+            model,
+            status,
+            code: classified.code,
+            message: safeMsg
+          };
+          attempted.push(diag2);
+          console.error(`[${label}] Key/auth error:`, diag2);
+          recordPlatformIncident({
+            code: classified.code,
+            route: label,
+            status: classified.status,
+            modelUsed: model,
+            message: classified.message,
+            detail: safeMsg
+          });
+          throw new GeminiAutoDiscoveryError({
+            code: classified.code,
+            status: classified.status,
+            message: classified.message,
+            detail: `${model}: ${status ?? classified.code} (${safeMsg})`,
+            attemptedModels: attempted,
+            isTransient: false
+          });
+        }
+        if (attempt === 0 && allowNoThinkingRetry && status === 400 && (msgLower.includes("thinking") || msgLower.includes("thinkinglevel") || msgLower.includes("thinkingbudget"))) {
+          allowNoThinkingRetry = false;
+          const c = { ...cleanedConfig || {} };
+          delete c.thinkingConfig;
+          delete c.thinkingBudget;
+          cleanedConfig = c;
+          continue;
+        }
+        if (attempt === 0 && allowStripOptionalRetry && status === 400 && (msgLower.includes("unknown name") || msgLower.includes("invalid json payload") || msgLower.includes("additionalproperties"))) {
+          allowStripOptionalRetry = false;
+          const c = { ...cleanedConfig || {} };
+          delete c.thinkingConfig;
+          delete c.thinkingBudget;
+          cleanedConfig = c;
+          continue;
+        }
+        const diag = { model, status, code, message: safeMsg };
+        attempted.push(diag);
+        console.warn(`[${label}] Model failed:`, diag);
+        if (classified.code === "GEMINI_MODEL_UNAVAILABLE") {
+          if (cachedWorkingModel && cachedWorkingModel.toLowerCase() === key) {
+            cachedWorkingModel = null;
+          }
+          if (!discoveredOnce) {
+            discoveredOnce = true;
+            const discBudget = getRemainingMs(5e3);
+            if (discBudget > 0) {
+              const discovered = await discoverAvailableModels(ai, true, discBudget);
+              const unseen = discovered.filter((dModel) => !triedKeys.has(dModel.toLowerCase()));
+              if (unseen.length > 0) {
+                queue.unshift(...unseen);
+              }
+            }
+          }
+          break;
+        }
+        if (isRateOrTransientErr(err)) {
+          break;
+        }
+        if (status && status >= 400 && status < 500) {
+          throw new GeminiAutoDiscoveryError({
+            code: classified.code,
+            status: classified.status,
+            message: classified.message,
+            detail: `${model}: ${status} (${safeMsg})`,
+            attemptedModels: attempted,
+            isTransient: false
+          });
+        }
+        break;
+      }
+    }
+  }
+  const exhaustedErr = buildExhaustedError(attempted, lastError);
+  recordPlatformIncident({
+    code: exhaustedErr.code,
+    route: label,
+    status: exhaustedErr.status,
+    message: exhaustedErr.message,
+    detail: exhaustedErr.detail
+  });
+  throw exhaustedErr;
+}
+async function probeGeminiHealth(options) {
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const resolved = resolveGeminiApiKey();
+  if (!resolved.key && !options?.ai) {
+    return {
+      ok: false,
+      activeModel: null,
+      availableModels: [],
+      keyConfigured: false,
+      keySource: null,
+      errorCode: "GEMINI_API_KEY_MISSING",
+      error: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 (Vercel / Server Env).",
+      detail: "Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.",
+      attemptedModels: [],
+      checkedAt
+    };
+  }
+  const budgetMs = Math.min(options?.timeoutBudgetMs ?? HEALTH_PROBE_BUDGET_MS, 9800);
+  const deadlineAtMs = Date.now() + budgetMs;
+  let availableModels = [];
+  try {
+    const ai = options?.ai || getSharedGeminiClient();
+    const discTimeout = Math.max(1500, Math.min(5e3, deadlineAtMs - Date.now() - 2e3));
+    availableModels = await discoverAvailableModels(ai, true, discTimeout);
+    const candidateList = buildCandidateModelChain(
+      void 0,
+      availableModels.slice(0, 3)
+    ).slice(0, 4);
+    const { modelUsed, attemptedModels } = await generateContentWithAutoDiscovery(
+      () => ({
+        contents: "ping",
+        config: {
+          maxOutputTokens: 4
+        }
+      }),
+      {
+        ai,
+        preferredModels: candidateList,
+        timeoutMs: Math.max(1500, deadlineAtMs - Date.now()),
+        deadlineAtMs,
+        stripThinking: true,
+        skipInitialDiscovery: true,
+        contextLabel: "GeminiHealthProbe"
+      }
+    );
+    return {
+      ok: true,
+      activeModel: modelUsed,
+      availableModels: availableModels.slice(0, 12),
+      keyConfigured: options?.ai ? true : Boolean(resolved.key),
+      keySource: resolved.source,
+      attemptedModels,
+      checkedAt
+    };
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    const attempted = err instanceof GeminiAutoDiscoveryError ? err.attemptedModels : [];
+    const safeDetail = err instanceof GeminiAutoDiscoveryError ? err.detail : sanitizeGeminiErrorMessage(err?.message || err);
+    const discErr = getLastDiscoveryError();
+    const combinedDetail = discErr && !safeDetail.includes(discErr.detail) ? `${safeDetail} | discovery: ${discErr.code} (${discErr.detail})` : safeDetail;
+    return {
+      ok: false,
+      activeModel: null,
+      availableModels: (availableModels.length > 0 ? availableModels : getCachedDiscoveredModels()).slice(0, 12),
+      keyConfigured: options?.ai ? true : Boolean(resolved.key),
+      keySource: resolved.source,
+      errorCode: classified.code,
+      error: classified.message,
+      detail: combinedDetail,
+      attemptedModels: attempted,
+      checkedAt
+    };
+  }
+}
+var import_genai, DEFAULT_GEMINI_PRIMARY_MODEL, DEFAULT_GEMINI_SECONDARY_MODEL, DEFAULT_GEMINI_LITE_MODEL, DEFAULT_GEMINI_STABLE_FALLBACK, DEFAULT_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TRANSCRIBE_MODEL, DEFAULT_GEMINI_EMBEDDING_MODEL, SAFE_DISCOVERY_FALLBACK_MODELS, DEFAULT_GEMINI_AUTO_CHAIN, DISCOVERY_TTL_MS, HEALTH_PROBE_BUDGET_MS, EXCLUDED_MODEL_RE, RETIRED_ENV_MODEL_RE, cachedAiInstance, cachedApiKey, cachedWorkingModel, cachedDiscoveredModels, lastDiscoveryError, GeminiAutoDiscoveryError, discoverAvailableGeminiModels;
+var init_geminiClient = __esm({
+  "server/lib/geminiClient.ts"() {
+    import_genai = require("@google/genai");
+    init_errorTelemetry();
+    init_aiClient();
+    DEFAULT_GEMINI_PRIMARY_MODEL = "gemini-2.5-flash";
+    DEFAULT_GEMINI_SECONDARY_MODEL = "gemini-2.5-flash-lite";
+    DEFAULT_GEMINI_LITE_MODEL = "gemini-2.5-flash-lite";
+    DEFAULT_GEMINI_STABLE_FALLBACK = "gemini-2.5-flash";
+    DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
+    DEFAULT_GEMINI_TRANSCRIBE_MODEL = "gemini-2.5-flash";
+    DEFAULT_GEMINI_EMBEDDING_MODEL = "text-embedding-004";
+    SAFE_DISCOVERY_FALLBACK_MODELS = [
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite"
+    ];
+    DEFAULT_GEMINI_AUTO_CHAIN = SAFE_DISCOVERY_FALLBACK_MODELS;
+    DISCOVERY_TTL_MS = 15 * 60 * 1e3;
+    HEALTH_PROBE_BUDGET_MS = 9500;
+    EXCLUDED_MODEL_RE = /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|translate|transcribe)/i;
+    RETIRED_ENV_MODEL_RE = /^(?:gemini-1\.5(?:-|$)|gemini-2\.0(?:-|$)|gemini-3-pro-preview$|gemini-helium$|gemini-4-hydrogen$)/i;
+    cachedAiInstance = null;
+    cachedApiKey = "";
+    cachedWorkingModel = null;
+    cachedDiscoveredModels = null;
+    lastDiscoveryError = null;
+    GeminiAutoDiscoveryError = class extends Error {
+      constructor(params) {
+        super(params.message);
+        this.name = "GeminiAutoDiscoveryError";
+        this.code = params.code;
+        this.status = params.status;
+        this.detail = params.detail;
+        this.attemptedModels = params.attemptedModels;
+        this.isTransient = Boolean(params.isTransient);
+      }
+      toJSONPayload() {
+        return {
+          ok: false,
+          code: this.code,
+          error: this.message,
+          detail: this.detail,
+          attemptedModels: this.attemptedModels
+        };
+      }
+    };
+    discoverAvailableGeminiModels = discoverAvailableModels;
+  }
+});
 
 // server/app.ts
 var app_exports = {};
@@ -327,767 +2016,11 @@ function isSuperAdminEmail(email, emailVerified) {
   return allowlist.has(normalized);
 }
 
-// server/lib/geminiClient.ts
-var import_genai = require("@google/genai");
-
-// server/lib/errorTelemetry.ts
-var MAX_INCIDENTS = 80;
-var incidentsBuffer = [];
-function scrubSecretsAndPii(raw, maxLen = 280) {
-  let msg = String(raw || "").trim();
-  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]");
-  msg = msg.replace(/sb_secret_[0-9A-Za-z\-_]{8,}/gi, "[REDACTED_SB_SECRET]");
-  msg = msg.replace(/key=[0-9A-Za-z\-_]{6,}/gi, "key=[REDACTED]");
-  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{8,}/gi, "Bearer [REDACTED]");
-  msg = msg.replace(/eyJ[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+/g, "[REDACTED_JWT]");
-  msg = msg.replace(
-    /(password|token|secret|api_?key|authorization)\s*[:=]\s*["']?[^\s"',}]+/gi,
-    "$1=[REDACTED]"
-  );
-  msg = msg.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]");
-  msg = msg.replace(/\s+/g, " ").trim();
-  if (msg.length > maxLen) {
-    msg = `${msg.slice(0, maxLen)}...`;
-  }
-  return msg;
-}
-function recordPlatformIncident(input) {
-  try {
-    const code = scrubSecretsAndPii(input.code || "RUNTIME_ERROR", 64).toUpperCase().replace(/[^A-Z0-9_:-]/g, "_") || "RUNTIME_ERROR";
-    const route = scrubSecretsAndPii(input.route || "internal", 120) || "internal";
-    const status = typeof input.status === "number" && Number.isFinite(input.status) ? Math.round(input.status) : null;
-    const message = scrubSecretsAndPii(input.message || "Runtime incident", 240);
-    const detail = input.detail ? scrubSecretsAndPii(input.detail, 300) : void 0;
-    const modelUsed = input.modelUsed ? scrubSecretsAndPii(input.modelUsed, 80) : void 0;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const existing = incidentsBuffer.find((it) => it.code === code && it.route === route);
-    if (existing) {
-      existing.hitCount += 1;
-      existing.lastSeenAt = now;
-      existing.status = status ?? existing.status;
-      if (modelUsed) existing.modelUsed = modelUsed;
-      if (message) existing.message = message;
-      if (detail) existing.detail = detail;
-      return;
-    }
-    const rec = {
-      id: `inc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-      code,
-      route,
-      status,
-      ...modelUsed ? { modelUsed } : {},
-      message,
-      ...detail ? { detail } : {},
-      hitCount: 1,
-      firstSeenAt: now,
-      lastSeenAt: now
-    };
-    incidentsBuffer.unshift(rec);
-    if (incidentsBuffer.length > MAX_INCIDENTS) {
-      incidentsBuffer.length = MAX_INCIDENTS;
-    }
-  } catch {
-  }
-}
-function getRecentPlatformIncidents(limit = 30) {
-  const safeLimit = Math.max(1, Math.min(limit, MAX_INCIDENTS));
-  return incidentsBuffer.slice(0, safeLimit).map((it) => ({ ...it }));
-}
-
-// server/lib/geminiClient.ts
-var DEFAULT_GEMINI_PRIMARY_MODEL = "gemini-2.5-flash";
-var DEFAULT_GEMINI_SECONDARY_MODEL = "gemini-2.5-flash-lite";
-var DEFAULT_GEMINI_LITE_MODEL = "gemini-2.5-flash-lite";
-var DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
-var DEFAULT_GEMINI_TRANSCRIBE_MODEL = "gemini-2.5-flash";
-var DEFAULT_GEMINI_EMBEDDING_MODEL = "text-embedding-004";
-var SAFE_DISCOVERY_FALLBACK_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite"
-];
-var DISCOVERY_TTL_MS = 15 * 60 * 1e3;
-var HEALTH_PROBE_BUDGET_MS = 9500;
-var EXCLUDED_MODEL_RE = /(?:embedding|tts|imagen|veo|audio|aqa|bison|gecko|robotics|computer-use|learnlm|translate|transcribe)/i;
-var RETIRED_ENV_MODEL_RE = /^(?:gemini-1\.5(?:-|$)|gemini-2\.0(?:-|$)|gemini-3-pro-preview$|gemini-helium$|gemini-4-hydrogen$)/i;
-var cachedAiInstance = null;
-var cachedApiKey = "";
-var cachedWorkingModel = null;
-var cachedDiscoveredModels = null;
-var lastDiscoveryError = null;
-function stripSurroundingQuotes(raw) {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
-function resolveGeminiApiKey() {
-  const primary = stripSurroundingQuotes(String(process.env.GEMINI_API_KEY || ""));
-  if (primary) {
-    return { key: primary, source: "GEMINI_API_KEY" };
-  }
-  const fallback = stripSurroundingQuotes(String(process.env.GOOGLE_API_KEY || ""));
-  if (fallback) {
-    return { key: fallback, source: "GOOGLE_API_KEY" };
-  }
-  return { key: "", source: null };
-}
-function getLastDiscoveryError() {
-  return lastDiscoveryError ? { ...lastDiscoveryError } : null;
-}
-function getCachedDiscoveredModels() {
-  return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
-}
-function sanitizeGeminiErrorMessage(raw, maxLen = 280) {
-  let msg = String(raw || "").trim();
-  const { key } = resolveGeminiApiKey();
-  if (key && key.length >= 8) {
-    msg = msg.split(key).join("[REDACTED_KEY]");
-  }
-  msg = msg.replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]");
-  msg = msg.replace(/x-goog-api-key\s*[:=]\s*[^\s,;'"&}]+/gi, "x-goog-api-key=[REDACTED]");
-  msg = msg.replace(/key=[0-9A-Za-z\-_]{8,}/gi, "key=[REDACTED]");
-  msg = msg.replace(/Bearer\s+[0-9A-Za-z\-_.]{10,}/gi, "Bearer [REDACTED]");
-  msg = msg.replace(/\s+/g, " ").trim();
-  if (msg.length > maxLen) {
-    msg = `${msg.slice(0, maxLen)}...`;
-  }
-  return msg;
-}
-function extractGeminiErrorStatus(err) {
-  const candidates = [
-    err?.status,
-    err?.statusCode,
-    err?.response?.status,
-    err?.code,
-    err?.error?.code
-  ];
-  for (const val of candidates) {
-    const n = Number(val);
-    if (Number.isInteger(n) && n >= 100 && n <= 599) return n;
-  }
-  const msg = String(err?.message || "");
-  const match = msg.match(/\b(400|401|403|404|408|409|429|500|502|503|504)\b/);
-  return match ? Number(match[1]) : null;
-}
-function extractGeminiErrorCode(err) {
-  const raw = err?.error?.status || err?.code || err?.error?.code;
-  if (typeof raw === "string" && raw.trim()) {
-    return raw.trim().toUpperCase().slice(0, 64);
-  }
-  return void 0;
-}
-function normalizeModelId(raw) {
-  if (typeof raw !== "string") return "";
-  return stripSurroundingQuotes(raw).replace(/^models\//i, "").trim();
-}
-function isRetiredModelId(modelId) {
-  const norm = normalizeModelId(modelId);
-  if (!norm) return true;
-  return RETIRED_ENV_MODEL_RE.test(norm);
-}
-function classifyGeminiError(err) {
-  if (err instanceof GeminiAutoDiscoveryError) {
-    return {
-      code: err.code,
-      status: err.status,
-      message: err.message,
-      isTransient: err.isTransient
-    };
-  }
-  const rawStatus = extractGeminiErrorStatus(err);
-  const rawCode = String(extractGeminiErrorCode(err) || "").toUpperCase();
-  const msgRaw = String(err?.message || err || "");
-  const msgUpper = msgRaw.toUpperCase();
-  const msgLower = msgRaw.toLowerCase();
-  if (msgUpper.includes("API_KEY_INVALID") || msgUpper.includes("API KEY NOT VALID") || msgUpper.includes("INVALID API KEY") || msgUpper.includes("API_KEY_EXPIRED") || msgUpper.includes("API KEY EXPIRED") || rawCode === "API_KEY_INVALID" || rawCode === "UNAUTHENTICATED" || rawStatus === 401) {
-    return {
-      code: "GEMINI_INVALID_API_KEY",
-      status: 502,
-      message: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u0645\u0646\u062A\u0647\u064A \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0641\u064A \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
-      isTransient: false
-    };
-  }
-  if (rawStatus === 403 || rawCode === "PERMISSION_DENIED" || msgUpper.includes("PERMISSION_DENIED") || msgUpper.includes("API_KEY_SERVICE_BLOCKED") || msgUpper.includes("API_KEY_HTTP_REFERRER_BLOCKED") || msgUpper.includes("API_KEY_IP_ADDRESS_BLOCKED") || msgUpper.includes("SERVICE_DISABLED") || msgLower.includes("requests from referer") || msgLower.includes("has not been used in project") || msgLower.includes("billing") || msgLower.includes("api key restricted") || msgLower.includes("forbidden")) {
-    return {
-      code: "GEMINI_KEY_RESTRICTED",
-      status: 502,
-      message: "\u0645\u0641\u062A\u0627\u062D Gemini \u0645\u0642\u064A\u0651\u062F \u0623\u0648 \u0644\u0627 \u064A\u0645\u0644\u0643 \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 Generative Language API (\u062A\u062D\u0642\u0642 \u0645\u0646 \u0642\u064A\u0648\u062F IP/Referrer \u0648\u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0641\u0648\u062A\u0631\u0629 \u0648\u0627\u0644\u062E\u062F\u0645\u0629 \u0641\u064A Google Cloud).",
-      isTransient: false
-    };
-  }
-  if (rawStatus === 429 || rawCode === "RESOURCE_EXHAUSTED" || msgLower.includes("resource_exhausted") || msgLower.includes("quota") || msgLower.includes("rate limit")) {
-    return {
-      code: "GEMINI_RATE_LIMITED",
-      status: 429,
-      message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u0635\u0629 \u0637\u0644\u0628\u0627\u062A Gemini \u0645\u0624\u0642\u062A\u0627\u064B (HTTP 429). \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u062F\u0642\u064A\u0642\u0629 \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
-      isTransient: true
-    };
-  }
-  if (rawStatus === 404 || rawCode === "NOT_FOUND" || msgLower.includes("not_found") || msgLower.includes("not found for api version") || msgLower.includes("no longer available") || msgLower.includes("is not found") || msgLower.includes("does not exist") || msgLower.includes("model not found")) {
-    return {
-      code: "GEMINI_MODEL_UNAVAILABLE",
-      status: 502,
-      message: "\u062A\u0639\u0630\u0631 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0646\u0645\u0648\u0630\u062C Gemini \u0645\u062A\u0627\u062D \u0644\u0644\u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0631\u063A\u0645 \u0627\u0644\u0627\u0643\u062A\u0634\u0627\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0623\u0648 \u0627\u062D\u0630\u0641 \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0628\u064A\u0626\u0629 \u0627\u0644\u0642\u062F\u064A\u0645\u0629.",
-      isTransient: true
-    };
-  }
-  if (rawStatus === 504 || rawStatus === 408 || rawCode === "DEADLINE_EXCEEDED" || rawCode === "ETIMEDOUT" || err?.name === "AbortError" || msgLower.includes("timed out") || msgLower.includes("timeout") || msgLower.includes("deadline")) {
-    return {
-      code: "GEMINI_NETWORK_TIMEOUT",
-      status: 504,
-      message: "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062E\u062F\u0645\u0629 Gemini. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0634\u0628\u0643\u0629 \u0623\u0648 \u062C\u0631\u0651\u0628 \u062A\u0642\u0644\u064A\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0648\u0627\u062D\u062F\u0629.",
-      isTransient: true
-    };
-  }
-  if (rawStatus === 400 || rawCode === "INVALID_ARGUMENT") {
-    return {
-      code: "GEMINI_BAD_REQUEST",
-      status: 502,
-      message: "\u0631\u0641\u0636\u062A \u062E\u062F\u0645\u0629 Gemini \u0627\u0644\u0637\u0644\u0628 (HTTP 400). \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u062D\u0629 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0648\u062D\u062C\u0645/\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0631\u0633\u0644.",
-      isTransient: false
-    };
-  }
-  return {
-    code: "GEMINI_UPSTREAM_ERROR",
-    status: 502,
-    message: "\u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062E\u062F\u0645\u0629 Gemini \u0628\u0633\u0628\u0628 \u062E\u0637\u0623 \u063A\u064A\u0631 \u0645\u062A\u0648\u0642\u0639 \u0645\u0646 \u0627\u0644\u0645\u0632\u0648\u0651\u062F. \u0631\u0627\u062C\u0639 \u0627\u0644\u062A\u0641\u0627\u0635\u064A\u0644 \u0627\u0644\u062A\u0642\u0646\u064A\u0629 \u0623\u062F\u0646\u0627\u0647.",
-    isTransient: true
-  };
-}
-function getHttpStatusForGeminiErrorCode(code) {
-  switch (code) {
-    case "GEMINI_API_KEY_MISSING":
-    case "GEMINI_NOT_CONFIGURED":
-      return 503;
-    case "GEMINI_RATE_LIMITED":
-      return 429;
-    case "GEMINI_NETWORK_TIMEOUT":
-    case "GEMINI_TIMEOUT":
-      return 504;
-    case "GEMINI_INVALID_API_KEY":
-    case "GEMINI_KEY_RESTRICTED":
-    case "GEMINI_MODEL_UNAVAILABLE":
-    case "GEMINI_BAD_REQUEST":
-    case "GEMINI_UPSTREAM_ERROR":
-    default:
-      return 502;
-  }
-}
-var GeminiAutoDiscoveryError = class extends Error {
-  constructor(params) {
-    super(params.message);
-    this.name = "GeminiAutoDiscoveryError";
-    this.code = params.code;
-    this.status = params.status;
-    this.detail = params.detail;
-    this.attemptedModels = params.attemptedModels;
-    this.isTransient = Boolean(params.isTransient);
-  }
-  toJSONPayload() {
-    return {
-      ok: false,
-      code: this.code,
-      error: this.message,
-      detail: this.detail,
-      attemptedModels: this.attemptedModels
-    };
-  }
-};
-function isGeminiApiKeyConfigured() {
-  return resolveGeminiApiKey().key.length > 0;
-}
-function getSharedGeminiClient() {
-  const { key } = resolveGeminiApiKey();
-  if (!key) {
-    throw new GeminiAutoDiscoveryError({
-      code: "GEMINI_API_KEY_MISSING",
-      status: 503,
-      message: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 (Vercel / Server Env).",
-      detail: "Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.",
-      attemptedModels: [],
-      isTransient: false
-    });
-  }
-  if (!cachedAiInstance || cachedApiKey !== key) {
-    cachedAiInstance = new import_genai.GoogleGenAI({
-      apiKey: key,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build"
-        }
-      }
-    });
-    cachedApiKey = key;
-    cachedWorkingModel = null;
-    cachedDiscoveredModels = null;
-    lastDiscoveryError = null;
-  }
-  return cachedAiInstance;
-}
-function isInvalidKeyError(err) {
-  const classified = classifyGeminiError(err);
-  return classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED";
-}
-function isModelNotFoundErr(err) {
-  return classifyGeminiError(err).code === "GEMINI_MODEL_UNAVAILABLE";
-}
-function isRateOrTransientErr(err) {
-  const status = extractGeminiErrorStatus(err);
-  const code = String(extractGeminiErrorCode(err) || "").toUpperCase();
-  const msg = String(err?.message || "").toLowerCase();
-  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || code === "RESOURCE_EXHAUSTED" || code === "UNAVAILABLE" || code === "DEADLINE_EXCEEDED" || code === "ECONNRESET" || code === "ETIMEDOUT" || msg.includes("resource_exhausted") || msg.includes("quota") || msg.includes("rate limit") || msg.includes("unavailable") || msg.includes("overloaded") || msg.includes("timeout") || msg.includes("timed out") || msg.includes("deadline") || msg.includes("econnreset") || msg.includes("fetch failed");
-}
-function rankDiscoveredModel(modelId) {
-  const lower = modelId.toLowerCase();
-  const verMatch = lower.match(/gemini-(\d+)(?:\.(\d+))?/);
-  const major = verMatch ? Number(verMatch[1]) : 0;
-  const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
-  const isFlash = lower.includes("flash");
-  const isLite = lower.includes("lite");
-  const isPreview = lower.includes("preview") || lower.includes("exp");
-  let score = major * 1e3 + minor * 100;
-  if (!isPreview) score += 40;
-  if (isFlash && !isLite) score += 30;
-  else if (isFlash && isLite) score += 20;
-  else if (lower.includes("pro")) score += 10;
-  return score;
-}
-function withTimeout(promise, timeoutMs) {
-  if (!timeoutMs || timeoutMs <= 0) return promise;
-  let timer = null;
-  const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error(`Request timed out after ${timeoutMs}ms`);
-      err.status = 504;
-      err.code = "DEADLINE_EXCEEDED";
-      reject(err);
-    }, timeoutMs);
-  });
-  return Promise.race([promise, timeoutPromise]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-async function discoverAvailableModels(ai, forceRefresh = false, timeoutMs = 8e3) {
-  if (!forceRefresh && cachedDiscoveredModels && Date.now() - cachedDiscoveredModels.fetchedAt < DISCOVERY_TTL_MS) {
-    return [...cachedDiscoveredModels.models];
-  }
-  const client = ai || getSharedGeminiClient();
-  const collected = [];
-  if (typeof client?.models?.list !== "function") {
-    lastDiscoveryError = {
-      code: "GEMINI_UPSTREAM_ERROR",
-      status: null,
-      message: "models.list() is not available on client instance.",
-      detail: "models.list() missing",
-      at: Date.now()
-    };
-    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
-  }
-  try {
-    const pager = await withTimeout(client.models.list(), timeoutMs);
-    const processEntry = (m) => {
-      const id = normalizeModelId(m?.name || m?.id || "");
-      if (!id || !/gemini/i.test(id)) return;
-      if (EXCLUDED_MODEL_RE.test(id) || isRetiredModelId(id)) return;
-      const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : Array.isArray(m?.supportedActions) ? m.supportedActions : [];
-      if (methods.length > 0 && !methods.some((act) => /generatecontent/i.test(String(act)))) {
-        return;
-      }
-      collected.push(id);
-    };
-    if (Array.isArray(pager)) {
-      pager.forEach(processEntry);
-    } else if (pager && typeof pager[Symbol.asyncIterator] === "function") {
-      let guard = 0;
-      for await (const item of pager) {
-        processEntry(item);
-        if (++guard >= 150) break;
-      }
-    } else if (Array.isArray(pager?.page)) {
-      pager.page.forEach(processEntry);
-    } else if (Array.isArray(pager?.models)) {
-      pager.models.forEach(processEntry);
-    }
-    lastDiscoveryError = null;
-  } catch (err) {
-    const classified = classifyGeminiError(err);
-    const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
-    lastDiscoveryError = {
-      code: classified.code,
-      status: extractGeminiErrorStatus(err),
-      message: classified.message,
-      detail: safeMsg,
-      at: Date.now()
-    };
-    if (classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED") {
-      throw new GeminiAutoDiscoveryError({
-        code: classified.code,
-        status: classified.status,
-        message: classified.message,
-        detail: `models.list(): ${extractGeminiErrorStatus(err) ?? "AUTH_ERROR"} (${safeMsg})`,
-        attemptedModels: [],
-        isTransient: false
-      });
-    }
-    console.warn("[GeminiAutoDiscovery] models.list() failed:", safeMsg);
-    return cachedDiscoveredModels ? [...cachedDiscoveredModels.models] : [];
-  }
-  const unique = Array.from(new Set(collected)).sort(
-    (a, b) => rankDiscoveredModel(b) - rankDiscoveredModel(a)
-  );
-  cachedDiscoveredModels = { models: unique, fetchedAt: Date.now() };
-  return unique;
-}
-function getEnvOverrideModels() {
-  const candidates = [
-    process.env.GEMINI_VISION_MODEL,
-    process.env.PRIMARY_GEMINI_MODEL,
-    process.env.GEMINI_PRIMARY_MODEL,
-    process.env.GEMINI_MODEL
-  ];
-  const out = [];
-  for (const c of candidates) {
-    const norm = normalizeModelId(c);
-    if (norm) out.push(norm);
-  }
-  return out;
-}
-function buildCandidateModelChain(preferredModels, discoveredModels) {
-  const allowLegacy = String(process.env.GEMINI_ALLOW_LEGACY_MODELS || "").toLowerCase() === "true";
-  const rawList = [];
-  if (Array.isArray(preferredModels)) {
-    rawList.push(...preferredModels);
-  } else if (preferredModels) {
-    rawList.push(preferredModels);
-  }
-  rawList.push(...getEnvOverrideModels());
-  rawList.push(cachedWorkingModel);
-  const liveModels = discoveredModels !== void 0 ? discoveredModels : cachedDiscoveredModels?.models || [];
-  rawList.push(...liveModels);
-  if (liveModels.length === 0) {
-    rawList.push(...SAFE_DISCOVERY_FALLBACK_MODELS);
-  }
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const raw of rawList) {
-    const id = normalizeModelId(raw);
-    if (!id) continue;
-    if (!allowLegacy && isRetiredModelId(id)) continue;
-    const key = id.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(id);
-  }
-  return out.length > 0 ? out : [...SAFE_DISCOVERY_FALLBACK_MODELS];
-}
-function stripUnsupportedThinkingConfig(config, stripAllThinking) {
-  if (!config || typeof config !== "object") return config;
-  const next = { ...config };
-  const isStructuredJson = next.responseMimeType === "application/json" || Boolean(next.responseSchema);
-  if (stripAllThinking || isStructuredJson) {
-    delete next.thinkingConfig;
-    delete next.thinkingBudget;
-    return next;
-  }
-  if (next.thinkingConfig && typeof next.thinkingConfig === "object") {
-    const tc = { ...next.thinkingConfig };
-    if ("thinkingBudget" in tc) delete tc.thinkingBudget;
-    if (Object.keys(tc).length === 0) delete next.thinkingConfig;
-    else next.thinkingConfig = tc;
-  }
-  return next;
-}
-function buildExhaustedError(attempted, lastError) {
-  const detailParts = attempted.map(
-    (a) => `${a.model}: ${a.status ?? a.code ?? "ERR"} (${a.message.slice(0, 120)})`
-  );
-  if (detailParts.length === 0 && lastDiscoveryError) {
-    detailParts.push(
-      `models.list(): ${lastDiscoveryError.status ?? lastDiscoveryError.code} (${lastDiscoveryError.detail})`
-    );
-  }
-  const detail = detailParts.join(" | ") || sanitizeGeminiErrorMessage(lastError?.message || lastError);
-  const allRateLimited = attempted.length > 0 && attempted.every((a) => a.status === 429 || a.code === "RESOURCE_EXHAUSTED");
-  if (allRateLimited) {
-    return new GeminiAutoDiscoveryError({
-      code: "GEMINI_RATE_LIMITED",
-      status: 429,
-      message: "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u0635\u0629 \u0637\u0644\u0628\u0627\u062A Gemini \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0645\u0624\u0642\u062A\u0627\u064B. \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u062F\u0642\u064A\u0642\u0629 \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
-      detail,
-      attemptedModels: attempted,
-      isTransient: true
-    });
-  }
-  const allTimeout = attempted.length > 0 && attempted.every((a) => a.status === 504 || a.code === "DEADLINE_EXCEEDED");
-  if (allTimeout) {
-    return new GeminiAutoDiscoveryError({
-      code: "GEMINI_NETWORK_TIMEOUT",
-      status: 504,
-      message: "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u062C\u0645\u064A\u0639 \u0646\u0645\u0627\u0630\u062C Gemini \u0627\u0644\u0645\u062A\u0627\u062D\u0629. \u062C\u0631\u0651\u0628 \u062A\u0642\u0644\u064A\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0627\u0644\u0648\u0627\u062D\u062F\u0629.",
-      detail,
-      attemptedModels: attempted,
-      isTransient: true
-    });
-  }
-  const allUnavailable = attempted.length > 0 && attempted.every(
-    (a) => a.status === 404 || a.code === "NOT_FOUND" || a.code === "GEMINI_MODEL_UNAVAILABLE"
-  );
-  if (allUnavailable) {
-    return new GeminiAutoDiscoveryError({
-      code: "GEMINI_MODEL_UNAVAILABLE",
-      status: 502,
-      message: "\u062A\u0639\u0630\u0631 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0646\u0645\u0648\u0630\u062C Gemini \u0645\u062A\u0627\u062D \u0644\u0644\u0627\u0633\u062A\u062C\u0627\u0628\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0631\u063A\u0645 \u0627\u0644\u0627\u0643\u062A\u0634\u0627\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A. \u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0627\u062A GEMINI_API_KEY \u0623\u0648 \u0627\u062D\u0630\u0641 \u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0646\u0645\u0627\u0630\u062C \u0627\u0644\u0628\u064A\u0626\u0629 \u0627\u0644\u0642\u062F\u064A\u0645\u0629.",
-      detail,
-      attemptedModels: attempted,
-      isTransient: true
-    });
-  }
-  const classified = classifyGeminiError(lastError);
-  return new GeminiAutoDiscoveryError({
-    code: classified.code,
-    status: classified.status,
-    message: classified.message,
-    detail,
-    attemptedModels: attempted,
-    isTransient: classified.isTransient
-  });
-}
-async function generateContentWithAutoDiscovery(paramsBuilder, options) {
-  const ai = options?.ai || getSharedGeminiClient();
-  const label = options?.contextLabel || "GeminiAuto";
-  const attempted = [];
-  const triedKeys = /* @__PURE__ */ new Set();
-  let discoveredOnce = Boolean(options?.skipInitialDiscovery);
-  let discoveredModels = cachedDiscoveredModels?.models || [];
-  const getRemainingMs = (fallbackMs) => {
-    if (!options?.deadlineAtMs) return fallbackMs;
-    const rem = options.deadlineAtMs - Date.now();
-    return Math.max(0, Math.min(fallbackMs, rem));
-  };
-  if (!options?.skipInitialDiscovery && (!cachedDiscoveredModels || Date.now() - cachedDiscoveredModels.fetchedAt >= DISCOVERY_TTL_MS) && !options?.preferredModels) {
-    discoveredOnce = true;
-    const discBudget = getRemainingMs(6e3);
-    if (discBudget > 0) {
-      discoveredModels = await discoverAvailableModels(ai, false, discBudget);
-    }
-  }
-  const queue = [...buildCandidateModelChain(options?.preferredModels, discoveredModels)];
-  let lastError = null;
-  while (queue.length > 0) {
-    if (options?.deadlineAtMs && Date.now() >= options.deadlineAtMs) {
-      const timeoutErr = new Error("Overall Gemini request deadline exceeded");
-      timeoutErr.status = 504;
-      timeoutErr.code = "DEADLINE_EXCEEDED";
-      lastError = timeoutErr;
-      break;
-    }
-    const model = queue.shift();
-    const key = model.toLowerCase();
-    if (triedKeys.has(key)) continue;
-    triedKeys.add(key);
-    const perModelDefault = options?.perModelTimeoutMs?.[model] ?? options?.timeoutMs ?? 6e4;
-    const timeoutMs = getRemainingMs(perModelDefault);
-    if (timeoutMs <= 0) {
-      const timeoutErr = new Error("Overall Gemini request deadline exceeded");
-      timeoutErr.status = 504;
-      timeoutErr.code = "DEADLINE_EXCEEDED";
-      lastError = timeoutErr;
-      break;
-    }
-    const rawParams = paramsBuilder(model);
-    let cleanedConfig = stripUnsupportedThinkingConfig(
-      rawParams.config,
-      Boolean(options?.stripThinking)
-    );
-    let allowNoThinkingRetry = Boolean(cleanedConfig?.thinkingConfig);
-    let allowStripOptionalRetry = Boolean(
-      cleanedConfig?.responseSchema || cleanedConfig?.responseMimeType
-    );
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            ...rawParams,
-            model,
-            ...cleanedConfig ? { config: cleanedConfig } : {}
-          }),
-          getRemainingMs(timeoutMs)
-        );
-        cachedWorkingModel = model;
-        return { response, modelUsed: model, attemptedModels: attempted };
-      } catch (err) {
-        lastError = err;
-        const status = extractGeminiErrorStatus(err);
-        const code = extractGeminiErrorCode(err);
-        const safeMsg = sanitizeGeminiErrorMessage(err?.message || err);
-        const msgLower = safeMsg.toLowerCase();
-        const classified = classifyGeminiError(err);
-        if (classified.code === "GEMINI_INVALID_API_KEY" || classified.code === "GEMINI_KEY_RESTRICTED") {
-          const diag2 = {
-            model,
-            status,
-            code: classified.code,
-            message: safeMsg
-          };
-          attempted.push(diag2);
-          console.error(`[${label}] Key/auth error:`, diag2);
-          recordPlatformIncident({
-            code: classified.code,
-            route: label,
-            status: classified.status,
-            modelUsed: model,
-            message: classified.message,
-            detail: safeMsg
-          });
-          throw new GeminiAutoDiscoveryError({
-            code: classified.code,
-            status: classified.status,
-            message: classified.message,
-            detail: `${model}: ${status ?? classified.code} (${safeMsg})`,
-            attemptedModels: attempted,
-            isTransient: false
-          });
-        }
-        if (attempt === 0 && allowNoThinkingRetry && status === 400 && (msgLower.includes("thinking") || msgLower.includes("thinkinglevel") || msgLower.includes("thinkingbudget"))) {
-          allowNoThinkingRetry = false;
-          const c = { ...cleanedConfig || {} };
-          delete c.thinkingConfig;
-          delete c.thinkingBudget;
-          cleanedConfig = c;
-          continue;
-        }
-        if (attempt === 0 && allowStripOptionalRetry && status === 400 && (msgLower.includes("unknown name") || msgLower.includes("invalid json payload") || msgLower.includes("additionalproperties"))) {
-          allowStripOptionalRetry = false;
-          const c = { ...cleanedConfig || {} };
-          delete c.thinkingConfig;
-          delete c.thinkingBudget;
-          cleanedConfig = c;
-          continue;
-        }
-        const diag = { model, status, code, message: safeMsg };
-        attempted.push(diag);
-        console.warn(`[${label}] Model failed:`, diag);
-        if (classified.code === "GEMINI_MODEL_UNAVAILABLE") {
-          if (cachedWorkingModel && cachedWorkingModel.toLowerCase() === key) {
-            cachedWorkingModel = null;
-          }
-          if (!discoveredOnce) {
-            discoveredOnce = true;
-            const discBudget = getRemainingMs(5e3);
-            if (discBudget > 0) {
-              const discovered = await discoverAvailableModels(ai, true, discBudget);
-              const unseen = discovered.filter((dModel) => !triedKeys.has(dModel.toLowerCase()));
-              if (unseen.length > 0) {
-                queue.unshift(...unseen);
-              }
-            }
-          }
-          break;
-        }
-        if (isRateOrTransientErr(err)) {
-          break;
-        }
-        if (status && status >= 400 && status < 500) {
-          throw new GeminiAutoDiscoveryError({
-            code: classified.code,
-            status: classified.status,
-            message: classified.message,
-            detail: `${model}: ${status} (${safeMsg})`,
-            attemptedModels: attempted,
-            isTransient: false
-          });
-        }
-        break;
-      }
-    }
-  }
-  const exhaustedErr = buildExhaustedError(attempted, lastError);
-  recordPlatformIncident({
-    code: exhaustedErr.code,
-    route: label,
-    status: exhaustedErr.status,
-    message: exhaustedErr.message,
-    detail: exhaustedErr.detail
-  });
-  throw exhaustedErr;
-}
-async function probeGeminiHealth(options) {
-  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const resolved = resolveGeminiApiKey();
-  if (!resolved.key && !options?.ai) {
-    return {
-      ok: false,
-      activeModel: null,
-      availableModels: [],
-      keyConfigured: false,
-      keySource: null,
-      errorCode: "GEMINI_API_KEY_MISSING",
-      error: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u062A\u0647 \u0641\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0628\u064A\u0626\u0629 (Vercel / Server Env).",
-      detail: "Neither GEMINI_API_KEY nor GOOGLE_API_KEY is configured in server environment.",
-      attemptedModels: [],
-      checkedAt
-    };
-  }
-  const budgetMs = Math.min(options?.timeoutBudgetMs ?? HEALTH_PROBE_BUDGET_MS, 9800);
-  const deadlineAtMs = Date.now() + budgetMs;
-  let availableModels = [];
-  try {
-    const ai = options?.ai || getSharedGeminiClient();
-    const discTimeout = Math.max(1500, Math.min(5e3, deadlineAtMs - Date.now() - 2e3));
-    availableModels = await discoverAvailableModels(ai, true, discTimeout);
-    const candidateList = buildCandidateModelChain(
-      void 0,
-      availableModels.slice(0, 3)
-    ).slice(0, 4);
-    const { modelUsed, attemptedModels } = await generateContentWithAutoDiscovery(
-      () => ({
-        contents: "ping",
-        config: {
-          maxOutputTokens: 4
-        }
-      }),
-      {
-        ai,
-        preferredModels: candidateList,
-        timeoutMs: Math.max(1500, deadlineAtMs - Date.now()),
-        deadlineAtMs,
-        stripThinking: true,
-        skipInitialDiscovery: true,
-        contextLabel: "GeminiHealthProbe"
-      }
-    );
-    return {
-      ok: true,
-      activeModel: modelUsed,
-      availableModels: availableModels.slice(0, 12),
-      keyConfigured: options?.ai ? true : Boolean(resolved.key),
-      keySource: resolved.source,
-      attemptedModels,
-      checkedAt
-    };
-  } catch (err) {
-    const classified = classifyGeminiError(err);
-    const attempted = err instanceof GeminiAutoDiscoveryError ? err.attemptedModels : [];
-    const safeDetail = err instanceof GeminiAutoDiscoveryError ? err.detail : sanitizeGeminiErrorMessage(err?.message || err);
-    const discErr = getLastDiscoveryError();
-    const combinedDetail = discErr && !safeDetail.includes(discErr.detail) ? `${safeDetail} | discovery: ${discErr.code} (${discErr.detail})` : safeDetail;
-    return {
-      ok: false,
-      activeModel: null,
-      availableModels: (availableModels.length > 0 ? availableModels : getCachedDiscoveredModels()).slice(0, 12),
-      keyConfigured: options?.ai ? true : Boolean(resolved.key),
-      keySource: resolved.source,
-      errorCode: classified.code,
-      error: classified.message,
-      detail: combinedDetail,
-      attemptedModels: attempted,
-      checkedAt
-    };
-  }
-}
+// server/services/aiEngine/geminiClient.ts
+init_geminiClient();
 
 // server/lib/aiModels.ts
+init_geminiClient();
 var DEFAULT_GEMINI_PRIMARY_MODEL2 = DEFAULT_GEMINI_PRIMARY_MODEL;
 var DEFAULT_GEMINI_SECONDARY_MODEL2 = DEFAULT_GEMINI_SECONDARY_MODEL;
 var DEFAULT_GEMINI_LITE_MODEL2 = DEFAULT_GEMINI_LITE_MODEL;
@@ -1160,7 +2093,7 @@ function mapAutoDiscoveryErrorToChainError(err) {
 async function generateContentWithFallback(ai, paramsBuilder, options) {
   try {
     return await generateContentWithAutoDiscovery(paramsBuilder, {
-      ai,
+      ...ai ? { ai } : {},
       preferredModels: options?.preferredModels,
       timeoutMs: options?.timeoutMs,
       perModelTimeoutMs: options?.perModelTimeoutMs,
@@ -1245,6 +2178,7 @@ async function runWithModelFallback(operation, options) {
 }
 
 // server/services/aiEngine/geminiClient.ts
+init_aiClient();
 var TEXT_MODEL_FALLBACKS = getGeminiModelChain();
 var PRIMARY_GEMINI_MODEL = TEXT_MODEL_FALLBACKS[0] || DEFAULT_GEMINI_PRIMARY_MODEL2;
 var SECONDARY_GEMINI_MODEL = TEXT_MODEL_FALLBACKS[1] || DEFAULT_GEMINI_SECONDARY_MODEL2;
@@ -1263,7 +2197,7 @@ var AiEngineError = class extends Error {
   }
 };
 function isGeminiConfigured() {
-  return isGeminiApiKeyConfigured();
+  return isAnyAiProviderConfigured();
 }
 function getGeminiClient() {
   try {
@@ -1303,7 +2237,8 @@ function extractBalancedJson(rawText) {
   }
 }
 async function generateStructuredWithGemini(options) {
-  const ai = getGeminiClient();
+  const activeProvider = resolveAiProviderOrNull();
+  const ai = activeProvider === "groq" ? void 0 : getGeminiClient();
   const timeoutMs = options.timeoutMs ?? 55e3;
   try {
     const { response, modelUsed } = await generateContentWithFallback(
@@ -1339,6 +2274,16 @@ async function generateStructuredWithGemini(options) {
       }
     };
   } catch (err) {
+    if (err instanceof AiClientError) {
+      throw new AiEngineError(
+        err.code,
+        err.status,
+        err.message,
+        err.isTransient,
+        err.detail,
+        err.attemptedModels
+      );
+    }
     if (err instanceof GeminiChainError) {
       throw new AiEngineError(
         err.code,
@@ -1360,6 +2305,10 @@ async function generateStructuredWithGemini(options) {
     );
   }
 }
+
+// server/routes/aiTutor.ts
+init_geminiClient();
+init_aiClient();
 
 // server/middleware/auth.ts
 async function authenticateFirebaseUser(req, res, next) {
@@ -1721,6 +2670,7 @@ function formatLearnedRulesForPrompt(rules, scope) {
 }
 
 // server/lib/learningMemory.ts
+init_errorTelemetry();
 var INTERNAL_MEMORY_TITLE = "__MIYAR_INTERNAL_AI_MEMORY__";
 var MAX_RULES = 25;
 var MAX_EDIT_DIFFS = 30;
@@ -6532,16 +7482,22 @@ var DEFAULT_DAILY_LIMIT = 40;
 var PER_MINUTE_LIMIT = 12;
 var AI_TIMEOUT_MS = 2e4;
 function getAiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  return new import_genai3.GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build"
-      }
-    }
-  });
+  if (!isAnyAiProviderConfigured()) return null;
+  if (resolveAiProviderOrNull() === "groq") {
+    return {};
+  }
+  try {
+    return getSharedGeminiClient();
+  } catch {
+    return null;
+  }
+}
+function getGeminiOnlyAudioClient() {
+  try {
+    return getSharedGeminiClient();
+  } catch {
+    return null;
+  }
 }
 function todayKey() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -7453,6 +8409,10 @@ ${sourcesText}`;
       success: false,
       errorMessage: errMsg
     });
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -7600,6 +8560,10 @@ ${studentSteps || "\u0645\u0631\u0641\u0642\u0629 \u0628\u0627\u0644\u0635\u0648
       success: false,
       errorMessage: error?.message || String(error)
     });
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -7730,6 +8694,10 @@ ${sourcesSnippet}` : ""}
       success: false,
       errorMessage: error?.message || String(error)
     });
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -7905,8 +8873,14 @@ aiTutorRouter.post("/transcribe", async (req, res) => {
   const studentId = req.user.uid;
   const { audioBase64, mimeType = "audio/webm" } = req.body || {};
   if (!audioBase64) return res.status(400).json({ error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0635\u0648\u062A \u0645\u0637\u0644\u0648\u0628\u0629." });
-  const ai = getAiClient();
-  if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0635\u0648\u062A\u064A \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
+  const ai = getGeminiOnlyAudioClient();
+  if (!ai) {
+    return res.status(422).json({
+      code: "AI_AUDIO_UNSUPPORTED",
+      error: "\u0645\u0632\u0648\u0651\u062F Groq \u0627\u0644\u0646\u0635\u064A \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0627 \u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0641\u0631\u064A\u063A \u0627\u0644\u0635\u0648\u062A\u064A \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u0641\u0639\u0651\u0644 GEMINI_API_KEY \u0644\u0647\u0630\u0647 \u0627\u0644\u0645\u064A\u0632\u0629.",
+      detail: "GEMINI_API_KEY is not configured for audio transcription."
+    });
+  }
   const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
   if (!quotaCheck.allowed) {
     return res.status(quotaCheck.status || 429).json({
@@ -7969,8 +8943,14 @@ aiTutorRouter.post("/tts", async (req, res) => {
   const studentId = req.user.uid;
   const { text } = req.body || {};
   if (!text || typeof text !== "string") return res.status(400).json({ error: "\u0627\u0644\u0646\u0635 \u0645\u0637\u0644\u0648\u0628." });
-  const ai = getAiClient();
-  if (!ai) return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0648\u062A\u064A\u0629 \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631\u0629 \u062D\u0627\u0644\u064A\u0627\u064B." });
+  const ai = getGeminiOnlyAudioClient();
+  if (!ai) {
+    return res.status(422).json({
+      code: "AI_AUDIO_UNSUPPORTED",
+      error: "\u0645\u0632\u0648\u0651\u062F Groq \u0627\u0644\u0646\u0635\u064A \u0627\u0644\u062D\u0627\u0644\u064A \u0644\u0627 \u064A\u062F\u0639\u0645 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0648\u062A\u064A\u0629 (TTS) \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u0641\u0639\u0651\u0644 GEMINI_API_KEY \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0645 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u062A\u0635\u0641\u062D.",
+      detail: "GEMINI_API_KEY is not configured for Gemini TTS."
+    });
+  }
   const cleanText5 = text.replace(/\$+/g, "").slice(0, 700);
   const ttsAttempts = [
     {
@@ -8179,6 +9159,10 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3e3) : "\u0644\u0645 \u064A\u06
       success: false,
       errorMessage: apiErr?.message || String(apiErr)
     });
+    if (apiErr instanceof AiClientError) {
+      if (apiErr.retryAfter) res.setHeader("Retry-After", apiErr.retryAfter);
+      return res.status(apiErr.status).json(apiErr.toJSONPayload());
+    }
     if (apiErr instanceof GeminiChainError) {
       return res.status(apiErr.status).json(apiErr.toJSONPayload());
     }
@@ -8294,6 +9278,8 @@ var import_genai4 = require("@google/genai");
 var import_express2 = __toESM(require("express"), 1);
 var import_promises = __toESM(require("node:dns/promises"), 1);
 var import_node_net = __toESM(require("node:net"), 1);
+init_geminiClient();
+init_aiClient();
 var aiLearningRouter = import_express2.default.Router();
 aiLearningRouter.use(authenticateFirebaseUser);
 var staffRoles = ["teacher", "editor", "supervisor", "admin", "super_admin"];
@@ -8303,18 +9289,15 @@ var MATH_LATEX_FORMATTING_RULES = `\u0642\u0648\u0627\u0639\u062F \u062A\u0646\u
 - \u064A\u0645\u0646\u0639 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0627\u0644\u0645\u062D\u062F\u062F\u0627\u062A \\(...\\) \u0623\u0648 \\[...\\]\u061B \u0627\u0633\u062A\u062E\u062F\u0645 $...$ \u0648 $$...$$ \u0641\u0642\u0637 \u0644\u064A\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 KaTeX.
 - \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0633\u0644\u0627\u0645\u0629 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0645\u062A\u0639\u062F\u062F\u0629 \u0627\u0644\u0645\u062A\u063A\u064A\u0631\u0627\u062A \u0648\u0627\u0644\u0625\u0634\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0623\u0633\u0633 \u062F\u0648\u0646 \u0627\u062E\u062A\u0635\u0627\u0631 \u0623\u0648 \u062A\u062D\u0631\u064A\u0641\u060C \u0648\u0636\u0639 \u0623\u064A \u0643\u0644\u0645\u0629 \u0639\u0631\u0628\u064A\u0629 \u062F\u0627\u062E\u0644 \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0629 \u0636\u0645\u0646 \\text{...}.`;
 var getAiClient2 = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured");
+  const provider = resolveAiProviderOrNull();
+  if (provider === "groq") {
+    return void 0;
   }
-  return new import_genai4.GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build"
-      }
-    }
-  });
+  if (provider === "gemini") {
+    return getSharedGeminiClient();
+  }
+  resolveAiProvider();
+  return void 0;
 };
 async function generateLearningAiWithFallback(ai, request, options) {
   const numericTimeout = typeof options?.perModelTimeoutMs === "number" ? options.perModelTimeoutMs : LEARNING_AI_TIMEOUT_MS;
@@ -13091,6 +14074,8 @@ aiEngineRouter.post("/revision-plan", async (req, res) => {
 // server/routes/grading.ts
 var import_express4 = __toESM(require("express"), 1);
 var import_genai13 = require("@google/genai");
+init_geminiClient();
+init_aiClient();
 
 // server/lib/smartNotifications.ts
 var import_crypto2 = __toESM(require("crypto"), 1);
@@ -14641,10 +15626,8 @@ gradingRouter.post("/exams/:attemptId/ai-suggest", authenticateFirebaseUser, req
       return res.json({ suggestions: [], message: "\u0644\u0627 \u062A\u0648\u062C\u062F \u0623\u0633\u0626\u0644\u0629 \u0645\u0642\u0627\u0644\u064A\u0629 \u0623\u0648 \u0648\u0631\u0642\u064A\u0629 \u062A\u062D\u062A\u0627\u062C \u062A\u0642\u064A\u064A\u0645\u0627\u064B \u0641\u064A \u0647\u0630\u0647 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629." });
     }
     let suggestions = [];
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
+    if (isAnyAiProviderConfigured()) {
       try {
-        const ai = new import_genai13.GoogleGenAI({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
         const payload = pendingItems.map((item) => ({
           questionId: item.question.id,
           questionText: item.question.questionText,
@@ -14661,8 +15644,7 @@ gradingRouter.post("/exams/:attemptId/ai-suggest", authenticateFirebaseUser, req
 
 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A:
 ${JSON.stringify(payload)}`;
-        const { response: aiResp } = await generateContentWithFallback(
-          ai,
+        const { response: aiResp } = await generateContentWithAutoDiscovery(
           () => ({
             contents: prompt,
             config: {
@@ -18230,6 +19212,7 @@ questionBankRouter.post("/:id/reveal-solution", async (req, res) => {
 
 // server/routes/curriculumFoundation.ts
 var import_express10 = __toESM(require("express"), 1);
+var import_promises2 = __toESM(require("node:fs/promises"), 1);
 var import_genai14 = require("@google/genai");
 
 // server/lib/supabaseStorage.ts
@@ -18379,6 +19362,10 @@ async function deleteObjectFromSupabaseStorage(supabaseAdmin, objectKey) {
     throw new Error(`\u062A\u0639\u0630\u0631 \u062D\u0630\u0641 \u0627\u0644\u0645\u0644\u0641 \u0645\u0646 Supabase Storage: ${error.message}`);
   }
 }
+
+// server/routes/curriculumFoundation.ts
+init_geminiClient();
+init_aiClient();
 
 // server/routes/uploads.ts
 var import_crypto4 = __toESM(require("crypto"), 1);
@@ -19159,18 +20146,8 @@ function normalizeArabicTitle(text) {
   return String(text || "").replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 1632)).replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 1776)).toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g, "").replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
 function getGeminiClient2() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
-  }
-  return new import_genai14.GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build"
-      }
-    }
-  });
+  if (resolveAiProviderOrNull() === "groq") return void 0;
+  return getSharedGeminiClient();
 }
 async function generateCurriculumJsonWithFallback(ai, request) {
   const { response, modelUsed } = await generateContentWithFallback(
@@ -19947,13 +20924,15 @@ curriculumFoundationRouter.post(
           error: "\u0627\u0644\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0645\u0631\u0633\u0644\u0629 \u0644\u0627 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0628\u064A\u0627\u0646\u0627\u062A PDF \u0635\u0627\u0644\u062D\u0629 \u0623\u0648 \u0645\u0639\u0631\u0641 \u0645\u0644\u0641 Supabase \u0623\u0648 \u0645\u0642\u062A\u0637\u0641\u0627\u062A \u0635\u0641\u062D\u0627\u062A."
         });
       }
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isAnyAiProviderConfigured()) {
         return res.status(503).json({
-          errorCode: "GEMINI_NOT_CONFIGURED",
+          code: "AI_KEY_MISSING",
+          errorCode: "AI_KEY_MISSING",
           statusDetail: "MISSING_API_KEY",
-          error: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645."
+          error: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY)."
         });
       }
+      const activeProvider = resolveAiProviderOrNull();
       const ai = getGeminiClient2();
       const supabaseAdmin = getSupabaseAdminClient();
       const isServerless = Boolean(process.env.VERCEL);
@@ -20012,32 +20991,47 @@ curriculumFoundationRouter.post(
           const uploadedRec = await getCompletedUploadFile(uploadId, req.user.uid, isAdmin);
           if (uploadedRec) {
             uploadIdsToCleanup.push(uploadId);
-            try {
-              let gemFile = await ai.files.upload({
-                file: uploadedRec.filePath,
-                config: {
-                  mimeType: "application/pdf",
-                  displayName: String(f.fileName || uploadedRec.fileName).slice(0, 120)
-                }
-              });
-              let polls = 0;
-              while (String(gemFile.state) === "PROCESSING" && polls < 45) {
-                await new Promise((r) => setTimeout(r, 2e3));
-                gemFile = await ai.files.get({ name: gemFile.name });
-                polls++;
-              }
-              if (gemFile.name && gemFile.uri && String(gemFile.state) !== "FAILED") {
-                uploadedGeminiFileNames.push(gemFile.name);
+            if (activeProvider === "groq" || !ai) {
+              try {
+                const fileBuf = await import_promises2.default.readFile(uploadedRec.filePath);
                 parts.push({
-                  fileData: {
-                    fileUri: gemFile.uri,
-                    mimeType: "application/pdf"
+                  inlineData: {
+                    mimeType: "application/pdf",
+                    data: fileBuf.toString("base64")
                   }
                 });
                 hasAttachedDocument = true;
+              } catch (readErr) {
+                console.warn("Local PDF read warning in extract-pdf-structure:", readErr);
               }
-            } catch (gemUploadErr) {
-              console.warn("Gemini Files API upload warning in extract-pdf-structure:", gemUploadErr);
+            } else {
+              try {
+                let gemFile = await ai.files.upload({
+                  file: uploadedRec.filePath,
+                  config: {
+                    mimeType: "application/pdf",
+                    displayName: String(f.fileName || uploadedRec.fileName).slice(0, 120)
+                  }
+                });
+                let polls = 0;
+                while (String(gemFile.state) === "PROCESSING" && polls < 45) {
+                  await new Promise((r) => setTimeout(r, 2e3));
+                  gemFile = await ai.files.get({ name: gemFile.name });
+                  polls++;
+                }
+                if (gemFile.name && gemFile.uri && String(gemFile.state) !== "FAILED") {
+                  uploadedGeminiFileNames.push(gemFile.name);
+                  parts.push({
+                    fileData: {
+                      fileUri: gemFile.uri,
+                      mimeType: "application/pdf"
+                    }
+                  });
+                  hasAttachedDocument = true;
+                }
+              } catch (gemUploadErr) {
+                console.warn("Gemini Files API upload warning in extract-pdf-structure:", gemUploadErr);
+              }
             }
           }
         } else {
@@ -20295,6 +21289,14 @@ ${textSummaries.join("\n\n")}
         }
       });
     } catch (error) {
+      if (error instanceof AiClientError) {
+        if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+        return res.status(error.status).json({
+          ...error.toJSONPayload(),
+          errorCode: error.code,
+          statusDetail: error.detail
+        });
+      }
       if (error instanceof GeminiChainError) {
         console.error(
           `[extract-pdf-structure] ${error.code} (${error.status}):`,
@@ -21085,6 +22087,8 @@ var import_crypto5 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_firestore9 = require("firebase-admin/firestore");
 var import_genai15 = require("@google/genai");
+init_geminiClient();
+init_aiClient();
 var MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024;
 var PRIMARY_TIMEOUT_MS = 24e4;
 var VALID_EQUATION_CATEGORIES = /* @__PURE__ */ new Set([
@@ -21109,18 +22113,8 @@ var VALID_ROUNDS = /* @__PURE__ */ new Set([
   "supplementary"
 ]);
 function getGeminiClient3() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
-  }
-  return new import_genai15.GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build"
-      }
-    }
-  });
+  if (resolveAiProviderOrNull() === "groq") return void 0;
+  return getSharedGeminiClient();
 }
 function normalizeArabicKey(val) {
   return String(val || "").trim().toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g, "").replace(/[أإآ]/g, "\u0627").replace(/ى/g, "\u064A").replace(/ة/g, "\u0647").replace(/\s+/g, " ");
@@ -21797,11 +22791,45 @@ async function analyzePdfBufferWithGemini(input) {
   chapters.forEach((c) => chapterByTitle.set(normalizeArabicKey(c.title), c));
   const lessonByTitle = /* @__PURE__ */ new Map();
   lessons.forEach((l) => lessonByTitle.set(normalizeArabicKey(l.title), l));
+  const activeProvider = resolveAiProviderOrNull();
   const ai = getGeminiClient3();
   const parts = [];
   let uploadedFileName = null;
   try {
-    if (buffer && buffer.length <= MAX_INLINE_PDF_BYTES) {
+    if (activeProvider === "groq") {
+      if (filePath) {
+        const extracted = await extractPdfSampleTextFallbackFromPath(filePath);
+        if (extracted?.sampleText?.trim()) {
+          parts.push({
+            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF (${extracted.totalPages} \u0635\u0641\u062D\u0629)]
+${extracted.sampleText}`
+          });
+        } else {
+          const diskBuf = await import_fs2.default.promises.readFile(filePath);
+          parts.push({
+            inlineData: {
+              mimeType: "application/pdf",
+              data: diskBuf.toString("base64")
+            }
+          });
+        }
+      } else if (buffer) {
+        const extractedText = await extractTextFromPdfBase64(buffer.toString("base64"));
+        if (extractedText) {
+          parts.push({
+            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF]
+${extractedText}`
+          });
+        } else {
+          parts.push({
+            inlineData: {
+              mimeType: "application/pdf",
+              data: buffer.toString("base64")
+            }
+          });
+        }
+      }
+    } else if (buffer && buffer.length <= MAX_INLINE_PDF_BYTES) {
       parts.push({
         inlineData: {
           mimeType: "application/pdf",
@@ -21816,7 +22844,7 @@ async function analyzePdfBufferWithGemini(input) {
           data: diskBuf.toString("base64")
         }
       });
-    } else if (filePath) {
+    } else if (filePath && ai) {
       const uploaded = await uploadLargePdfFileToGeminiFiles(ai, filePath, meta.name);
       uploadedFileName = uploaded.name;
       parts.push({
@@ -21825,7 +22853,7 @@ async function analyzePdfBufferWithGemini(input) {
           mimeType: "application/pdf"
         }
       });
-    } else if (buffer) {
+    } else if (buffer && ai) {
       const uploaded = await uploadLargePdfToGeminiFiles(ai, buffer, meta.name);
       uploadedFileName = uploaded.name;
       parts.push({
@@ -26538,6 +27566,7 @@ var educationalFilesRouter = createEducationalFilesRouter();
 var import_crypto7 = __toESM(require("crypto"), 1);
 var import_express15 = __toESM(require("express"), 1);
 var import_genai16 = require("@google/genai");
+init_aiClient();
 
 // src/lib/curriculum/iraqiMathChapters.ts
 var IRAQI_MATH_CHAPTERS = [
@@ -27078,8 +28107,9 @@ curriculumStructurerRouter.post(
   async (req, res) => {
     if (!isGeminiConfigured()) {
       return res.status(503).json({
-        error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u062D\u0627\u0644\u064A\u0627\u064B \u0644\u0623\u0646 \u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
-        code: "GEMINI_NOT_CONFIGURED"
+        error: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY).",
+        code: "AI_KEY_MISSING",
+        errorCode: "AI_KEY_MISSING"
       });
     }
     const chapterId = cleanText2(req.body?.chapterId, 60);
@@ -27100,7 +28130,6 @@ curriculumStructurerRouter.post(
       });
     }
     try {
-      const ai = getGeminiClient();
       const parts = [];
       if (cleanedBase64) {
         parts.push({
@@ -27128,7 +28157,7 @@ ${rawText}
       });
       const systemInstruction = "\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u062A\u0631\u0628\u0648\u064A \u0645\u062A\u062E\u0635\u0635 \u0641\u064A \u0647\u064A\u0643\u0644\u0629 \u0645\u0646\u0627\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0628\u0637\u0627\u0642\u0627\u062A \u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0648\u0627\u0636\u062D\u0629 \u0648\u0645\u0646\u0638\u0645\u0629 (Course Hero / Photomath / Quizlet). \u0627\u0644\u062A\u0632\u0645 \u062A\u0645\u0627\u0645\u0627\u064B \u0628\u0627\u0644\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629 (JSON) \u0648\u0644\u0627 \u062A\u062E\u062A\u0644\u0642 \u0645\u0633\u0627\u0626\u0644 \u063A\u064A\u0631 \u0645\u0633\u062A\u0646\u062F\u0629 \u0625\u0644\u0649 \u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u0645\u0639\u0637\u0627\u0629\u060C \u0648\u0627\u0633\u062A\u062E\u062F\u0645 LaTeX \u0646\u0638\u064A\u0641\u0627\u064B \u062F\u0627\u062E\u0644 $...$ \u0623\u0648 $$...$$.";
       const { response, modelUsed } = await generateContentWithFallback(
-        ai,
+        void 0,
         () => ({
           contents: [{ role: "user", parts }],
           config: {
@@ -27165,6 +28194,14 @@ ${rawText}
         topics
       });
     } catch (err) {
+      if (err instanceof AiClientError) {
+        if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
+        return res.status(err.status).json({
+          ...err.toJSONPayload(),
+          errorCode: err.code,
+          statusDetail: err.detail
+        });
+      }
       if (err instanceof GeminiChainError) {
         console.error(
           `[CurriculumStructurer POST /ai-extract] ${err.code} (${err.status}):`,
@@ -30883,10 +31920,12 @@ async function verifySolutionWithCas(params) {
 
 // server/lib/visionIngestion.ts
 var import_genai17 = require("@google/genai");
+init_geminiClient();
+init_aiClient();
 var VISION_OCR_MODEL = DEFAULT_GEMINI_PRIMARY_MODEL2;
 var EMBEDDING_MODEL = DEFAULT_GEMINI_EMBEDDING_MODEL2;
 var EMBEDDING_DIMENSIONS = 768;
-function stripDataUrlPrefix(raw) {
+function stripDataUrlPrefix2(raw) {
   const s = String(raw || "").trim();
   const idx = s.indexOf("base64,");
   if (idx >= 0) return s.slice(idx + 7).replace(/\s+/g, "");
@@ -31083,12 +32122,18 @@ var SOLUTIONS_EXTRACTION_SCHEMA = {
 };
 async function extractTextbookPagesWithVision(params) {
   if (!isGeminiConfigured()) {
-    throw new Error("\u062E\u062F\u0645\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (GEMINI_API_KEY) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
+    throw new AiClientError({
+      code: "AI_KEY_MISSING",
+      status: 503,
+      provider: null,
+      message: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY).",
+      detail: "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured."
+    });
   }
   if (!params.pages.length) {
     return { units: [], problemSets: [], exercises: [], sourceChunks: [], modelUsed: VISION_OCR_MODEL };
   }
-  const ai = getGeminiClient();
+  const ai = resolveAiProviderOrNull() === "groq" ? void 0 : getGeminiClient();
   const pageLabels = params.pages.map((p) => p.pageNumber).join(", ");
   const systemInstruction = `\u0623\u0646\u062A \u0645\u0647\u0646\u062F\u0633 \u0645\u0646\u0627\u0647\u062C \u0648\u0645\u062F\u0642\u0642 OCR \u0628\u0635\u0631\u064A \u0641\u0627\u0626\u0642 \u0627\u0644\u062F\u0642\u0629 \u0644\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631 (\u0627\u0644\u0645\u0646\u0627\u0647\u062C \u0627\u0644\u0639\u0631\u0627\u0642\u064A\u0629 \u0648\u063A\u064A\u0631\u0647\u0627).
 \u0642\u0648\u0627\u0639\u062F \u062D\u0631\u062C\u0629:
@@ -31106,7 +32151,7 @@ async function extractTextbookPagesWithVision(params) {
     parts.push({
       inlineData: {
         mimeType: page.mimeType,
-        data: stripDataUrlPrefix(page.dataBase64)
+        data: stripDataUrlPrefix2(page.dataBase64)
       }
     });
   }
@@ -31139,12 +32184,18 @@ async function extractTextbookPagesWithVision(params) {
 }
 async function extractSolutionsPagesWithVision(params) {
   if (!isGeminiConfigured()) {
-    throw new Error("\u062E\u062F\u0645\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (GEMINI_API_KEY) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
+    throw new AiClientError({
+      code: "AI_KEY_MISSING",
+      status: 503,
+      provider: null,
+      message: "\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D \u0645\u0632\u0648\u0651\u062F \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0636\u0628\u0648\u0637 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645 (GROQ_API_KEY \u0623\u0648 GEMINI_API_KEY).",
+      detail: "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured."
+    });
   }
   if (!params.pages.length) {
     return { solutions: [], modelUsed: VISION_OCR_MODEL };
   }
-  const ai = getGeminiClient();
+  const ai = resolveAiProviderOrNull() === "groq" ? void 0 : getGeminiClient();
   const pageLabels = params.pages.map((p) => p.pageNumber).join(", ");
   const systemInstruction = `\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0648\u0639\u0644\u0648\u0645 \u0648\u0645\u062F\u0642\u0642 \u062D\u0644\u0648\u0644 \u0646\u0645\u0648\u0630\u062C\u064A\u0629 \u0644\u0645\u0646\u0635\u0629 \u0645\u0650\u0639\u064A\u0627\u0631.
 \u0645\u0647\u0645\u062A\u0643: \u0642\u0631\u0627\u0621\u0629 \u0635\u0648\u0631 \u0635\u0641\u062D\u0627\u062A \u0627\u0644\u062D\u0644\u0648\u0644/\u0627\u0644\u0645\u0644\u0627\u0632\u0645/\u0627\u0644\u0623\u062C\u0648\u0628\u0629 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629 \u0628\u0635\u0631\u064A\u0627\u064B \u0648\u062A\u0641\u0643\u064A\u0643 \u0643\u0644 \u062D\u0644 \u0625\u0644\u0649 \u062E\u0637\u0648\u0627\u062A \u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0645\u0646\u0638\u0645\u0629.
@@ -31163,7 +32214,7 @@ async function extractSolutionsPagesWithVision(params) {
     parts.push({
       inlineData: {
         mimeType: page.mimeType,
-        data: stripDataUrlPrefix(page.dataBase64)
+        data: stripDataUrlPrefix2(page.dataBase64)
       }
     });
   }
@@ -31262,14 +32313,22 @@ function matchSolutionToExercise(sol, candidates) {
   };
 }
 async function generateChunkEmbedding768(text) {
-  if (!isGeminiConfigured()) {
-    throw new Error("\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u0636\u0645\u064A\u0646\u0627\u062A (GEMINI_API_KEY) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.");
+  let ai;
+  try {
+    ai = getSharedGeminiClient();
+  } catch {
+    throw new AiClientError({
+      code: "AI_KEY_MISSING",
+      status: 503,
+      provider: "gemini",
+      message: "\u062A\u0648\u0644\u064A\u062F \u0627\u0644\u062A\u0636\u0645\u064A\u0646\u0627\u062A (Embeddings) \u064A\u062A\u0637\u0644\u0628 \u0636\u0628\u0637 \u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
+      detail: "Gemini embeddings require GEMINI_API_KEY; Groq chat/completions does not provide embeddings."
+    });
   }
   const clean = String(text || "").trim().slice(0, 8e3);
   if (!clean) {
     throw new Error("\u0627\u0644\u0646\u0635 \u0641\u0627\u0631\u063A \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0648\u0644\u064A\u062F \u062A\u0636\u0645\u064A\u0646 (embedding) \u0644\u0647.");
   }
-  const ai = getGeminiClient();
   const result = await ai.models.embedContent({
     model: EMBEDDING_MODEL,
     contents: clean,
@@ -32143,6 +33202,7 @@ cortexIngestionRouter.delete(
 var import_express21 = __toESM(require("express"), 1);
 var import_crypto10 = __toESM(require("crypto"), 1);
 var import_genai18 = require("@google/genai");
+init_aiClient();
 
 // server/lib/qaMemory.ts
 var import_crypto9 = __toESM(require("crypto"), 1);
@@ -32605,24 +33665,36 @@ ${sourceBlock}
 
 \u0633\u0624\u0627\u0644 \u0627\u0644\u0637\u0627\u0644\u0628:
 ${question}`;
-      const ai = getGeminiClient();
-      const { result: stream } = await runWithModelFallback(
-        (model) => ai.models.generateContentStream({
-          model,
-          contents: userPrompt,
-          config: {
-            systemInstruction
-          }
-        }),
-        { contextLabel: "MiyarStudio:stream" }
-      );
       let fullAnswer = "";
-      for await (const chunk of stream) {
-        if (closed) break;
-        const deltaText = chunk?.text;
-        if (deltaText) {
-          fullAnswer += deltaText;
-          writeSse(res, "delta", { text: deltaText });
+      if (resolveAiProviderOrNull() === "groq") {
+        const resText = await generateText({
+          prompt: userPrompt,
+          systemInstruction,
+          contextLabel: "MiyarStudio:stream"
+        });
+        fullAnswer = resText.text;
+        if (!closed && fullAnswer) {
+          writeSse(res, "delta", { text: fullAnswer });
+        }
+      } else {
+        const ai = getGeminiClient();
+        const { result: stream } = await runWithModelFallback(
+          (model) => ai.models.generateContentStream({
+            model,
+            contents: userPrompt,
+            config: {
+              systemInstruction
+            }
+          }),
+          { contextLabel: "MiyarStudio:stream" }
+        );
+        for await (const chunk of stream) {
+          if (closed) break;
+          const deltaText = chunk?.text;
+          if (deltaText) {
+            fullAnswer += deltaText;
+            writeSse(res, "delta", { text: deltaText });
+          }
         }
       }
       if (closed) {
@@ -32638,7 +33710,7 @@ ${question}`;
         const failedReasons = casResult.diagnostics.filter((d) => !d.ok || d.status === "failed" || d.status === "flagged").map((d) => d.message).join("\n- ");
         try {
           const { response: retry } = await generateContentWithFallback(
-            ai,
+            resolveAiProviderOrNull() === "groq" ? void 0 : getGeminiClient(),
             () => ({
               contents: userPrompt,
               config: {
@@ -32693,7 +33765,9 @@ ${question}`;
       res.end();
     } catch (err) {
       if (!closed) {
-        if (err instanceof GeminiChainError) {
+        if (err instanceof AiClientError) {
+          writeSse(res, "error", err.toJSONPayload());
+        } else if (err instanceof GeminiChainError) {
           writeSse(res, "error", err.toJSONPayload());
         } else {
           writeSse(res, "error", { error: err?.message || "\u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0627\u0644\u0645\u0633\u062A\u0646\u062F\u0629 \u0644\u0644\u0645\u0635\u0627\u062F\u0631." });
@@ -32904,7 +33978,7 @@ miyarStudioRouter.post(
         }
         isPaidOrStaffForAudio = Boolean(quota.entitlement.isPaid || quota.entitlement.isStaff);
       }
-      const ai = getGeminiClient();
+      const ai = resolveAiProviderOrNull() === "groq" ? void 0 : getGeminiClient();
       let payload = {};
       if (artifactType === "audio_overview") {
         const schema = {
@@ -33070,6 +34144,10 @@ ${contextText || "\u0645\u0644\u062E\u0635 \u0627\u0644\u0641\u0635\u0644 \u0627
       const responsePayload = artifactType === "audio_overview" && !isPaidOrStaffForAudio ? { ...payload, previewOnlySeconds: 30 } : payload;
       return res.json({ cached: false, artifactType, payload: responsePayload });
     } catch (err) {
+      if (err instanceof AiClientError) {
+        if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
+        return res.status(err.status).json(err.toJSONPayload());
+      }
       if (err instanceof GeminiChainError) {
         console.error(`[MiyarStudio:generate:${artifactType}] ${err.code}:`, err.detail);
         return res.status(err.status).json(err.toJSONPayload());
@@ -34315,6 +35393,9 @@ subscriptionsRouter.patch("/admin/settings", ...adminOnly2, async (req, res) => 
 // server/routes/hybridIngestion.ts
 var import_express23 = __toESM(require("express"), 1);
 var import_genai19 = require("@google/genai");
+init_geminiClient();
+init_aiClient();
+init_errorTelemetry();
 var hybridIngestionRouter = import_express23.default.Router();
 var MAX_BATCH_PAGES = 4;
 var MAX_BATCH_BASE64_BYTES = Math.floor(6 * 1024 * 1024);
@@ -34339,7 +35420,7 @@ function estimateBase64Bytes(base64Data) {
   const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
   return Math.max(0, Math.floor(clean.length * 3 / 4) - padding);
 }
-function stripDataUrlPrefix2(base64Data) {
+function stripDataUrlPrefix3(base64Data) {
   return String(base64Data || "").replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
 }
 function normalizeTextKey(raw) {
@@ -34608,6 +35689,13 @@ ${params.existingUnitsSummary || "\u0644\u0627 \u062A\u0648\u062C\u062F \u0641\u
 ${params.learnedRulesBlock}` : ""}`;
 }
 function buildErrorResponse(res, err, fallbackMessage, route = "hybrid-ingestion", pageNumbers = []) {
+  if (err instanceof AiClientError) {
+    if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      ...pageNumbers.length > 0 ? { pageNumbers } : {}
+    });
+  }
   if (err instanceof GeminiAutoDiscoveryError) {
     return res.status(err.status).json({
       ...err.toJSONPayload(),
@@ -34704,22 +35792,47 @@ function collectDescendantUnitIds(units, rootChapterId) {
 }
 hybridIngestionRouter.get("/health", async (_req, res) => {
   try {
-    const health = await probeGeminiHealth();
-    const status = health.ok ? 200 : getHttpStatusForGeminiErrorCode(health.errorCode);
+    const health = await probeAiHealth();
+    if (health.retryAfter) {
+      res.setHeader("Retry-After", health.retryAfter);
+    }
+    const status = health.ok ? 200 : getHttpStatusForAiErrorCode(health.code || health.errorCode);
     return res.status(status).json(health);
   } catch (err) {
+    if (err instanceof AiClientError) {
+      if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
+      const keyInfo2 = getActiveKeyInfo();
+      return res.status(err.status).json({
+        ok: false,
+        provider: err.provider ?? keyInfo2.provider,
+        model: null,
+        activeModel: null,
+        availableModels: [],
+        keyConfigured: keyInfo2.keyConfigured,
+        keySource: keyInfo2.keySource,
+        code: err.code,
+        errorCode: err.code,
+        error: err.message,
+        detail: err.detail,
+        attemptedModels: err.attemptedModels,
+        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
     const classified = classifyGeminiError(err);
-    const resolved = resolveGeminiApiKey();
-    const status = getHttpStatusForGeminiErrorCode(classified.code);
+    const keyInfo = getActiveKeyInfo();
+    const status = getHttpStatusForAiErrorCode(classified.code);
     return res.status(status).json({
       ok: false,
+      provider: keyInfo.provider,
+      model: null,
       activeModel: null,
       availableModels: [],
-      keyConfigured: Boolean(resolved.key),
-      keySource: resolved.source,
+      keyConfigured: keyInfo.keyConfigured,
+      keySource: keyInfo.keySource,
+      code: classified.code,
       errorCode: classified.code,
       error: classified.message,
-      detail: sanitizeGeminiErrorMessage(err?.message || err),
+      detail: sanitizeAiErrorMessage(err?.message || err),
       attemptedModels: [],
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
     });
@@ -34896,7 +36009,7 @@ hybridIngestionRouter.post("/batch", async (req, res) => {
       contentParts.push({
         inlineData: {
           mimeType: p.mimeType || "image/jpeg",
-          data: stripDataUrlPrefix2(p.base64Data)
+          data: stripDataUrlPrefix3(p.base64Data)
         }
       });
     }
@@ -35318,7 +36431,7 @@ hybridIngestionRouter.post("/batch", async (req, res) => {
     return buildErrorResponse(
       res,
       err,
-      "\u0641\u0634\u0644 \u062A\u062D\u0644\u064A\u0644 \u0648\u062D\u0641\u0638 \u062F\u0641\u0639\u0629 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0639\u0628\u0631 Gemini.",
+      "\u0641\u0634\u0644 \u062A\u062D\u0644\u064A\u0644 \u0648\u062D\u0641\u0638 \u062F\u0641\u0639\u0629 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0639\u0628\u0631 \u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A.",
       "hybrid-ingestion/batch",
       pageNumbers
     );
@@ -35789,6 +36902,8 @@ hybridIngestionRouter.post("/publish", async (req, res) => {
 // server/routes/aiEvolution.ts
 var import_express24 = __toESM(require("express"), 1);
 var import_genai20 = require("@google/genai");
+init_geminiClient();
+init_errorTelemetry();
 var aiEvolutionRouter = import_express24.default.Router();
 aiEvolutionRouter.use(authenticatePlatformUser);
 aiEvolutionRouter.use(requirePlatformRoles(["admin"]));
@@ -36589,6 +37704,7 @@ var import_express25 = __toESM(require("express"), 1);
 // server/lib/studyOsEngine.ts
 var import_crypto11 = __toESM(require("crypto"), 1);
 var import_genai21 = require("@google/genai");
+init_geminiClient();
 var STUDY_OS_STATE_MAX_BYTES = 3e4;
 function getIraqDateIso(now = /* @__PURE__ */ new Date()) {
   try {
@@ -38087,6 +39203,7 @@ studyOsRouter.post("/practice-signal", async (req, res) => {
 var import_express26 = __toESM(require("express"), 1);
 var import_crypto12 = __toESM(require("crypto"), 1);
 var import_genai22 = require("@google/genai");
+init_geminiClient();
 
 // shared/activeThinkingTypes.ts
 var MISTAKE_CATEGORY_LABELS_AR = {
@@ -39111,9 +40228,11 @@ activeThinkingRouter.post("/mistakes/retest-submit", async (req, res) => {
 var import_express27 = __toESM(require("express"), 1);
 var import_crypto13 = __toESM(require("crypto"), 1);
 var import_genai24 = require("@google/genai");
+init_geminiClient();
 
 // server/lib/prerequisiteRescueEngine.ts
 var import_genai23 = require("@google/genai");
+init_geminiClient();
 var PREREQUISITE_REGISTRY = {
   signs_and_powers: {
     skillId: "signs_and_powers",
@@ -40380,6 +41499,7 @@ rescueAndExamRouter.get("/exam/history", async (req, res) => {
 // server/routes/focusAndAudio.ts
 var import_express28 = __toESM(require("express"), 1);
 var import_genai25 = require("@google/genai");
+init_geminiClient();
 var focusAndAudioRouter = import_express28.default.Router();
 focusAndAudioRouter.use(authenticatePlatformUser);
 var MAX_CACHE_ENTRIES = 300;
@@ -40782,7 +41902,7 @@ var DIFFICULTY_RUBRIC_CRITERIA = [
   "\u0635\u0639\u0628: \u064A\u062D\u062A\u0627\u062C \u0631\u0628\u0637 \u0623\u0643\u062B\u0631 \u0645\u0646 \u0641\u0643\u0631\u0629 \u0623\u0648 \u062A\u0628\u0633\u064A\u0637 \u0645\u062A\u0642\u062F\u0645.",
   "\u0648\u0632\u0627\u0631\u064A \u0645\u062A\u0642\u062F\u0645: \u0645\u0633\u0623\u0644\u0629 \u0645\u0631\u0643\u0628\u0629 \u0623\u0648 \u0633\u0624\u0627\u0644 \u062A\u0645\u064A\u0632 \u064A\u062D\u062A\u0627\u062C \u062A\u0631\u0643\u064A\u0632\u0627\u064B \u0639\u0627\u0644\u064A\u0627\u064B."
 ];
-function stripDataUrlPrefix3(raw) {
+function stripDataUrlPrefix4(raw) {
   const s = raw.trim();
   const idx = s.indexOf(",");
   if (s.startsWith("data:") && idx >= 0) {
@@ -40865,7 +41985,7 @@ decisionsRouter.post(
   async (req, res) => {
     const questionText = String(req.body?.questionText || "").trim().slice(0, 4e3);
     const studentWorkText = String(req.body?.studentWorkText || "").trim().slice(0, 6e3);
-    const rawImage = typeof req.body?.imageBase64 === "string" ? stripDataUrlPrefix3(req.body.imageBase64) : "";
+    const rawImage = typeof req.body?.imageBase64 === "string" ? stripDataUrlPrefix4(req.body.imageBase64) : "";
     const imageMimeType = String(req.body?.imageMimeType || "image/jpeg").trim().toLowerCase();
     if (!questionText) {
       return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0631\u064A\u0627\u0636\u064A \u0623\u0648\u0644\u0627\u064B." });
@@ -40999,7 +42119,7 @@ decisionsRouter.post(
   requirePlatformRoles(["admin", "teacher"]),
   async (req, res) => {
     const questionText = String(req.body?.questionText || "").trim().slice(0, 4e3);
-    const rawImage = typeof req.body?.imageBase64 === "string" ? stripDataUrlPrefix3(req.body.imageBase64) : "";
+    const rawImage = typeof req.body?.imageBase64 === "string" ? stripDataUrlPrefix4(req.body.imageBase64) : "";
     const imageMimeType = String(req.body?.imageMimeType || "image/jpeg").trim().toLowerCase();
     if (!questionText && !rawImage) {
       return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0646\u0635 \u0627\u0644\u0633\u0624\u0627\u0644 \u0623\u0648 \u0625\u0631\u0641\u0627\u0642 \u0635\u0648\u0631\u0629." });
@@ -41096,6 +42216,7 @@ decisionsRouter.post(
 );
 
 // server/app.ts
+init_errorTelemetry();
 var SAFE_SPREADSHEET_ID_RE = /^[a-zA-Z0-9-_]{10,128}$/;
 var SAFE_SHEET_RANGE_RE = /^[A-Za-z0-9_!:'\u0600-\u06FF\s-]{1,80}$/;
 function createApp() {

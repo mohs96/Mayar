@@ -1,8 +1,9 @@
 import express from 'express';
-import { GoogleGenAI, Type, Schema } from '@google/genai';
+import { Type, Schema } from '@google/genai';
 import { adminDb, adminAuth, getAdminInitError } from '../lib/firebaseAdmin';
 import { isSuperAdminEmail } from '../lib/superAdmin';
-import { generateContentWithFallback } from '../lib/aiModels';
+import { generateContentWithAutoDiscovery } from '../lib/geminiClient';
+import { isAnyAiProviderConfigured } from '../services/aiClient';
 import { authenticateFirebaseUser as authenticate, requireRoles } from '../middleware/auth';
 import { notifyExamResultPublished, notifyPaperGradingCompleted } from '../lib/smartNotifications';
 
@@ -1561,10 +1562,8 @@ gradingRouter.post('/exams/:attemptId/ai-suggest', authenticate, requireRoles(['
 
     let suggestions: Array<{ questionId: string; suggestedMarks: number; feedback: string; mistakesDetected: string[] }> = [];
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
+    if (isAnyAiProviderConfigured()) {
       try {
-        const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
         const payload = pendingItems.map(item => ({
           questionId: item.question.id,
           questionText: item.question.questionText,
@@ -1583,8 +1582,7 @@ gradingRouter.post('/exams/:attemptId/ai-suggest', authenticate, requireRoles(['
 البيانات:
 ${JSON.stringify(payload)}`;
 
-        const { response: aiResp } = await generateContentWithFallback(
-          ai,
+        const { response: aiResp } = await generateContentWithAutoDiscovery(
           () => ({
             contents: prompt,
             config: {

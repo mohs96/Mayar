@@ -1,5 +1,10 @@
 import { Type, type Schema } from '@google/genai';
 import { getGeminiClient, isGeminiConfigured } from '../services/aiEngine/geminiClient';
+import { getSharedGeminiClient } from './geminiClient';
+import {
+  AiClientError,
+  resolveAiProviderOrNull,
+} from '../services/aiClient';
 import {
   DEFAULT_GEMINI_EMBEDDING_MODEL,
   DEFAULT_GEMINI_PRIMARY_MODEL,
@@ -332,13 +337,19 @@ export async function extractTextbookPagesWithVision(params: {
   domainProfile?: DomainProfile;
 }): Promise<TextbookVisionExtractionResult> {
   if (!isGeminiConfigured()) {
-    throw new Error('خدمة الذكاء الاصطناعي (GEMINI_API_KEY) غير مهيأة على الخادم.');
+    throw new AiClientError({
+      code: 'AI_KEY_MISSING',
+      status: 503,
+      provider: null,
+      message: 'لا يوجد مفتاح مزوّد ذكاء اصطناعي مضبوط على الخادم (GROQ_API_KEY أو GEMINI_API_KEY).',
+      detail: 'Neither GROQ_API_KEY nor GEMINI_API_KEY is configured.',
+    });
   }
   if (!params.pages.length) {
     return { units: [], problemSets: [], exercises: [], sourceChunks: [], modelUsed: VISION_OCR_MODEL };
   }
 
-  const ai = getGeminiClient();
+  const ai = resolveAiProviderOrNull() === 'groq' ? (undefined as any) : getGeminiClient();
   const pageLabels = params.pages.map((p) => p.pageNumber).join(', ');
 
   const systemInstruction = `أنت مهندس مناهج ومدقق OCR بصري فائق الدقة لمنصة مِعيار (المناهج العراقية وغيرها).
@@ -404,13 +415,19 @@ export async function extractSolutionsPagesWithVision(params: {
   domainProfile?: DomainProfile;
 }): Promise<SolutionsVisionExtractionResult> {
   if (!isGeminiConfigured()) {
-    throw new Error('خدمة الذكاء الاصطناعي (GEMINI_API_KEY) غير مهيأة على الخادم.');
+    throw new AiClientError({
+      code: 'AI_KEY_MISSING',
+      status: 503,
+      provider: null,
+      message: 'لا يوجد مفتاح مزوّد ذكاء اصطناعي مضبوط على الخادم (GROQ_API_KEY أو GEMINI_API_KEY).',
+      detail: 'Neither GROQ_API_KEY nor GEMINI_API_KEY is configured.',
+    });
   }
   if (!params.pages.length) {
     return { solutions: [], modelUsed: VISION_OCR_MODEL };
   }
 
-  const ai = getGeminiClient();
+  const ai = resolveAiProviderOrNull() === 'groq' ? (undefined as any) : getGeminiClient();
   const pageLabels = params.pages.map((p) => p.pageNumber).join(', ');
 
   const systemInstruction = `أنت خبير رياضيات وعلوم ومدقق حلول نموذجية لمنصة مِعيار.
@@ -576,15 +593,23 @@ export function matchSolutionToExercise(
  * for storing approved `source_chunks.embedding` in Supabase pgvector.
  */
 export async function generateChunkEmbedding768(text: string): Promise<number[]> {
-  if (!isGeminiConfigured()) {
-    throw new Error('خدمة التضمينات (GEMINI_API_KEY) غير مهيأة على الخادم.');
+  let ai;
+  try {
+    ai = getSharedGeminiClient();
+  } catch {
+    throw new AiClientError({
+      code: 'AI_KEY_MISSING',
+      status: 503,
+      provider: 'gemini',
+      message: 'توليد التضمينات (Embeddings) يتطلب ضبط مفتاح GEMINI_API_KEY على الخادم.',
+      detail: 'Gemini embeddings require GEMINI_API_KEY; Groq chat/completions does not provide embeddings.',
+    });
   }
   const clean = String(text || '').trim().slice(0, 8000);
   if (!clean) {
     throw new Error('النص فارغ ولا يمكن توليد تضمين (embedding) له.');
   }
 
-  const ai = getGeminiClient();
   const result = await ai.models.embedContent({
     model: EMBEDDING_MODEL,
     contents: clean,

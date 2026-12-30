@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs/promises';
 import { GoogleGenAI, Type } from '@google/genai';
 import { adminDb } from '../lib/firebaseAdmin';
 import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
@@ -7,6 +8,12 @@ import {
   resolveSupabaseObjectPath,
 } from '../lib/supabaseStorage';
 import { GeminiChainError, generateContentWithFallback } from '../lib/aiModels';
+import { getSharedGeminiClient } from '../lib/geminiClient';
+import {
+  AiClientError,
+  isAnyAiProviderConfigured,
+  resolveAiProviderOrNull,
+} from '../services/aiClient';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import { cleanupCompletedUploadIfTransient, getCompletedUploadFile } from './uploads';
 
@@ -27,23 +34,13 @@ function normalizeArabicTitle(text: string): string {
     .trim();
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY غير مضبوط على الخادم.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+function getGeminiClient(): GoogleGenAI | undefined {
+  if (resolveAiProviderOrNull() === 'groq') return undefined;
+  return getSharedGeminiClient();
 }
 
 async function generateCurriculumJsonWithFallback(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | undefined,
   request: { contents: any; config?: any }
 ): Promise<{ text: string; modelUsed: string }> {
   const { response, modelUsed } = await generateContentWithFallback(
@@ -939,14 +936,16 @@ curriculumFoundationRouter.post(
         });
       }
 
-      if (!process.env.GEMINI_API_KEY) {
+      if (!isAnyAiProviderConfigured()) {
         return res.status(503).json({
-          errorCode: 'GEMINI_NOT_CONFIGURED',
+          code: 'AI_KEY_MISSING',
+          errorCode: 'AI_KEY_MISSING',
           statusDetail: 'MISSING_API_KEY',
-          error: 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم.',
+          error: 'لا يوجد مفتاح مزوّد ذكاء اصطناعي مضبوط على الخادم (GROQ_API_KEY أو GEMINI_API_KEY).',
         });
       }
 
+      const activeProvider = resolveAiProviderOrNull();
       const ai = getGeminiClient();
       const supabaseAdmin = getSupabaseAdminClient();
       const isServerless = Boolean(process.env.VERCEL);
@@ -1023,32 +1022,47 @@ curriculumFoundationRouter.post(
           const uploadedRec = await getCompletedUploadFile(uploadId, req.user.uid, isAdmin);
           if (uploadedRec) {
             uploadIdsToCleanup.push(uploadId);
-            try {
-              let gemFile = await ai.files.upload({
-                file: uploadedRec.filePath,
-                config: {
-                  mimeType: 'application/pdf',
-                  displayName: String(f.fileName || uploadedRec.fileName).slice(0, 120),
-                },
-              });
-              let polls = 0;
-              while (String(gemFile.state) === 'PROCESSING' && polls < 45) {
-                await new Promise((r) => setTimeout(r, 2000));
-                gemFile = await ai.files.get({ name: gemFile.name! });
-                polls++;
-              }
-              if (gemFile.name && gemFile.uri && String(gemFile.state) !== 'FAILED') {
-                uploadedGeminiFileNames.push(gemFile.name);
+            if (activeProvider === 'groq' || !ai) {
+              try {
+                const fileBuf = await fs.readFile(uploadedRec.filePath);
                 parts.push({
-                  fileData: {
-                    fileUri: gemFile.uri,
+                  inlineData: {
                     mimeType: 'application/pdf',
+                    data: fileBuf.toString('base64'),
                   },
                 });
                 hasAttachedDocument = true;
+              } catch (readErr) {
+                console.warn('Local PDF read warning in extract-pdf-structure:', readErr);
               }
-            } catch (gemUploadErr) {
-              console.warn('Gemini Files API upload warning in extract-pdf-structure:', gemUploadErr);
+            } else {
+              try {
+                let gemFile = await ai.files.upload({
+                  file: uploadedRec.filePath,
+                  config: {
+                    mimeType: 'application/pdf',
+                    displayName: String(f.fileName || uploadedRec.fileName).slice(0, 120),
+                  },
+                });
+                let polls = 0;
+                while (String(gemFile.state) === 'PROCESSING' && polls < 45) {
+                  await new Promise((r) => setTimeout(r, 2000));
+                  gemFile = await ai.files.get({ name: gemFile.name! });
+                  polls++;
+                }
+                if (gemFile.name && gemFile.uri && String(gemFile.state) !== 'FAILED') {
+                  uploadedGeminiFileNames.push(gemFile.name);
+                  parts.push({
+                    fileData: {
+                      fileUri: gemFile.uri,
+                      mimeType: 'application/pdf',
+                    },
+                  });
+                  hasAttachedDocument = true;
+                }
+              } catch (gemUploadErr) {
+                console.warn('Gemini Files API upload warning in extract-pdf-structure:', gemUploadErr);
+              }
             }
           }
         } else {
@@ -1356,6 +1370,14 @@ ${textSummaries.join('\n\n')}
         },
       });
     } catch (error: any) {
+      if (error instanceof AiClientError) {
+        if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+        return res.status(error.status).json({
+          ...error.toJSONPayload(),
+          errorCode: error.code,
+          statusDetail: error.detail,
+        });
+      }
       if (error instanceof GeminiChainError) {
         console.error(
           `[extract-pdf-structure] ${error.code} (${error.status}):`,

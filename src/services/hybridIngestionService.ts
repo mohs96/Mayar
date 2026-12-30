@@ -86,15 +86,22 @@ export async function probeHybridGeminiHealth(): Promise<GeminiHealthResponse> {
   const rawText = await res.text().catch(() => '');
   const data = tryParseJson(rawText);
   if (data && typeof data === 'object' && typeof data.ok === 'boolean') {
+    const resolvedModel = data.model ?? data.activeModel ?? null;
+    const resolvedCode = data.code ?? data.errorCode;
     return {
       ok: data.ok,
-      activeModel: data.activeModel ?? null,
+      provider: data.provider === 'groq' || data.provider === 'gemini' ? data.provider : null,
+      model: resolvedModel,
+      activeModel: data.activeModel ?? resolvedModel,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
       availableModels: Array.isArray(data.availableModels) ? data.availableModels : [],
       keyConfigured: typeof data.keyConfigured === 'boolean' ? data.keyConfigured : undefined,
       keySource: data.keySource ?? null,
-      errorCode: data.errorCode ? String(data.errorCode) : undefined,
+      code: resolvedCode ? String(resolvedCode) : undefined,
+      errorCode: resolvedCode ? String(resolvedCode) : undefined,
       error: data.error ? String(data.error) : undefined,
       detail: data.detail ? String(data.detail) : undefined,
+      retryAfter: data.retryAfter ? String(data.retryAfter) : undefined,
       attemptedModels: Array.isArray(data.attemptedModels) ? data.attemptedModels : [],
       checkedAt: data.checkedAt ? String(data.checkedAt) : new Date().toISOString(),
     };
@@ -102,8 +109,11 @@ export async function probeHybridGeminiHealth(): Promise<GeminiHealthResponse> {
   if (!data) {
     return {
       ok: false,
+      provider: null,
+      model: null,
       activeModel: null,
       availableModels: [],
+      code: `NON_JSON_HTTP_${res.status}`,
       errorCode: `NON_JSON_HTTP_${res.status}`,
       error: `الخادم أعاد استجابة غير متوقعة (${res.status})`,
       detail: rawText.slice(0, 240) || undefined,
@@ -111,12 +121,16 @@ export async function probeHybridGeminiHealth(): Promise<GeminiHealthResponse> {
       checkedAt: new Date().toISOString(),
     };
   }
+  const fallbackCode = String(data.code || data.errorCode || `HTTP_${res.status}`);
   return {
     ok: false,
+    provider: data.provider === 'groq' || data.provider === 'gemini' ? data.provider : null,
+    model: null,
     activeModel: null,
     availableModels: [],
-    errorCode: String(data.code || data.errorCode || `HTTP_${res.status}`),
-    error: String(data.error || data.message || `تعذر فحص اتصال Gemini (HTTP ${res.status}).`),
+    code: fallbackCode,
+    errorCode: fallbackCode,
+    error: String(data.error || data.message || `تعذر فحص اتصال مزوّد الذكاء الاصطناعي (HTTP ${res.status}).`),
     detail: data.detail ? String(data.detail) : undefined,
     attemptedModels: Array.isArray(data.attemptedModels) ? data.attemptedModels : [],
     checkedAt: data.checkedAt ? String(data.checkedAt) : new Date().toISOString(),

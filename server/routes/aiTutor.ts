@@ -14,6 +14,12 @@ import {
   generateContentWithFallback,
   getGeminiModelChain,
 } from '../lib/aiModels';
+import { getSharedGeminiClient } from '../lib/geminiClient';
+import {
+  AiClientError,
+  isAnyAiProviderConfigured,
+  resolveAiProviderOrNull,
+} from '../services/aiClient';
 import { authenticateFirebaseUser, requireRoles, AuthenticatedRequest } from '../middleware/auth';
 import {
   retrieveCurriculumSources,
@@ -44,16 +50,24 @@ const PER_MINUTE_LIMIT = 12;
 const AI_TIMEOUT_MS = 20000;
 
 function getAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  if (!isAnyAiProviderConfigured()) return null;
+  if (resolveAiProviderOrNull() === 'groq') {
+    // Non-null sentinel: generateContentWithFallback routes transparently to Groq via aiClient.ts
+    return {} as unknown as GoogleGenAI;
+  }
+  try {
+    return getSharedGeminiClient();
+  } catch {
+    return null;
+  }
+}
+
+function getGeminiOnlyAudioClient(): GoogleGenAI | null {
+  try {
+    return getSharedGeminiClient();
+  } catch {
+    return null;
+  }
 }
 
 function todayKey(): string {
@@ -1177,6 +1191,10 @@ ${sourcesText}`;
       errorMessage: errMsg,
     });
 
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -1340,6 +1358,10 @@ ${studentSteps || 'مرفقة بالصورة'}
       success: false,
       errorMessage: error?.message || String(error),
     });
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -1483,6 +1505,10 @@ ${sourcesSnippet ? `استند إلى هذه المصادر المنهجية:\n$
       success: false,
       errorMessage: error?.message || String(error),
     });
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     if (error instanceof GeminiChainError) {
       return res.status(error.status).json(error.toJSONPayload());
     }
@@ -1690,8 +1716,14 @@ aiTutorRouter.post('/transcribe', async (req: AuthenticatedRequest, res) => {
 
   if (!audioBase64) return res.status(400).json({ error: 'بيانات الصوت مطلوبة.' });
 
-  const ai = getAiClient();
-  if (!ai) return res.status(503).json({ error: 'خدمة التفريغ الصوتي غير متوفرة حالياً.' });
+  const ai = getGeminiOnlyAudioClient();
+  if (!ai) {
+    return res.status(422).json({
+      code: 'AI_AUDIO_UNSUPPORTED',
+      error: 'مزوّد Groq النصي الحالي لا يدعم التفريغ الصوتي مباشرة؛ فعّل GEMINI_API_KEY لهذه الميزة.',
+      detail: 'GEMINI_API_KEY is not configured for audio transcription.',
+    });
+  }
 
   const quotaCheck = await enforceQuotaAndRateLimit(studentId, req.user);
   if (!quotaCheck.allowed) {
@@ -1768,8 +1800,14 @@ aiTutorRouter.post('/tts', async (req: AuthenticatedRequest, res) => {
   const { text } = req.body || {};
   if (!text || typeof text !== 'string') return res.status(400).json({ error: 'النص مطلوب.' });
 
-  const ai = getAiClient();
-  if (!ai) return res.status(503).json({ error: 'خدمة القراءة الصوتية غير متوفرة حالياً.' });
+  const ai = getGeminiOnlyAudioClient();
+  if (!ai) {
+    return res.status(422).json({
+      code: 'AI_AUDIO_UNSUPPORTED',
+      error: 'مزوّد Groq النصي الحالي لا يدعم القراءة الصوتية (TTS) مباشرة؛ فعّل GEMINI_API_KEY أو استخدم قراءة المتصفح.',
+      detail: 'GEMINI_API_KEY is not configured for Gemini TTS.',
+    });
+  }
 
   const cleanText = text.replace(/\$+/g, '').slice(0, 700);
   const ttsAttempts: Array<{ model: string; config: any }> = [
@@ -1999,6 +2037,10 @@ ${sourceSummary || (pageText ? pageText.slice(0, 3000) : 'لم يُستخرج ن
       success: false,
       errorMessage: apiErr?.message || String(apiErr),
     });
+    if (apiErr instanceof AiClientError) {
+      if (apiErr.retryAfter) res.setHeader('Retry-After', apiErr.retryAfter);
+      return res.status(apiErr.status).json(apiErr.toJSONPayload());
+    }
     if (apiErr instanceof GeminiChainError) {
       return res.status(apiErr.status).json(apiErr.toJSONPayload());
     }

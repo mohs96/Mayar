@@ -10,11 +10,15 @@ import {
   classifyGeminiError,
   GeminiAutoDiscoveryError,
   generateContentWithAutoDiscovery,
-  getHttpStatusForGeminiErrorCode,
-  probeGeminiHealth,
-  resolveGeminiApiKey,
   sanitizeGeminiErrorMessage,
 } from '../lib/geminiClient';
+import {
+  AiClientError,
+  getActiveKeyInfo,
+  getHttpStatusForAiErrorCode,
+  probeAiHealth,
+  sanitizeAiErrorMessage,
+} from '../services/aiClient';
 import {
   getActiveRulesPromptBlock,
   incrementActiveRuleHits,
@@ -376,6 +380,13 @@ function buildErrorResponse(
   route = 'hybrid-ingestion',
   pageNumbers: number[] = []
 ) {
+  if (err instanceof AiClientError) {
+    if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      ...(pageNumbers.length > 0 ? { pageNumbers } : {}),
+    });
+  }
   if (err instanceof GeminiAutoDiscoveryError) {
     return res.status(err.status).json({
       ...err.toJSONPayload(),
@@ -511,22 +522,49 @@ function collectDescendantUnitIds(units: any[], rootChapterId: string): Set<stri
  */
 hybridIngestionRouter.get('/health', async (_req, res) => {
   try {
-    const health = await probeGeminiHealth();
-    const status = health.ok ? 200 : getHttpStatusForGeminiErrorCode(health.errorCode);
+    const health = await probeAiHealth();
+    if (health.retryAfter) {
+      res.setHeader('Retry-After', health.retryAfter);
+    }
+    const status = health.ok
+      ? 200
+      : getHttpStatusForAiErrorCode(health.code || health.errorCode);
     return res.status(status).json(health);
   } catch (err: any) {
+    if (err instanceof AiClientError) {
+      if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
+      const keyInfo = getActiveKeyInfo();
+      return res.status(err.status).json({
+        ok: false,
+        provider: err.provider ?? keyInfo.provider,
+        model: null,
+        activeModel: null,
+        availableModels: [],
+        keyConfigured: keyInfo.keyConfigured,
+        keySource: keyInfo.keySource,
+        code: err.code,
+        errorCode: err.code,
+        error: err.message,
+        detail: err.detail,
+        attemptedModels: err.attemptedModels,
+        checkedAt: new Date().toISOString(),
+      });
+    }
     const classified = classifyGeminiError(err);
-    const resolved = resolveGeminiApiKey();
-    const status = getHttpStatusForGeminiErrorCode(classified.code);
+    const keyInfo = getActiveKeyInfo();
+    const status = getHttpStatusForAiErrorCode(classified.code);
     return res.status(status).json({
       ok: false,
+      provider: keyInfo.provider,
+      model: null,
       activeModel: null,
       availableModels: [],
-      keyConfigured: Boolean(resolved.key),
-      keySource: resolved.source,
+      keyConfigured: keyInfo.keyConfigured,
+      keySource: keyInfo.keySource,
+      code: classified.code,
       errorCode: classified.code,
       error: classified.message,
-      detail: sanitizeGeminiErrorMessage(err?.message || err),
+      detail: sanitizeAiErrorMessage(err?.message || err),
       attemptedModels: [],
       checkedAt: new Date().toISOString(),
     });
@@ -1301,7 +1339,7 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
     return buildErrorResponse(
       res,
       err,
-      'فشل تحليل وحفظ دفعة الصفحات عبر Gemini.',
+      'فشل تحليل وحفظ دفعة الصفحات عبر مزوّد الذكاء الاصطناعي.',
       'hybrid-ingestion/batch',
       pageNumbers
     );
