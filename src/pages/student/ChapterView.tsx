@@ -29,6 +29,8 @@ import {
   TopicLessonWorkspace,
   type LessonWorkspaceTabKey,
 } from '../../components/curriculum/TopicLessonWorkspace';
+import { QuizletStudySuite } from '../../components/curriculum/QuizletStudySuite';
+import { normalizeStructuredTopicsToQuizletPayload } from '../../../shared/quizletCurriculumNormalizer';
 import { ChapterProgressRing } from '../../components/curriculum/ChapterProgressRing';
 import { cortexTelemetry } from '../../services/cortexTelemetry';
 
@@ -64,6 +66,13 @@ export function ChapterView() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [linkedStudyChapterId, setLinkedStudyChapterId] = useState<string | null>(null);
+  const [linkedTextbookId, setLinkedTextbookId] = useState<string | null>(null);
+  const [linkedTextbookTitle, setLinkedTextbookTitle] = useState<string | null>(null);
+  const [supabaseError, setSupabaseError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'quizlet' | 'legacy'>('quizlet');
 
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -87,6 +96,10 @@ export function ChapterView() {
         setChapter(res.chapter);
         setTopics(res.topics || []);
         setProgress(res.progress || createEmptyStudentProgress());
+        setLinkedStudyChapterId(res.linkedStudyChapterId || null);
+        setLinkedTextbookId(res.linkedTextbookId || null);
+        setLinkedTextbookTitle(res.linkedTextbookTitle || null);
+        setSupabaseError(res.supabaseError || null);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -121,7 +134,7 @@ export function ChapterView() {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, reloadNonce]);
 
   const filteredTopics = useMemo(() => {
     const q = sidebarQuery.trim().toLowerCase();
@@ -193,6 +206,22 @@ export function ChapterView() {
     () => topics.filter((t) => progress.completedTopicIds.includes(t.id)).length,
     [topics, progress.completedTopicIds]
   );
+
+  const normalizedLegacyQuizletPayload = useMemo(() => {
+    if (!chapter || topics.length === 0) return null;
+    return normalizeStructuredTopicsToQuizletPayload(
+      {
+        id: chapter.id,
+        title: chapter.title,
+        subtitle: chapter.subtitle,
+        textbook_id: linkedTextbookId || '',
+      },
+      topics
+    );
+  }, [chapter, topics, linkedTextbookId]);
+
+  const hasQuizletView = Boolean(linkedStudyChapterId || normalizedLegacyQuizletPayload);
+  const canShowLegacyWorkspace = Boolean(activeTopic);
 
   const selectTopic = (topicId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -492,7 +521,87 @@ export function ChapterView() {
             </Link>
           </div>
 
-          {activeTopic ? (
+          {supabaseError && (
+            <div className="rounded-2xl bg-[#F0B775]/18 border border-[#F0B775]/45 px-4 py-3 text-xs sm:text-sm text-[#5C3408] flex flex-wrap items-center justify-between gap-2">
+              <span>{supabaseError}</span>
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="px-3.5 py-1.5 rounded-xl bg-[#4D3C82] text-white text-xs font-bold hover:bg-[#3F316D] transition-colors cursor-pointer"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          )}
+
+          {hasQuizletView && canShowLegacyWorkspace && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-[#8B85C9]/20 px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('quizlet')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    viewMode === 'quizlet'
+                      ? 'bg-[#4D3C82] text-white'
+                      : 'bg-[#F8F7FC] text-[#4D3C82] hover:bg-[#EDEBF8]'
+                  }`}
+                >
+                  جناح الدراسة التفاعلي (Quizlet)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('legacy')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    viewMode === 'legacy'
+                      ? 'bg-[#4D3C82] text-white'
+                      : 'bg-[#F8F7FC] text-[#4D3C82] hover:bg-[#EDEBF8]'
+                  }`}
+                >
+                  الدروس والملفات المرفقة ({topics.length})
+                </button>
+              </div>
+              {linkedStudyChapterId && linkedTextbookId && (
+                <Link
+                  to={`/curriculum/textbooks/${encodeURIComponent(linkedTextbookId)}?chapter=${encodeURIComponent(linkedStudyChapterId)}`}
+                  className="text-xs font-semibold text-[#4D3C82] hover:underline"
+                >
+                  فتح في مكتبة الكتاب{linkedTextbookTitle ? `: ${linkedTextbookTitle}` : ''}
+                </Link>
+              )}
+            </div>
+          )}
+
+          {hasQuizletView && (viewMode === 'quizlet' || !canShowLegacyWorkspace) ? (
+            <div className="space-y-4">
+              {!canShowLegacyWorkspace && linkedStudyChapterId && linkedTextbookId && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <p className="text-xs font-semibold text-[#6B628A]">
+                    مرتبط مباشرةً بالكتاب المنهجي المنشور
+                    {linkedTextbookTitle ? `: ${linkedTextbookTitle}` : ''}
+                  </p>
+                  <Link
+                    to={`/curriculum/textbooks/${encodeURIComponent(linkedTextbookId)}?chapter=${encodeURIComponent(linkedStudyChapterId)}`}
+                    className="text-xs font-bold text-[#4D3C82] hover:underline"
+                  >
+                    عرض في مكتبة الكتاب
+                  </Link>
+                </div>
+              )}
+              {linkedStudyChapterId ? (
+                <QuizletStudySuite
+                  chapterId={linkedStudyChapterId}
+                  chapterTitle={chapter.title}
+                  textbookId={linkedTextbookId || undefined}
+                />
+              ) : (
+                <QuizletStudySuite
+                  chapterId={chapter.id}
+                  chapterTitle={chapter.title}
+                  initialPayload={normalizedLegacyQuizletPayload}
+                />
+              )}
+            </div>
+          ) : activeTopic ? (
             <TopicLessonWorkspace
               chapter={chapter}
               topic={activeTopic}

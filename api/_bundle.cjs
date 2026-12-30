@@ -28229,6 +28229,145 @@ ${rawText}
 
 // server/routes/studentCurriculum.ts
 var import_express16 = __toESM(require("express"), 1);
+
+// shared/quizletCurriculumNormalizer.ts
+var ARABIC_INDIC_DIGIT_MAP2 = {
+  "\u0660": "0",
+  "\u0661": "1",
+  "\u0662": "2",
+  "\u0663": "3",
+  "\u0664": "4",
+  "\u0665": "5",
+  "\u0666": "6",
+  "\u0667": "7",
+  "\u0668": "8",
+  "\u0669": "9"
+};
+var ARABIC_ORDINALS = [
+  [/الاول|الأول|اول/, 1],
+  [/الثاني|ثاني/, 2],
+  [/الثالث|ثالث/, 3],
+  [/الرابع|رابع/, 4],
+  [/الخامس|خامس/, 5],
+  [/السادس|سادس/, 6],
+  [/السابع|سابع/, 7],
+  [/الثامن|ثامن/, 8],
+  [/التاسع|تاسع/, 9],
+  [/العاشر|عاشر/, 10]
+];
+function normalizeArabicKey2(raw) {
+  return String(raw || "").replace(/[٠-٩]/g, (d) => ARABIC_INDIC_DIGIT_MAP2[d] || d).toLowerCase().replace(/[\u064B-\u065F\u0670]/g, "").replace(/[أإآ]/g, "\u0627").replace(/ة/g, "\u0647").replace(/ى/g, "\u064A").replace(/[^\u0600-\u06FFa-z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
+}
+function extractArabicChapterNumber(raw) {
+  const norm = normalizeArabicKey2(raw);
+  if (!norm) return null;
+  const codeMatch = /\b(?:chapter|ch|unit|u)\s*[-_:]?\s*([1-9]\d?)\b/i.exec(norm);
+  if (codeMatch) {
+    const n = Number(codeMatch[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) return n;
+  }
+  const arDigitMatch = /(?:الفصل|فصل|الوحده|وحده)\s*[-_:]?\s*([1-9]\d?)\b/.exec(norm);
+  if (arDigitMatch) {
+    const n = Number(arDigitMatch[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) return n;
+  }
+  const pureNum = /^([1-9]\d?)$/.exec(norm);
+  if (pureNum) {
+    const n = Number(pureNum[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 20) return n;
+  }
+  for (const [pattern, num] of ARABIC_ORDINALS) {
+    if (new RegExp(`(?:\u0627\u0644\u0641\u0635\u0644|\u0641\u0635\u0644|\u0627\u0644\u0648\u062D\u062F\u0647|\u0648\u062D\u062F\u0647)\\s+${pattern.source}`).test(norm)) {
+      return num;
+    }
+  }
+  return null;
+}
+function scoreCandidateContent(c) {
+  return (Number(c.exercise_count) || 0) * 3 + (Number(c.flashcards_count) || 0) * 2 + (Number(c.chunks_count) || 0);
+}
+function matchChapterToSupabaseUnit(chapter, candidates) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const exact = candidates.find((c) => c.id === chapter.id);
+  if (exact) return exact;
+  const targetShort = normalizeArabicKey2(chapter.shortTitle);
+  const targetTitle = normalizeArabicKey2(chapter.title);
+  const titleMatches = candidates.filter((c) => {
+    const candTitle = normalizeArabicKey2(c.title);
+    if (!candTitle) return false;
+    if (targetShort && (candTitle === targetShort || candTitle.includes(targetShort))) return true;
+    if (targetTitle && (candTitle === targetTitle || candTitle.includes(targetTitle))) return true;
+    return false;
+  });
+  if (titleMatches.length > 0) {
+    return [...titleMatches].sort((a, b) => scoreCandidateContent(b) - scoreCandidateContent(a))[0];
+  }
+  const numMatches = candidates.filter((c) => {
+    const numFromCode = extractArabicChapterNumber(c.unit_code);
+    const numFromTitle = extractArabicChapterNumber(c.title);
+    return numFromCode === chapter.order || numFromTitle === chapter.order;
+  });
+  if (numMatches.length > 0) {
+    const isMathBook = (c) => /رياضيات|math/i.test(String(c.textbook_title || ""));
+    return [...numMatches].sort((a, b) => {
+      const mathDiff = Number(isMathBook(b)) - Number(isMathBook(a));
+      if (mathDiff !== 0) return mathDiff;
+      return scoreCandidateContent(b) - scoreCandidateContent(a);
+    })[0];
+  }
+  return null;
+}
+function dedupeExercisesById(items) {
+  const map = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    if (item && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
+}
+function normalizeQuizletStudyPayload(raw, fallbackChapter) {
+  const source = raw || {};
+  const chapterObj = source.chapter;
+  const explanationLadder = dedupeExercisesById(
+    Array.isArray(source.explanationLadder) ? source.explanationLadder : []
+  ).sort((a, b) => (Number(a.level) || 0) - (Number(b.level) || 0) || (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const homeworkBank = dedupeExercisesById(
+    Array.isArray(source.homeworkBank) ? source.homeworkBank : []
+  ).sort((a, b) => (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const examBank = dedupeExercisesById(
+    Array.isArray(source.examBank) ? source.examBank : []
+  ).sort((a, b) => (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const ministerialBank = dedupeExercisesById(
+    Array.isArray(source.ministerialBank) ? source.ministerialBank : []
+  ).sort((a, b) => (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const flashcards = (Array.isArray(source.flashcards) ? source.flashcards : []).filter((f) => Boolean(f && f.id && f.front_prompt)).sort((a, b) => (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const lessons = (Array.isArray(source.lessons) ? source.lessons : []).filter((l) => Boolean(l && l.id && l.title)).sort((a, b) => (Number(a.order_index) || 0) - (Number(b.order_index) || 0));
+  const chunks = Array.isArray(source.chunks) ? source.chunks.filter((c) => Boolean(c && c.id)) : [];
+  const commonMistakes = Array.isArray(source.commonMistakes) ? source.commonMistakes.filter((m) => Boolean(m && m.id && m.mistake)) : [];
+  return {
+    chapter: {
+      id: chapterObj?.id || fallbackChapter?.id || "",
+      textbook_id: chapterObj?.textbook_id || fallbackChapter?.textbook_id || "",
+      unit_code: chapterObj?.unit_code ?? null,
+      title: chapterObj?.title || fallbackChapter?.title || "\u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u062F\u0631\u0627\u0633\u064A",
+      summary: chapterObj?.summary ?? fallbackChapter?.summary ?? null,
+      page_start: chapterObj?.page_start ?? null,
+      page_end: chapterObj?.page_end ?? null
+    },
+    lessons,
+    telegramUrl: typeof source.telegramUrl === "string" && source.telegramUrl.trim() ? source.telegramUrl : null,
+    chunks,
+    explanationLadder,
+    homeworkBank,
+    examBank,
+    ministerialBank,
+    commonMistakes,
+    flashcards
+  };
+}
+
+// server/routes/studentCurriculum.ts
 var TOPICS_COLLECTION = "curriculum_structured_topics";
 var PROGRESS_COLLECTION = "student_curriculum_progress";
 var QUESTIONS_COLLECTION = "questions";
@@ -28332,41 +28471,123 @@ function normalizeArabicTokens(raw) {
     cleaned.split(/\s+/).map((t) => t.trim()).filter((t) => t.length >= 2 && !stopWords.has(t))
   );
 }
-studentCurriculumRouter.get("/overview", async (req, res) => {
-  const uid = String(req.user?.uid || "");
-  if (!adminDb) {
-    return res.json({
-      chapters: IRAQI_MATH_CHAPTERS.map((ch) => ({
-        ...ch,
-        topicCount: 0,
-        completedTopicCount: 0,
-        solvedProblemsCount: 0,
-        ministerialProblemsCount: 0,
-        flashcardsCount: 0,
-        hasVideoCount: 0,
-        progressPercent: 0,
-        estimatedMastery: 0,
-        topicsPreview: []
-      })),
-      progress: emptyProgress(),
-      summary: {
-        totalTopics: 0,
-        completedTopics: 0,
-        totalSolvedProblems: 0,
-        totalFlashcards: 0,
-        overallMastery: 0,
-        bookmarkedCount: 0
-      },
-      dataSourceReady: false
-    });
+async function fetchPublishedSupabaseChapterIndex() {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return { status: "not_configured", candidates: [] };
   }
   try {
-    const [topicsSnap, progressSnap] = await Promise.all([
-      adminDb.collection(TOPICS_COLLECTION).get(),
-      uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null)
+    const [unitsRes, booksRes] = await Promise.all([
+      supabase.from("textbook_units").select("id, textbook_id, parent_unit_id, unit_code, unit_type, title, summary, order_index, status").eq("status", "published").order("order_index", { ascending: true }),
+      supabase.from("textbooks").select("id, title, is_active, status")
     ]);
-    const allTopics = topicsSnap.docs.map((doc) => mapDocToTopic2(doc.id, doc.data() || {})).sort((a, b) => a.order - b.order);
-    const progress = sanitizeProgress(progressSnap?.exists ? progressSnap.data() : void 0);
+    if (unitsRes.error) {
+      console.error("[StudentCurriculum] supabase units query failed:", unitsRes.error.message);
+      return {
+        status: "error",
+        candidates: [],
+        errorMessage: "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0641\u0635\u0648\u0644 \u0627\u0644\u062F\u0631\u0627\u0633\u0629 \u0627\u0644\u062A\u0641\u0627\u0639\u0644\u064A\u0629 (Quizlet) \u0645\u0646 \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A."
+      };
+    }
+    const activeBookTitles = /* @__PURE__ */ new Map();
+    if (!booksRes.error) {
+      for (const b of booksRes.data || []) {
+        if (b.is_active !== false && b.status !== "archived") {
+          activeBookTitles.set(b.id, b.title || "");
+        }
+      }
+    }
+    const allUnits = (unitsRes.data || []).filter((u) => activeBookTitles.size === 0 || activeBookTitles.has(u.textbook_id));
+    const chapterUnits = allUnits.filter((u) => u.unit_type === "chapter" || !u.parent_unit_id);
+    if (chapterUnits.length === 0) {
+      return { status: "ready", candidates: [] };
+    }
+    const unitParent = /* @__PURE__ */ new Map();
+    for (const u of allUnits) {
+      unitParent.set(u.id, u.parent_unit_id);
+    }
+    const chapterIdSet = new Set(chapterUnits.map((c) => c.id));
+    const resolveRootChapterId = (unitId) => {
+      if (!unitId) return null;
+      let cur = unitId;
+      let guard = 0;
+      while (cur && guard < 10) {
+        if (chapterIdSet.has(cur)) return cur;
+        cur = unitParent.get(cur);
+        guard += 1;
+      }
+      return null;
+    };
+    const bookIds = Array.from(new Set(chapterUnits.map((c) => c.textbook_id)));
+    const [exRes, fcRes, chRes] = await Promise.all([
+      supabase.from("exercises").select("id, unit_id, is_ministerial").in("textbook_id", bookIds).eq("status", "published"),
+      supabase.from("study_flashcards").select("id, unit_id").in("textbook_id", bookIds).eq("status", "published"),
+      supabase.from("source_chunks").select("id, unit_id, title").in("textbook_id", bookIds).eq("status", "published").neq("title", INTERNAL_MEMORY_TITLE)
+    ]);
+    if (exRes.error || fcRes.error || chRes.error) {
+      console.error("[StudentCurriculum] supabase content counts failed:", {
+        exercises: exRes.error?.message,
+        flashcards: fcRes.error?.message,
+        chunks: chRes.error?.message
+      });
+    }
+    const exCount = /* @__PURE__ */ new Map();
+    const minCount = /* @__PURE__ */ new Map();
+    const fcCount = /* @__PURE__ */ new Map();
+    const chunkCount = /* @__PURE__ */ new Map();
+    for (const e of exRes.data || []) {
+      const root = resolveRootChapterId(e.unit_id);
+      if (!root) continue;
+      exCount.set(root, (exCount.get(root) || 0) + 1);
+      if (e.is_ministerial) minCount.set(root, (minCount.get(root) || 0) + 1);
+    }
+    for (const f of fcRes.data || []) {
+      const root = resolveRootChapterId(f.unit_id);
+      if (!root) continue;
+      fcCount.set(root, (fcCount.get(root) || 0) + 1);
+    }
+    for (const c of chRes.data || []) {
+      const root = resolveRootChapterId(c.unit_id);
+      if (!root) continue;
+      chunkCount.set(root, (chunkCount.get(root) || 0) + 1);
+    }
+    const candidates = chapterUnits.map((c) => ({
+      id: c.id,
+      textbook_id: c.textbook_id,
+      textbook_title: activeBookTitles.get(c.textbook_id) || null,
+      unit_code: c.unit_code || null,
+      title: c.title,
+      summary: c.summary || null,
+      order_index: c.order_index ?? 0,
+      exercise_count: exCount.get(c.id) || 0,
+      ministerial_count: minCount.get(c.id) || 0,
+      flashcards_count: fcCount.get(c.id) || 0,
+      chunks_count: chunkCount.get(c.id) || 0
+    }));
+    return { status: "ready", candidates };
+  } catch (err) {
+    console.error("[StudentCurriculum] supabase index exception:", err?.message || err);
+    return {
+      status: "error",
+      candidates: [],
+      errorMessage: "\u062A\u0639\u0630\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0641\u0635\u0648\u0644 \u0627\u0644\u062F\u0631\u0627\u0633\u0629 \u0627\u0644\u062A\u0641\u0627\u0639\u0644\u064A\u0629 \u062D\u0627\u0644\u064A\u0627\u064B."
+    };
+  }
+}
+studentCurriculumRouter.get("/overview", async (req, res) => {
+  const uid = String(req.user?.uid || "");
+  try {
+    const [firestoreResult, supaIndex] = await Promise.all([
+      adminDb ? Promise.all([
+        adminDb.collection(TOPICS_COLLECTION).get(),
+        uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null)
+      ]) : Promise.resolve(null),
+      fetchPublishedSupabaseChapterIndex()
+    ]);
+    const allTopics = firestoreResult ? firestoreResult[0].docs.map((doc) => mapDocToTopic2(doc.id, doc.data() || {})).sort((a, b) => a.order - b.order) : [];
+    const progress = sanitizeProgress(
+      firestoreResult && firestoreResult[1]?.exists ? firestoreResult[1].data() : void 0
+    );
     let totalTopics = 0;
     let completedTopics = 0;
     let totalSolvedProblems = 0;
@@ -28386,21 +28607,36 @@ studentCurriculumRouter.get("/overview", async (req, res) => {
       const estimatedMastery = chTopics.length > 0 ? Math.round(
         chTopics.reduce((sum, t) => sum + estimateTopicMastery(t, progress), 0) / chTopics.length
       ) : 0;
+      const matchedSupa = matchChapterToSupabaseUnit(ch, supaIndex.candidates);
+      const studyExerciseCount = matchedSupa?.exercise_count || 0;
+      const studyMinisterialCount = matchedSupa?.ministerial_count || 0;
+      const studyFlashcardsCount = matchedSupa?.flashcards_count || 0;
+      const studyChunksCount = matchedSupa?.chunks_count || 0;
+      const hasQuizletSuite = Boolean(
+        matchedSupa && (studyExerciseCount > 0 || studyFlashcardsCount > 0 || studyChunksCount > 0)
+      );
       totalTopics += chTopics.length;
       completedTopics += chCompleted;
-      totalSolvedProblems += chSolved;
-      totalFlashcards += chFlashcards;
+      totalSolvedProblems += Math.max(chSolved, studyExerciseCount);
+      totalFlashcards += Math.max(chFlashcards, studyFlashcardsCount);
       masterySum += estimatedMastery * chTopics.length;
       return {
         ...ch,
         topicCount: chTopics.length,
         completedTopicCount: chCompleted,
-        solvedProblemsCount: chSolved,
-        ministerialProblemsCount: chMinisterial,
-        flashcardsCount: chFlashcards,
+        solvedProblemsCount: Math.max(chSolved, studyExerciseCount),
+        ministerialProblemsCount: Math.max(chMinisterial, studyMinisterialCount),
+        flashcardsCount: Math.max(chFlashcards, studyFlashcardsCount),
         hasVideoCount: chVideos,
         progressPercent,
         estimatedMastery,
+        linkedStudyChapterId: matchedSupa?.id || null,
+        linkedTextbookId: matchedSupa?.textbook_id || null,
+        linkedTextbookTitle: matchedSupa?.textbook_title || null,
+        hasQuizletSuite,
+        studyExerciseCount,
+        studyFlashcardsCount,
+        studyChunksCount,
         topicsPreview: chTopics.slice(0, 4).map((t) => ({
           id: t.id,
           title: t.title,
@@ -28422,7 +28658,9 @@ studentCurriculumRouter.get("/overview", async (req, res) => {
         overallMastery,
         bookmarkedCount: progress.bookmarkedTopicIds.length
       },
-      dataSourceReady: true
+      dataSourceReady: Boolean(adminDb) || supaIndex.status === "ready",
+      supabaseStatus: supaIndex.status,
+      studyDataWarning: supaIndex.errorMessage || null
     });
   } catch (err) {
     console.error("[StudentCurriculum GET /overview] error:", err);
@@ -28436,29 +28674,35 @@ studentCurriculumRouter.get("/chapters/:chapterId", async (req, res) => {
     return res.status(404).json({ error: "\u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0627\u0644\u0641\u0635\u0644 \u0627\u0644\u0645\u0637\u0644\u0648\u0628." });
   }
   const uid = String(req.user?.uid || "");
-  if (!adminDb) {
-    return res.json({
-      chapter,
-      topics: [],
-      progress: emptyProgress(),
-      dataSourceReady: false
-    });
-  }
   try {
-    const [topicsSnap, progressSnap] = await Promise.all([
-      adminDb.collection(TOPICS_COLLECTION).where("chapterId", "==", chapter.id).get(),
-      uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null)
+    const [firestoreResult, supaIndex] = await Promise.all([
+      adminDb ? Promise.all([
+        adminDb.collection(TOPICS_COLLECTION).where("chapterId", "==", chapter.id).get(),
+        uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null)
+      ]) : Promise.resolve(null),
+      fetchPublishedSupabaseChapterIndex()
     ]);
-    const topics = topicsSnap.docs.map((doc) => mapDocToTopic2(doc.id, doc.data() || {})).sort((a, b) => {
+    const topics = firestoreResult ? firestoreResult[0].docs.map((doc) => mapDocToTopic2(doc.id, doc.data() || {})).sort((a, b) => {
       if (a.order !== b.order) return a.order - b.order;
       return (a.createdAt || "").localeCompare(b.createdAt || "");
-    });
-    const progress = sanitizeProgress(progressSnap?.exists ? progressSnap.data() : void 0);
+    }) : [];
+    const progress = sanitizeProgress(
+      firestoreResult && firestoreResult[1]?.exists ? firestoreResult[1].data() : void 0
+    );
+    const matchedSupa = matchChapterToSupabaseUnit(chapter, supaIndex.candidates);
+    const hasSupaContent = Boolean(
+      matchedSupa && ((matchedSupa.exercise_count || 0) > 0 || (matchedSupa.flashcards_count || 0) > 0 || (matchedSupa.chunks_count || 0) > 0)
+    );
     return res.json({
       chapter,
       topics,
       progress,
-      dataSourceReady: true
+      dataSourceReady: Boolean(adminDb) || supaIndex.status === "ready",
+      linkedStudyChapterId: hasSupaContent && matchedSupa ? matchedSupa.id : null,
+      linkedTextbookId: hasSupaContent && matchedSupa ? matchedSupa.textbook_id : null,
+      linkedTextbookTitle: hasSupaContent && matchedSupa ? matchedSupa.textbook_title || null : null,
+      supabaseStatus: supaIndex.status === "ready" ? hasSupaContent ? "ready" : "missing" : supaIndex.status,
+      supabaseError: supaIndex.errorMessage || null
     });
   } catch (err) {
     console.error("[StudentCurriculum GET /chapters/:chapterId] error:", err);
@@ -30155,7 +30399,10 @@ curriculumRouter.get("/chapters/:chapterId/study-suite", async (req, res) => {
         error: "\u0627\u0644\u0641\u0635\u0644 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F \u0623\u0648 \u0644\u0645 \u064A\u062A\u0645 \u0646\u0634\u0631\u0647 \u0628\u0639\u062F \u0644\u0644\u0637\u0644\u0627\u0628."
       });
     }
-    const { data: allUnitsRaw } = await supabase.from("textbook_units").select("id, parent_unit_id, unit_code, unit_type, title, summary, page_start, page_end, order_index, status").eq("textbook_id", chapterRow.textbook_id).eq("status", "published").order("order_index", { ascending: true });
+    const { data: allUnitsRaw, error: allUnitsErr } = await supabase.from("textbook_units").select("id, parent_unit_id, unit_code, unit_type, title, summary, page_start, page_end, order_index, status").eq("textbook_id", chapterRow.textbook_id).eq("status", "published").order("order_index", { ascending: true });
+    if (allUnitsErr) {
+      return sendSupabaseError(res, allUnitsErr, "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0648\u062D\u062F\u0627\u062A \u0648\u062F\u0631\u0648\u0633 \u0627\u0644\u0641\u0635\u0644.", "study-suite.units");
+    }
     const allUnits = allUnitsRaw || [];
     const scopeIds = /* @__PURE__ */ new Set([chapterRow.id]);
     let added = true;
@@ -30185,6 +30432,18 @@ curriculumRouter.get("/chapters/:chapterId/study-suite", async (req, res) => {
       supabase.from("study_flashcards").select("*").eq("textbook_id", chapterRow.textbook_id).eq("status", "published").in("unit_id", scopeIdArr).order("order_index", { ascending: true }),
       supabase.from("ingestion_jobs").select("unit_id, summary").eq("textbook_id", chapterRow.textbook_id).order("created_at", { ascending: false }).limit(10)
     ]);
+    if (chunksRes.error) {
+      return sendSupabaseError(res, chunksRes.error, "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0634\u0631\u0648\u062D\u0627\u062A \u0648\u0645\u0644\u062E\u0635\u0627\u062A \u0627\u0644\u0641\u0635\u0644.", "study-suite.chunks");
+    }
+    if (exercisesRes.error) {
+      return sendSupabaseError(res, exercisesRes.error, "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u062A\u0645\u0627\u0631\u064A\u0646 \u0648\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0641\u0635\u0644.", "study-suite.exercises");
+    }
+    if (flashcardsRes.error) {
+      return sendSupabaseError(res, flashcardsRes.error, "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062A \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u064A\u0629 \u0644\u0644\u0641\u0635\u0644.", "study-suite.flashcards");
+    }
+    if (jobsRes.error) {
+      console.warn("[study-suite.jobs] optional telegramUrl lookup failed:", jobsRes.error.message);
+    }
     const chunksRaw = chunksRes.data || [];
     const exercisesRaw = exercisesRes.data || [];
     const flashcardsRaw = flashcardsRes.data || [];
@@ -30192,7 +30451,10 @@ curriculumRouter.get("/chapters/:chapterId/study-suite", async (req, res) => {
     const exIds = exercisesRaw.map((e) => e.id);
     const solByEx = /* @__PURE__ */ new Map();
     if (exIds.length > 0) {
-      const { data: sols } = await supabase.from("exercise_solutions").select("*").eq("status", "published").in("exercise_id", exIds).order("is_primary", { ascending: false });
+      const { data: sols, error: solsErr } = await supabase.from("exercise_solutions").select("*").eq("status", "published").in("exercise_id", exIds).order("is_primary", { ascending: false });
+      if (solsErr) {
+        return sendSupabaseError(res, solsErr, "\u062A\u0639\u0630\u0631 \u062C\u0644\u0628 \u0627\u0644\u062D\u0644\u0648\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A\u0629 \u0644\u0644\u0641\u0635\u0644.", "study-suite.solutions");
+      }
       for (const s of sols || []) {
         if (!solByEx.has(s.exercise_id)) {
           solByEx.set(s.exercise_id, {
@@ -30316,7 +30578,7 @@ curriculumRouter.get("/chapters/:chapterId/study-suite", async (req, res) => {
     const telegramUrl = jobsRaw.find(
       (j) => (!j.unit_id || j.unit_id === chapterRow.id) && typeof j.summary?.telegramUrl === "string"
     )?.summary?.telegramUrl || chunksRaw.find((c) => typeof c.metadata?.telegramUrl === "string")?.metadata?.telegramUrl || null;
-    const payload = {
+    const payload = normalizeQuizletStudyPayload({
       chapter: {
         id: chapterRow.id,
         textbook_id: chapterRow.textbook_id,
@@ -30329,13 +30591,13 @@ curriculumRouter.get("/chapters/:chapterId/study-suite", async (req, res) => {
       lessons,
       telegramUrl,
       chunks: regularChunks,
-      explanationLadder: exercises.filter((e) => e.track === "explanation").sort((a, b) => a.level - b.level || a.order_index - b.order_index),
+      explanationLadder: exercises.filter((e) => e.track === "explanation"),
       homeworkBank: exercises.filter((e) => e.track === "homework"),
       examBank: exercises.filter((e) => e.track === "exam"),
       ministerialBank: exercises.filter((e) => e.is_ministerial),
       commonMistakes,
       flashcards
-    };
+    });
     return res.json(payload);
   } catch (err) {
     return sendSupabaseError(res, err, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u062C\u0646\u0627\u062D \u0627\u0644\u062F\u0631\u0627\u0633\u0629 \u0627\u0644\u0630\u0643\u064A \u0644\u0644\u0641\u0635\u0644.", "study-suite");

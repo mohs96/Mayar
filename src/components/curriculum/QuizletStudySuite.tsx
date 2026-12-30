@@ -53,6 +53,7 @@ import type {
   QuizletExerciseItem,
   QuizletStudyPayload,
 } from '../../../shared/smartCurriculumTypes';
+import { normalizeQuizletStudyPayload } from '../../../shared/quizletCurriculumNormalizer';
 
 type StudyTab = 'solutions' | 'flashcards' | 'learn' | 'test' | 'match' | 'radar';
 
@@ -60,6 +61,7 @@ interface QuizletStudySuiteProps {
   chapterId: string;
   chapterTitle?: string;
   textbookId?: string;
+  initialPayload?: QuizletStudyPayload | null;
 }
 
 function difficultyBadge(diff: string) {
@@ -78,11 +80,17 @@ function shuffleArray<T>(arr: T[]): T[] {
   return copy;
 }
 
-export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: QuizletStudySuiteProps) {
+export function QuizletStudySuite({
+  chapterId,
+  chapterTitle,
+  textbookId,
+  initialPayload,
+}: QuizletStudySuiteProps) {
   const [activeTab, setActiveTab] = useState<StudyTab>('solutions');
   const [data, setData] = useState<QuizletStudyPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   // Solutions tab state (progressive step reveal)
   const [revealedSteps, setRevealedSteps] = useState<Record<string, number>>({});
@@ -212,6 +220,28 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
     setError(null);
     setOfflineNotice(null);
 
+    if (initialPayload) {
+      applyStudyPayload(
+        normalizeQuizletStudyPayload(initialPayload, {
+          id: chapterId,
+          title: chapterTitle || initialPayload.chapter?.title || 'الفصل الدراسي',
+          textbook_id: textbookId || initialPayload.chapter?.textbook_id || '',
+        }),
+        false
+      );
+      try {
+        const savedMastered = JSON.parse(localStorage.getItem(masteredStorageKey) || '[]');
+        if (Array.isArray(savedMastered)) setMasteredIds(savedMastered);
+        const savedBest = Number(localStorage.getItem(matchBestStorageKey) || '');
+        if (Number.isFinite(savedBest) && savedBest > 0) setMatchBestSec(savedBest);
+      } catch {
+        // ignore localStorage read failures
+      }
+      return () => {
+        alive = false;
+      };
+    }
+
     void getOfflineChapterPack(chapterId).then((pack) => {
       if (!alive || !pack) return;
       setOfflinePackMeta({ savedAtIso: pack.savedAtIso, approxBytes: pack.approxBytes });
@@ -222,7 +252,7 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
         const pack = await getOfflineChapterPack(chapterId);
         if (!alive) return;
         if (pack?.payload) {
-          applyStudyPayload(pack.payload as QuizletStudyPayload, true);
+          applyStudyPayload(normalizeQuizletStudyPayload(pack.payload as QuizletStudyPayload), true);
           return;
         }
         setError('أنت بدون إنترنت وهذا الفصل غير محفوظ للأوفلاين بعد.');
@@ -233,12 +263,12 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
       try {
         const res = await fetchChapterStudySuite(chapterId);
         if (!alive) return;
-        applyStudyPayload(res, false);
+        applyStudyPayload(normalizeQuizletStudyPayload(res), false);
       } catch (err: any) {
         const pack = await getOfflineChapterPack(chapterId);
         if (!alive) return;
         if (pack?.payload) {
-          applyStudyPayload(pack.payload as QuizletStudyPayload, true);
+          applyStudyPayload(normalizeQuizletStudyPayload(pack.payload as QuizletStudyPayload), true);
           return;
         }
         setError(err?.message || 'تعذر تحميل جناح الدراسة لهذا الفصل.');
@@ -260,7 +290,7 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
     return () => {
       alive = false;
     };
-  }, [chapterId]);
+  }, [chapterId, initialPayload, retryNonce]);
 
   const handleSaveChapterOffline = async () => {
     if (!data) return;
@@ -268,7 +298,7 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
     setOfflineNotice(null);
     try {
       const fresh =
-        isOnline ? await fetchChapterStudySuite(chapterId).catch(() => data) : data;
+        isOnline && !initialPayload ? await fetchChapterStudySuite(chapterId).catch(() => data) : data;
       const saved = await saveChapterPackOffline({
         chapterId,
         textbookId: textbookId || '',
@@ -579,8 +609,18 @@ export function QuizletStudySuite({ chapterId, chapterTitle, textbookId }: Quizl
 
   if (error || !data) {
     return (
-      <div className="rounded-2xl border border-[#E8D2CE] bg-white p-6 text-center text-sm text-[#6B628A]">
-        {error || 'لا يوجد محتوى منشور لهذا الفصل حالياً.'}
+      <div className="rounded-2xl border border-[#E8D2CE] bg-white p-6 text-center text-sm text-[#6B628A] space-y-3">
+        <p>{error || 'لا يوجد محتوى منشور لهذا الفصل حالياً.'}</p>
+        {!initialPayload && (
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4D3C82] text-white text-xs font-bold hover:bg-[#3F316D] transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            إعادة المحاولة
+          </button>
+        )}
       </div>
     );
   }

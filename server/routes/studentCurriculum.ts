@@ -1,5 +1,7 @@
 import express, { Response } from 'express';
 import { adminDb } from '../lib/firebaseAdmin';
+import { getSupabaseAdminClient } from '../lib/supabaseAdmin';
+import { INTERNAL_MEMORY_TITLE } from '../lib/learningMemory';
 import {
   AuthenticatedRequest,
   authenticateFirebaseUser,
@@ -9,6 +11,10 @@ import {
   IRAQI_MATH_CHAPTERS,
   type StructuredCurriculumTopic,
 } from '../../src/lib/curriculum/iraqiMathChapters';
+import {
+  matchChapterToSupabaseUnit,
+  type SupabaseChapterCandidate,
+} from '../../shared/quizletCurriculumNormalizer';
 import { QA_MEMORY_COLLECTION } from '../services/qaMemoryService';
 
 const TOPICS_COLLECTION = 'curriculum_structured_topics';
@@ -192,46 +198,180 @@ function normalizeArabicTokens(raw: string): Set<string> {
   );
 }
 
-studentCurriculumRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) => {
-  const uid = String(req.user?.uid || '');
-  if (!adminDb) {
-    return res.json({
-      chapters: IRAQI_MATH_CHAPTERS.map((ch) => ({
-        ...ch,
-        topicCount: 0,
-        completedTopicCount: 0,
-        solvedProblemsCount: 0,
-        ministerialProblemsCount: 0,
-        flashcardsCount: 0,
-        hasVideoCount: 0,
-        progressPercent: 0,
-        estimatedMastery: 0,
-        topicsPreview: [],
-      })),
-      progress: emptyProgress(),
-      summary: {
-        totalTopics: 0,
-        completedTopics: 0,
-        totalSolvedProblems: 0,
-        totalFlashcards: 0,
-        overallMastery: 0,
-        bookmarkedCount: 0,
-      },
-      dataSourceReady: false,
-    });
+interface PublishedSupabaseChapterIndex {
+  status: 'ready' | 'not_configured' | 'error';
+  candidates: SupabaseChapterCandidate[];
+  errorMessage?: string;
+}
+
+async function fetchPublishedSupabaseChapterIndex(): Promise<PublishedSupabaseChapterIndex> {
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    return { status: 'not_configured', candidates: [] };
   }
 
   try {
-    const [topicsSnap, progressSnap] = await Promise.all([
-      adminDb.collection(TOPICS_COLLECTION).get(),
-      uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null),
+    const [unitsRes, booksRes] = await Promise.all([
+      supabase
+        .from('textbook_units')
+        .select('id, textbook_id, parent_unit_id, unit_code, unit_type, title, summary, order_index, status')
+        .eq('status', 'published')
+        .order('order_index', { ascending: true }),
+      supabase
+        .from('textbooks')
+        .select('id, title, is_active, status'),
     ]);
 
-    const allTopics = topicsSnap.docs
-      .map((doc) => mapDocToTopic(doc.id, doc.data() || {}))
-      .sort((a, b) => a.order - b.order);
+    if (unitsRes.error) {
+      console.error('[StudentCurriculum] supabase units query failed:', unitsRes.error.message);
+      return {
+        status: 'error',
+        candidates: [],
+        errorMessage: 'تعذر جلب فصول الدراسة التفاعلية (Quizlet) من قاعدة البيانات.',
+      };
+    }
 
-    const progress = sanitizeProgress(progressSnap?.exists ? progressSnap.data() : undefined);
+    const activeBookTitles = new Map<string, string>();
+    if (!booksRes.error) {
+      for (const b of (booksRes.data || []) as Array<{ id: string; title: string; is_active?: boolean; status?: string }>) {
+        if (b.is_active !== false && b.status !== 'archived') {
+          activeBookTitles.set(b.id, b.title || '');
+        }
+      }
+    }
+
+    const allUnits = ((unitsRes.data || []) as Array<{
+      id: string;
+      textbook_id: string;
+      parent_unit_id: string | null;
+      unit_code: string | null;
+      unit_type: string;
+      title: string;
+      summary: string | null;
+      order_index: number | null;
+    }>).filter((u) => activeBookTitles.size === 0 || activeBookTitles.has(u.textbook_id));
+
+    const chapterUnits = allUnits.filter((u) => u.unit_type === 'chapter' || !u.parent_unit_id);
+    if (chapterUnits.length === 0) {
+      return { status: 'ready', candidates: [] };
+    }
+
+    // Build unit -> root chapter map so child lessons count toward their parent chapter
+    const unitParent = new Map<string, string | null>();
+    for (const u of allUnits) {
+      unitParent.set(u.id, u.parent_unit_id);
+    }
+    const chapterIdSet = new Set(chapterUnits.map((c) => c.id));
+    const resolveRootChapterId = (unitId: string | null | undefined): string | null => {
+      if (!unitId) return null;
+      let cur: string | null | undefined = unitId;
+      let guard = 0;
+      while (cur && guard < 10) {
+        if (chapterIdSet.has(cur)) return cur;
+        cur = unitParent.get(cur);
+        guard += 1;
+      }
+      return null;
+    };
+
+    const bookIds = Array.from(new Set(chapterUnits.map((c) => c.textbook_id)));
+    const [exRes, fcRes, chRes] = await Promise.all([
+      supabase
+        .from('exercises')
+        .select('id, unit_id, is_ministerial')
+        .in('textbook_id', bookIds)
+        .eq('status', 'published'),
+      supabase
+        .from('study_flashcards')
+        .select('id, unit_id')
+        .in('textbook_id', bookIds)
+        .eq('status', 'published'),
+      supabase
+        .from('source_chunks')
+        .select('id, unit_id, title')
+        .in('textbook_id', bookIds)
+        .eq('status', 'published')
+        .neq('title', INTERNAL_MEMORY_TITLE),
+    ]);
+
+    if (exRes.error || fcRes.error || chRes.error) {
+      console.error('[StudentCurriculum] supabase content counts failed:', {
+        exercises: exRes.error?.message,
+        flashcards: fcRes.error?.message,
+        chunks: chRes.error?.message,
+      });
+    }
+
+    const exCount = new Map<string, number>();
+    const minCount = new Map<string, number>();
+    const fcCount = new Map<string, number>();
+    const chunkCount = new Map<string, number>();
+
+    for (const e of (exRes.data || []) as Array<{ unit_id: string | null; is_ministerial?: boolean }>) {
+      const root = resolveRootChapterId(e.unit_id);
+      if (!root) continue;
+      exCount.set(root, (exCount.get(root) || 0) + 1);
+      if (e.is_ministerial) minCount.set(root, (minCount.get(root) || 0) + 1);
+    }
+    for (const f of (fcRes.data || []) as Array<{ unit_id: string | null }>) {
+      const root = resolveRootChapterId(f.unit_id);
+      if (!root) continue;
+      fcCount.set(root, (fcCount.get(root) || 0) + 1);
+    }
+    for (const c of (chRes.data || []) as Array<{ unit_id: string | null }>) {
+      const root = resolveRootChapterId(c.unit_id);
+      if (!root) continue;
+      chunkCount.set(root, (chunkCount.get(root) || 0) + 1);
+    }
+
+    const candidates: SupabaseChapterCandidate[] = chapterUnits.map((c) => ({
+      id: c.id,
+      textbook_id: c.textbook_id,
+      textbook_title: activeBookTitles.get(c.textbook_id) || null,
+      unit_code: c.unit_code || null,
+      title: c.title,
+      summary: c.summary || null,
+      order_index: c.order_index ?? 0,
+      exercise_count: exCount.get(c.id) || 0,
+      ministerial_count: minCount.get(c.id) || 0,
+      flashcards_count: fcCount.get(c.id) || 0,
+      chunks_count: chunkCount.get(c.id) || 0,
+    }));
+
+    return { status: 'ready', candidates };
+  } catch (err: any) {
+    console.error('[StudentCurriculum] supabase index exception:', err?.message || err);
+    return {
+      status: 'error',
+      candidates: [],
+      errorMessage: 'تعذر الاتصال بفصول الدراسة التفاعلية حالياً.',
+    };
+  }
+}
+
+studentCurriculumRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) => {
+  const uid = String(req.user?.uid || '');
+
+  try {
+    const [firestoreResult, supaIndex] = await Promise.all([
+      adminDb
+        ? Promise.all([
+            adminDb.collection(TOPICS_COLLECTION).get(),
+            uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null),
+          ])
+        : Promise.resolve(null),
+      fetchPublishedSupabaseChapterIndex(),
+    ]);
+
+    const allTopics = firestoreResult
+      ? firestoreResult[0].docs
+          .map((doc) => mapDocToTopic(doc.id, doc.data() || {}))
+          .sort((a, b) => a.order - b.order)
+      : [];
+
+    const progress = sanitizeProgress(
+      firestoreResult && firestoreResult[1]?.exists ? firestoreResult[1].data() : undefined
+    );
 
     let totalTopics = 0;
     let completedTopics = 0;
@@ -260,22 +400,38 @@ studentCurriculumRouter.get('/overview', async (req: AuthenticatedRequest, res: 
             )
           : 0;
 
+      const matchedSupa = matchChapterToSupabaseUnit(ch, supaIndex.candidates);
+      const studyExerciseCount = matchedSupa?.exercise_count || 0;
+      const studyMinisterialCount = matchedSupa?.ministerial_count || 0;
+      const studyFlashcardsCount = matchedSupa?.flashcards_count || 0;
+      const studyChunksCount = matchedSupa?.chunks_count || 0;
+      const hasQuizletSuite = Boolean(
+        matchedSupa && (studyExerciseCount > 0 || studyFlashcardsCount > 0 || studyChunksCount > 0)
+      );
+
       totalTopics += chTopics.length;
       completedTopics += chCompleted;
-      totalSolvedProblems += chSolved;
-      totalFlashcards += chFlashcards;
+      totalSolvedProblems += Math.max(chSolved, studyExerciseCount);
+      totalFlashcards += Math.max(chFlashcards, studyFlashcardsCount);
       masterySum += estimatedMastery * chTopics.length;
 
       return {
         ...ch,
         topicCount: chTopics.length,
         completedTopicCount: chCompleted,
-        solvedProblemsCount: chSolved,
-        ministerialProblemsCount: chMinisterial,
-        flashcardsCount: chFlashcards,
+        solvedProblemsCount: Math.max(chSolved, studyExerciseCount),
+        ministerialProblemsCount: Math.max(chMinisterial, studyMinisterialCount),
+        flashcardsCount: Math.max(chFlashcards, studyFlashcardsCount),
         hasVideoCount: chVideos,
         progressPercent,
         estimatedMastery,
+        linkedStudyChapterId: matchedSupa?.id || null,
+        linkedTextbookId: matchedSupa?.textbook_id || null,
+        linkedTextbookTitle: matchedSupa?.textbook_title || null,
+        hasQuizletSuite,
+        studyExerciseCount,
+        studyFlashcardsCount,
+        studyChunksCount,
         topicsPreview: chTopics.slice(0, 4).map((t) => ({
           id: t.id,
           title: t.title,
@@ -299,7 +455,9 @@ studentCurriculumRouter.get('/overview', async (req: AuthenticatedRequest, res: 
         overallMastery,
         bookmarkedCount: progress.bookmarkedTopicIds.length,
       },
-      dataSourceReady: true,
+      dataSourceReady: Boolean(adminDb) || supaIndex.status === 'ready',
+      supabaseStatus: supaIndex.status,
+      studyDataWarning: supaIndex.errorMessage || null,
     });
   } catch (err) {
     console.error('[StudentCurriculum GET /overview] error:', err);
@@ -315,35 +473,54 @@ studentCurriculumRouter.get('/chapters/:chapterId', async (req: AuthenticatedReq
   }
 
   const uid = String(req.user?.uid || '');
-  if (!adminDb) {
-    return res.json({
-      chapter,
-      topics: [],
-      progress: emptyProgress(),
-      dataSourceReady: false,
-    });
-  }
 
   try {
-    const [topicsSnap, progressSnap] = await Promise.all([
-      adminDb.collection(TOPICS_COLLECTION).where('chapterId', '==', chapter.id).get(),
-      uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null),
+    const [firestoreResult, supaIndex] = await Promise.all([
+      adminDb
+        ? Promise.all([
+            adminDb.collection(TOPICS_COLLECTION).where('chapterId', '==', chapter.id).get(),
+            uid ? adminDb.collection(PROGRESS_COLLECTION).doc(uid).get() : Promise.resolve(null),
+          ])
+        : Promise.resolve(null),
+      fetchPublishedSupabaseChapterIndex(),
     ]);
 
-    const topics = topicsSnap.docs
-      .map((doc) => mapDocToTopic(doc.id, doc.data() || {}))
-      .sort((a, b) => {
-        if (a.order !== b.order) return a.order - b.order;
-        return (a.createdAt || '').localeCompare(b.createdAt || '');
-      });
+    const topics = firestoreResult
+      ? firestoreResult[0].docs
+          .map((doc) => mapDocToTopic(doc.id, doc.data() || {}))
+          .sort((a, b) => {
+            if (a.order !== b.order) return a.order - b.order;
+            return (a.createdAt || '').localeCompare(b.createdAt || '');
+          })
+      : [];
 
-    const progress = sanitizeProgress(progressSnap?.exists ? progressSnap.data() : undefined);
+    const progress = sanitizeProgress(
+      firestoreResult && firestoreResult[1]?.exists ? firestoreResult[1].data() : undefined
+    );
+
+    const matchedSupa = matchChapterToSupabaseUnit(chapter, supaIndex.candidates);
+    const hasSupaContent = Boolean(
+      matchedSupa &&
+        ((matchedSupa.exercise_count || 0) > 0 ||
+          (matchedSupa.flashcards_count || 0) > 0 ||
+          (matchedSupa.chunks_count || 0) > 0)
+    );
 
     return res.json({
       chapter,
       topics,
       progress,
-      dataSourceReady: true,
+      dataSourceReady: Boolean(adminDb) || supaIndex.status === 'ready',
+      linkedStudyChapterId: hasSupaContent && matchedSupa ? matchedSupa.id : null,
+      linkedTextbookId: hasSupaContent && matchedSupa ? matchedSupa.textbook_id : null,
+      linkedTextbookTitle: hasSupaContent && matchedSupa ? matchedSupa.textbook_title || null : null,
+      supabaseStatus:
+        supaIndex.status === 'ready'
+          ? hasSupaContent
+            ? 'ready'
+            : 'missing'
+          : supaIndex.status,
+      supabaseError: supaIndex.errorMessage || null,
     });
   } catch (err) {
     console.error('[StudentCurriculum GET /chapters/:chapterId] error:', err);

@@ -48,6 +48,7 @@ import type {
   SmartPurposeTrack,
   SmartQuestionOrigin,
 } from '../../shared/smartCurriculumTypes';
+import { normalizeQuizletStudyPayload } from '../../shared/quizletCurriculumNormalizer';
 
 export const curriculumRouter = express.Router();
 
@@ -2014,12 +2015,16 @@ curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
       });
     }
 
-    const { data: allUnitsRaw } = await supabase
+    const { data: allUnitsRaw, error: allUnitsErr } = await supabase
       .from('textbook_units')
       .select('id, parent_unit_id, unit_code, unit_type, title, summary, page_start, page_end, order_index, status')
       .eq('textbook_id', chapterRow.textbook_id)
       .eq('status', 'published')
       .order('order_index', { ascending: true });
+
+    if (allUnitsErr) {
+      return sendSupabaseError(res, allUnitsErr, 'تعذر جلب وحدات ودروس الفصل.', 'study-suite.units');
+    }
 
     const allUnits: any[] = allUnitsRaw || [];
     const scopeIds = new Set<string>([chapterRow.id]);
@@ -2079,6 +2084,19 @@ curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
         .limit(10),
     ]);
 
+    if (chunksRes.error) {
+      return sendSupabaseError(res, chunksRes.error, 'تعذر جلب شروحات وملخصات الفصل.', 'study-suite.chunks');
+    }
+    if (exercisesRes.error) {
+      return sendSupabaseError(res, exercisesRes.error, 'تعذر جلب تمارين وأسئلة الفصل.', 'study-suite.exercises');
+    }
+    if (flashcardsRes.error) {
+      return sendSupabaseError(res, flashcardsRes.error, 'تعذر جلب البطاقات التعليمية للفصل.', 'study-suite.flashcards');
+    }
+    if (jobsRes.error) {
+      console.warn('[study-suite.jobs] optional telegramUrl lookup failed:', jobsRes.error.message);
+    }
+
     const chunksRaw: any[] = chunksRes.data || [];
     const exercisesRaw: any[] = exercisesRes.data || [];
     const flashcardsRaw: any[] = flashcardsRes.data || [];
@@ -2087,12 +2105,15 @@ curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
     const exIds = exercisesRaw.map((e) => e.id);
     const solByEx = new Map<string, QuizletSolutionRecord>();
     if (exIds.length > 0) {
-      const { data: sols } = await supabase
+      const { data: sols, error: solsErr } = await supabase
         .from('exercise_solutions')
         .select('*')
         .eq('status', 'published')
         .in('exercise_id', exIds)
         .order('is_primary', { ascending: false });
+      if (solsErr) {
+        return sendSupabaseError(res, solsErr, 'تعذر جلب الحلول النموذجية للفصل.', 'study-suite.solutions');
+      }
       for (const s of sols || []) {
         if (!solByEx.has(s.exercise_id)) {
           solByEx.set(s.exercise_id, {
@@ -2231,7 +2252,7 @@ curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
       chunksRaw.find((c) => typeof c.metadata?.telegramUrl === 'string')?.metadata?.telegramUrl ||
       null;
 
-    const payload: QuizletStudyPayload = {
+    const payload: QuizletStudyPayload = normalizeQuizletStudyPayload({
       chapter: {
         id: chapterRow.id,
         textbook_id: chapterRow.textbook_id,
@@ -2244,15 +2265,13 @@ curriculumRouter.get('/chapters/:chapterId/study-suite', async (req, res) => {
       lessons,
       telegramUrl,
       chunks: regularChunks,
-      explanationLadder: exercises
-        .filter((e) => e.track === 'explanation')
-        .sort((a, b) => a.level - b.level || a.order_index - b.order_index),
+      explanationLadder: exercises.filter((e) => e.track === 'explanation'),
       homeworkBank: exercises.filter((e) => e.track === 'homework'),
       examBank: exercises.filter((e) => e.track === 'exam'),
       ministerialBank: exercises.filter((e) => e.is_ministerial),
       commonMistakes,
       flashcards,
-    };
+    });
 
     return res.json(payload);
   } catch (err) {

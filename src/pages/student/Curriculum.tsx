@@ -23,6 +23,7 @@ export function Curriculum() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,7 +43,7 @@ export function Curriculum() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadNonce]);
 
   const chapters = useMemo(() => {
     if (overview?.chapters?.length) return overview.chapters;
@@ -56,6 +57,12 @@ export function Curriculum() {
       hasVideoCount: 0,
       progressPercent: 0,
       estimatedMastery: 0,
+      linkedStudyChapterId: null,
+      linkedTextbookId: null,
+      hasQuizletSuite: false,
+      studyExerciseCount: 0,
+      studyFlashcardsCount: 0,
+      studyChunksCount: 0,
       topicsPreview: [],
     }));
   }, [overview]);
@@ -173,8 +180,28 @@ export function Curriculum() {
         </div>
 
         {errorMsg && (
-          <div className="rounded-2xl bg-[#F0B775]/18 border border-[#F0B775]/45 px-5 py-3 text-sm text-[#5C3408]">
-            {errorMsg}
+          <div className="rounded-2xl bg-[#F0B775]/18 border border-[#F0B775]/45 px-5 py-3 text-sm text-[#5C3408] flex flex-wrap items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#4D3C82] text-white text-xs font-bold hover:bg-[#3F316D] transition-colors cursor-pointer"
+            >
+              إعادة المحاولة
+            </button>
+          </div>
+        )}
+
+        {!errorMsg && overview?.studyDataWarning && (
+          <div className="rounded-2xl bg-[#F0B775]/18 border border-[#F0B775]/45 px-5 py-3 text-sm text-[#5C3408] flex flex-wrap items-center justify-between gap-3">
+            <span>{overview.studyDataWarning}</span>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#4D3C82] text-white text-xs font-bold hover:bg-[#3F316D] transition-colors cursor-pointer"
+            >
+              تحديث
+            </button>
           </div>
         )}
 
@@ -189,7 +216,8 @@ export function Curriculum() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 sm:gap-6">
             {filteredChapters.map((chapter) => {
-              const hasContent = chapter.topicCount > 0;
+              const hasQuizlet = Boolean(chapter.hasQuizletSuite);
+              const hasContent = chapter.topicCount > 0 || hasQuizlet;
               return (
                 <Link
                   key={chapter.id}
@@ -231,7 +259,11 @@ export function Curriculum() {
                         الدروس
                       </span>
                       <p className="font-bold text-[#2A2048] tabular-nums">
-                        {hasContent ? `${chapter.completedTopicCount}/${chapter.topicCount}` : 'قيد الإعداد'}
+                        {chapter.topicCount > 0
+                          ? `${chapter.completedTopicCount}/${chapter.topicCount}`
+                          : hasQuizlet
+                          ? 'تفاعلي'
+                          : 'قيد الإعداد'}
                       </p>
                     </div>
                     <div className="space-y-0.5">
@@ -255,7 +287,13 @@ export function Curriculum() {
                   </div>
 
                   <div className="flex items-center justify-between text-xs font-bold text-[#4D3C82] pt-1">
-                    <span>{hasContent ? 'فتح مساحة الفصل' : 'استكشاف الفصل'}</span>
+                    <span>
+                      {hasQuizlet
+                        ? 'فتح الشرح التفاعلي (Quizlet)'
+                        : chapter.topicCount > 0
+                        ? 'فتح مساحة الفصل'
+                        : 'استكشاف الفصل'}
+                    </span>
                     <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
                   </div>
                 </Link>

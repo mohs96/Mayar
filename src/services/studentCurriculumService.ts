@@ -37,6 +37,13 @@ export interface StudentChapterOverview extends IraqiMathChapterSeed {
   hasVideoCount: number;
   progressPercent: number;
   estimatedMastery: number;
+  linkedStudyChapterId?: string | null;
+  linkedTextbookId?: string | null;
+  linkedTextbookTitle?: string | null;
+  hasQuizletSuite?: boolean;
+  studyExerciseCount?: number;
+  studyFlashcardsCount?: number;
+  studyChunksCount?: number;
   topicsPreview: ChapterTopicPreview[];
 }
 
@@ -52,6 +59,8 @@ export interface StudentCurriculumOverviewResponse {
     bookmarkedCount: number;
   };
   dataSourceReady: boolean;
+  supabaseStatus?: 'ready' | 'not_configured' | 'error';
+  studyDataWarning?: string | null;
 }
 
 export interface StudentChapterDetailResponse {
@@ -59,6 +68,11 @@ export interface StudentChapterDetailResponse {
   topics: StructuredCurriculumTopic[];
   progress: StudentCurriculumProgressState;
   dataSourceReady: boolean;
+  linkedStudyChapterId?: string | null;
+  linkedTextbookId?: string | null;
+  linkedTextbookTitle?: string | null;
+  supabaseStatus?: 'ready' | 'missing' | 'not_configured' | 'error';
+  supabaseError?: string | null;
 }
 
 export interface StudentPublicQaItem {
