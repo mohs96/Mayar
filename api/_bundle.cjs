@@ -98,7 +98,575 @@ var init_errorTelemetry = __esm({
   }
 });
 
+// server/lib/documentTextExtractor.ts
+var documentTextExtractor_exports = {};
+__export(documentTextExtractor_exports, {
+  DEFAULT_MAX_DOCUMENT_BYTES: () => DEFAULT_MAX_DOCUMENT_BYTES,
+  DEFAULT_MAX_EXTRACTED_TEXT_CHARS: () => DEFAULT_MAX_EXTRACTED_TEXT_CHARS,
+  DOCX_MIME_TYPE: () => DOCX_MIME_TYPE,
+  DocumentExtractionError: () => DocumentExtractionError,
+  LEGACY_DOC_MIME_TYPE: () => LEGACY_DOC_MIME_TYPE,
+  MIN_MEANINGFUL_TEXT_CHARS: () => MIN_MEANINGFUL_TEXT_CHARS,
+  PDF_MIME_TYPE: () => PDF_MIME_TYPE,
+  base64ToDocumentBuffer: () => base64ToDocumentBuffer,
+  createLegacyDocError: () => createLegacyDocError,
+  createScannedPdfError: () => createScannedPdfError,
+  extractDocumentText: () => extractDocumentText,
+  extractDocxTextFromBuffer: () => extractDocxTextFromBuffer,
+  extractPdfTextFromBuffer: () => extractPdfTextFromBuffer,
+  hasOle2Header: () => hasOle2Header,
+  hasPdfHeader: () => hasPdfHeader,
+  hasZipHeader: () => hasZipHeader,
+  isDocxMimeOrName: () => isDocxMimeOrName,
+  isLegacyDocMimeOrName: () => isLegacyDocMimeOrName,
+  isMeaningfulText: () => isMeaningfulText,
+  isPdfMimeOrName: () => isPdfMimeOrName,
+  normalizeExtractedText: () => normalizeExtractedText,
+  stripDocumentDataUrlPrefix: () => stripDocumentDataUrlPrefix
+});
+function createScannedPdfError() {
+  return new DocumentExtractionError({
+    code: "AI_PDF_SCANNED_NO_TEXT",
+    status: 422,
+    message: "\u0647\u0630\u0627 \u0645\u0644\u0641 PDF \u0645\u0635\u0648\u0651\u0631 (\u0635\u0641\u062D\u0627\u062A \u0628\u062F\u0648\u0646 \u0646\u0635 \u0642\u0627\u0628\u0644 \u0644\u0644\u0646\u0633\u062E). \u064A\u0631\u062C\u0649 \u0631\u0641\u0639 \u0645\u0644\u0641 PDF \u0646\u0635\u064A \u0623\u0648 \u0645\u0644\u0641 Word (.docx)\u060C \u0623\u0648 \u0644\u0635\u0642 \u0627\u0644\u0646\u0635 \u0645\u0628\u0627\u0634\u0631\u0629.",
+    detail: "PDF contains no extractable text layer and no vision model is configured."
+  });
+}
+function createLegacyDocError() {
+  return new DocumentExtractionError({
+    code: "AI_DOC_LEGACY_UNSUPPORTED",
+    status: 422,
+    message: "\u0635\u064A\u063A\u0629 Word \u0627\u0644\u0642\u062F\u064A\u0645\u0629 (.doc) \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629\u061B \u064A\u0631\u062C\u0649 \u062D\u0641\u0638 \u0627\u0644\u0645\u0644\u0641 \u0628\u0635\u064A\u063A\u0629 .docx \u0623\u0648 .pdf \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0631\u0641\u0639.",
+    detail: "Legacy binary .doc format is unsupported; please save as .docx."
+  });
+}
+function stripDocumentDataUrlPrefix(raw) {
+  const s = String(raw || "").trim();
+  const idx = s.indexOf("base64,");
+  if (idx >= 0) return s.slice(idx + 7).replace(/\s+/g, "");
+  return s.replace(/\s+/g, "");
+}
+function base64ToDocumentBuffer(base64Data, maxBytes = DEFAULT_MAX_DOCUMENT_BYTES) {
+  const clean = stripDocumentDataUrlPrefix(base64Data);
+  if (!clean) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642 \u0641\u0627\u0631\u063A \u0623\u0648 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D.",
+      detail: "Empty base64 document payload."
+    });
+  }
+  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+  const estBytes = Math.max(0, Math.floor(clean.length * 3 / 4) - padding);
+  if (estBytes > maxBytes) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_TOO_LARGE",
+      status: 413,
+      message: `\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0627\u0644\u0645\u0633\u0645\u0648\u062D (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+      detail: `Estimated document size ${estBytes} bytes exceeds limit ${maxBytes} bytes.`
+    });
+  }
+  return Buffer.from(clean, "base64");
+}
+function getFileExtension(filename) {
+  const s = String(filename || "").trim().toLowerCase();
+  const dot = s.lastIndexOf(".");
+  return dot >= 0 ? s.slice(dot) : "";
+}
+function isLegacyDocMimeOrName(mimeType, filename) {
+  const mime = String(mimeType || "").trim().toLowerCase();
+  const ext = getFileExtension(filename);
+  return mime === LEGACY_DOC_MIME_TYPE || mime === "application/x-msword" || ext === ".doc";
+}
+function isDocxMimeOrName(mimeType, filename) {
+  const mime = String(mimeType || "").trim().toLowerCase();
+  const ext = getFileExtension(filename);
+  return mime === DOCX_MIME_TYPE || ext === ".docx";
+}
+function isPdfMimeOrName(mimeType, filename) {
+  const mime = String(mimeType || "").trim().toLowerCase();
+  const ext = getFileExtension(filename);
+  return mime === PDF_MIME_TYPE || mime === "application/x-pdf" || ext === ".pdf";
+}
+function hasOle2Header(buffer) {
+  return buffer.length >= OLE2_MAGIC.length && buffer.subarray(0, OLE2_MAGIC.length).equals(OLE2_MAGIC);
+}
+function hasPdfHeader(buffer) {
+  const head = buffer.subarray(0, Math.min(buffer.length, 1024));
+  return head.indexOf(PDF_MAGIC) >= 0;
+}
+function hasZipHeader(buffer) {
+  if (buffer.length < 4) return false;
+  const head = buffer.subarray(0, 4);
+  return head.equals(ZIP_LOCAL_MAGIC) || head.equals(ZIP_EMPTY_MAGIC) || head.equals(ZIP_SPANNED_MAGIC);
+}
+function normalizeExtractedText(raw, maxChars = DEFAULT_MAX_EXTRACTED_TEXT_CHARS) {
+  const cleaned = String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\u0000/g, "").replace(/[ \t\f\v]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (cleaned.length > maxChars) {
+    return cleaned.slice(0, maxChars).trim();
+  }
+  return cleaned;
+}
+function isMeaningfulText(text) {
+  const nonWs = String(text || "").replace(/\s+/g, "");
+  return nonWs.length >= MIN_MEANINGFUL_TEXT_CHARS;
+}
+function decodeXmlEntities(input) {
+  return input.replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+    const code = Number.parseInt(hex, 16);
+    return Number.isFinite(code) && code > 0 && code <= 1114111 ? String.fromCodePoint(code) : "";
+  }).replace(/&#(\d+);/g, (_m, dec) => {
+    const code = Number.parseInt(dec, 10);
+    return Number.isFinite(code) && code > 0 && code <= 1114111 ? String.fromCodePoint(code) : "";
+  }).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function extractTextFromWordXml(xml) {
+  if (!xml) return "";
+  const textifyInline = (fragment) => {
+    const withBreaks = fragment.replace(/<w:tab(?:\s[^>]*)?\/>/gi, "	").replace(/<w:(?:br|cr)(?:\s[^>]*)?\/>/gi, "\n").replace(/<w:noBreakHyphen(?:\s[^>]*)?\/>/gi, "-");
+    const parts = [];
+    const tokenRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<m:t(?:\s[^>]*)?>([\s\S]*?)<\/m:t>|\n|\t/gi;
+    let m;
+    while ((m = tokenRe.exec(withBreaks)) !== null) {
+      if (m[0] === "\n") {
+        parts.push("\n");
+      } else if (m[0] === "	") {
+        parts.push("	");
+      } else if (typeof m[1] === "string") {
+        parts.push(decodeXmlEntities(m[1]));
+      } else if (typeof m[2] === "string") {
+        parts.push(decodeXmlEntities(m[2]));
+      }
+    }
+    return parts.join("").replace(/[ \t]+/g, " ").trim();
+  };
+  const blocks = [];
+  const tableTokenPrefix = "__MIYAR_DOCX_TBL_";
+  const tables = [];
+  const withoutTables = xml.replace(/<w:tbl\b[^>]*>([\s\S]*?)<\/w:tbl>/gi, (_tblMatch, tblBody) => {
+    const rowLines = [];
+    const rowRe = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/gi;
+    let rowMatch;
+    while ((rowMatch = rowRe.exec(tblBody)) !== null) {
+      const cells = [];
+      const cellRe = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/gi;
+      let cellMatch;
+      while ((cellMatch = cellRe.exec(rowMatch[1])) !== null) {
+        const pLines = [];
+        const pRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+        let pMatch2;
+        while ((pMatch2 = pRe.exec(cellMatch[1])) !== null) {
+          const line = textifyInline(pMatch2[1]);
+          if (line) pLines.push(line);
+        }
+        cells.push(pLines.join(" "));
+      }
+      const rowText = cells.filter(Boolean).join(" | ").trim();
+      if (rowText) rowLines.push(rowText);
+    }
+    const idx = tables.length;
+    tables.push(rowLines.join("\n"));
+    return `<w:p><w:r><w:t>${tableTokenPrefix}${idx}__</w:t></w:r></w:p>`;
+  });
+  const paraRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+  let pMatch;
+  while ((pMatch = paraRe.exec(withoutTables)) !== null) {
+    const line = textifyInline(pMatch[1]);
+    if (!line) continue;
+    const tblPlaceholder = /^__MIYAR_DOCX_TBL_(\d+)__$/.exec(line);
+    if (tblPlaceholder) {
+      const tblText = tables[Number(tblPlaceholder[1])];
+      if (tblText) blocks.push(tblText);
+    } else {
+      blocks.push(line);
+    }
+  }
+  return normalizeExtractedText(blocks.join("\n\n"));
+}
+function readZipXmlEntries(buffer, targetFilter) {
+  const result = /* @__PURE__ */ new Map();
+  const minEocdSize = 22;
+  const maxCommentSize = 65535;
+  const searchStart = Math.max(0, buffer.length - minEocdSize - maxCommentSize);
+  let eocdOffset = -1;
+  for (let i = buffer.length - minEocdSize; i >= searchStart; i--) {
+    if (buffer.readUInt32LE(i) === 101010256) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0645\u0644\u0641 Word (.docx) \u062A\u0627\u0644\u0641 \u0623\u0648 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644.",
+      detail: "ZIP End-of-Central-Directory signature not found."
+    });
+  }
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const centralDirOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_TOO_LARGE",
+      status: 413,
+      message: "\u0645\u0644\u0641 Word (.docx) \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0639\u062F\u062F \u063A\u064A\u0631 \u0622\u0645\u0646 \u0645\u0646 \u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0627\u0644\u062F\u0627\u062E\u0644\u064A\u0629.",
+      detail: `ZIP entry count ${totalEntries} exceeds safety cap ${MAX_ZIP_ENTRIES}.`
+    });
+  }
+  const entries = [];
+  let cursor = centralDirOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== 33639248) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_INVALID",
+        status: 400,
+        message: "\u0628\u0646\u064A\u0629 \u0645\u0644\u0641 Word (.docx) \u0627\u0644\u062F\u0627\u062E\u0644\u064A\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629.",
+        detail: `Invalid ZIP central directory header at offset ${cursor}.`
+      });
+    }
+    const compressionMethod = buffer.readUInt16LE(cursor + 10);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const fileNameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+    const nameEnd = cursor + 46 + fileNameLen;
+    if (nameEnd > buffer.length) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_INVALID",
+        status: 400,
+        message: "\u0628\u0646\u064A\u0629 \u0645\u0644\u0641 Word (.docx) \u0627\u0644\u062F\u0627\u062E\u0644\u064A\u0629 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629.",
+        detail: "Truncated ZIP entry filename."
+      });
+    }
+    const name = buffer.subarray(cursor + 46, nameEnd).toString("utf8");
+    entries.push({
+      name,
+      compressionMethod,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset
+    });
+    cursor = nameEnd + extraLen + commentLen;
+  }
+  let totalUnzipped = 0;
+  for (const entry of entries) {
+    if (!targetFilter(entry.name)) continue;
+    if (entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_TOO_LARGE",
+        status: 413,
+        message: "\u0645\u062D\u062A\u0648\u0649 \u0645\u0633\u062A\u0646\u062F Word (.docx) \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0627\u0644\u0622\u0645\u0646 \u0644\u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C.",
+        detail: `Entry ${entry.name} uncompressed size ${entry.uncompressedSize} exceeds ${MAX_ZIP_ENTRY_BYTES}.`
+      });
+    }
+    const lh = entry.localHeaderOffset;
+    if (lh + 30 > buffer.length || buffer.readUInt32LE(lh) !== 67324752) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_INVALID",
+        status: 400,
+        message: "\u062A\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0642\u0633\u0645 \u062F\u0627\u062E\u0644\u064A \u0641\u064A \u0645\u0644\u0641 Word (.docx).",
+        detail: `Invalid local file header for ${entry.name}.`
+      });
+    }
+    const localNameLen = buffer.readUInt16LE(lh + 26);
+    const localExtraLen = buffer.readUInt16LE(lh + 28);
+    const dataStart = lh + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + entry.compressedSize;
+    if (dataEnd > buffer.length) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_INVALID",
+        status: 400,
+        message: "\u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0644\u0641 Word (.docx) \u0645\u0628\u062A\u0648\u0631\u0629 \u0623\u0648 \u062A\u0627\u0644\u0641\u0629.",
+        detail: `Truncated compressed payload for ${entry.name}.`
+      });
+    }
+    const compressedSlice = buffer.subarray(dataStart, dataEnd);
+    let unzipped;
+    if (entry.compressionMethod === 0) {
+      unzipped = compressedSlice;
+    } else if (entry.compressionMethod === 8) {
+      try {
+        unzipped = import_node_zlib.default.inflateRawSync(compressedSlice, {
+          maxOutputLength: MAX_ZIP_ENTRY_BYTES
+        });
+      } catch (err) {
+        const isRange = err?.code === "ERR_BUFFER_TOO_LARGE";
+        throw new DocumentExtractionError({
+          code: isRange ? "AI_DOCUMENT_TOO_LARGE" : "AI_DOCUMENT_INVALID",
+          status: isRange ? 413 : 400,
+          message: isRange ? "\u062D\u062C\u0645 \u0645\u062D\u062A\u0648\u0649 Word (.docx) \u0628\u0639\u062F \u0641\u0643 \u0627\u0644\u0636\u063A\u0637 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0622\u0645\u0646." : "\u062A\u0639\u0630\u0631 \u0641\u0643 \u0636\u063A\u0637 \u0645\u0633\u062A\u0646\u062F Word (.docx).",
+          detail: `inflateRawSync failed for ${entry.name}: ${String(err?.message || err)}`
+        });
+      }
+    } else {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_INVALID",
+        status: 400,
+        message: "\u0637\u0631\u064A\u0642\u0629 \u0636\u063A\u0637 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u062F\u0627\u062E\u0644 \u0645\u0644\u0641 Word (.docx).",
+        detail: `Unsupported ZIP compression method ${entry.compressionMethod} for ${entry.name}.`
+      });
+    }
+    totalUnzipped += unzipped.byteLength;
+    if (totalUnzipped > MAX_TOTAL_UNZIPPED_XML_BYTES) {
+      throw new DocumentExtractionError({
+        code: "AI_DOCUMENT_TOO_LARGE",
+        status: 413,
+        message: "\u0625\u062C\u0645\u0627\u0644\u064A \u062D\u062C\u0645 \u0646\u0635\u0648\u0635 \u0645\u0644\u0641 Word (.docx) \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0627\u0644\u0622\u0645\u0646.",
+        detail: `Total extracted XML size exceeds ${MAX_TOTAL_UNZIPPED_XML_BYTES} bytes.`
+      });
+    }
+    result.set(entry.name, unzipped.toString("utf8"));
+  }
+  return result;
+}
+async function extractPdfTextFromBuffer(buffer, options) {
+  if (!hasPdfHeader(buffer)) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0644\u064A\u0633 \u0645\u0644\u0641 PDF \u0635\u0627\u0644\u062D\u0627\u064B (\u062A\u0631\u0648\u064A\u0633\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0637\u0627\u0628\u0642\u0629).",
+      detail: "Missing %PDF header signature."
+    });
+  }
+  const maxPages = options?.maxPages ?? 40;
+  const maxChars = options?.maxChars ?? DEFAULT_MAX_EXTRACTED_TEXT_CHARS;
+  let doc = null;
+  let loadingTask = null;
+  try {
+    const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(buffer),
+      useWorkerFetch: false,
+      isEvalSupported: false,
+      disableFontFace: true
+    });
+    doc = await loadingTask.promise;
+    const actualPages = Number(doc.numPages || 0);
+    if (actualPages <= 0) {
+      return {
+        format: "pdf",
+        text: "",
+        pageCount: 0,
+        pages: [],
+        isEmptyText: true
+      };
+    }
+    const pageIndices = [];
+    if (options?.sampleLarge && actualPages > maxPages) {
+      const frontCount = Math.min(actualPages, 15);
+      for (let i = 1; i <= frontCount; i++) pageIndices.push(i);
+      const remainingSlots = Math.max(1, maxPages - frontCount);
+      const step = Math.max(1, Math.floor((actualPages - frontCount) / remainingSlots));
+      for (let p = frontCount + 1; p <= actualPages && pageIndices.length < maxPages; p += step) {
+        pageIndices.push(p);
+      }
+    } else {
+      const limit = Math.min(actualPages, maxPages);
+      for (let p = 1; p <= limit; p++) pageIndices.push(p);
+    }
+    const pages = [];
+    const formattedParts = [];
+    for (const pageNum of pageIndices) {
+      const page = await doc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const pageText = (textContent?.items || []).map((item) => {
+        const str = typeof item?.str === "string" ? item.str : "";
+        return item?.hasEOL ? `${str}
+` : `${str} `;
+      }).join("");
+      const cleanPage = normalizeExtractedText(pageText, options?.sampleLarge ? 2e3 : 12e3);
+      if (cleanPage) {
+        pages.push({ pageNumber: pageNum, text: cleanPage });
+        formattedParts.push(`[\u0635\u0641\u062D\u0629 ${pageNum}]: ${cleanPage}`);
+      }
+    }
+    const combinedText = normalizeExtractedText(formattedParts.join("\n\n"), maxChars);
+    return {
+      format: "pdf",
+      text: combinedText,
+      pageCount: actualPages,
+      pages,
+      isEmptyText: !isMeaningfulText(pages.map((p) => p.text).join(" "))
+    };
+  } catch (err) {
+    if (err instanceof DocumentExtractionError) throw err;
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u062A\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0645\u0644\u0641 PDF. \u062A\u0623\u0643\u062F \u0645\u0646 \u0623\u0646 \u0627\u0644\u0645\u0644\u0641 \u0633\u0644\u064A\u0645 \u0648\u063A\u064A\u0631 \u0645\u062D\u0645\u064A \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631.",
+      detail: `pdfjs extraction failed: ${String(err?.message || err).slice(0, 240)}`
+    });
+  } finally {
+    if (doc) await doc.cleanup().catch(() => {
+    });
+    if (loadingTask) await loadingTask.destroy().catch(() => {
+    });
+  }
+}
+function extractDocxTextFromBuffer(buffer, options) {
+  if (!hasZipHeader(buffer)) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0644\u064A\u0633 \u0645\u0633\u062A\u0646\u062F Word (.docx) \u0635\u0627\u0644\u062D\u0627\u064B.",
+      detail: "Missing ZIP (PK) magic signature for OOXML .docx container."
+    });
+  }
+  const xmlEntries = readZipXmlEntries(
+    buffer,
+    (name) => name === "word/document.xml" || name === "word/footnotes.xml" || /^word\/header\d*\.xml$/i.test(name) || /^word\/footer\d*\.xml$/i.test(name)
+  );
+  const mainXml = xmlEntries.get("word/document.xml");
+  if (!mainXml) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0628\u0646\u064A\u0629 \u0645\u0633\u062A\u0646\u062F Word (.docx) \u0635\u0627\u0644\u062D\u0629 (word/document.xml \u0645\u0641\u0642\u0648\u062F).",
+      detail: "ZIP archive does not contain word/document.xml."
+    });
+  }
+  const segments = [];
+  const mainText = extractTextFromWordXml(mainXml);
+  if (mainText) segments.push(mainText);
+  const footnotesXml = xmlEntries.get("word/footnotes.xml");
+  if (footnotesXml) {
+    const fnText = extractTextFromWordXml(footnotesXml);
+    if (fnText) segments.push(fnText);
+  }
+  if (segments.length === 0) {
+    for (const [name, xml] of xmlEntries.entries()) {
+      if (name === "word/document.xml" || name === "word/footnotes.xml") continue;
+      const t = extractTextFromWordXml(xml);
+      if (t) segments.push(t);
+    }
+  }
+  const combinedText = normalizeExtractedText(
+    segments.join("\n\n"),
+    options?.maxChars ?? DEFAULT_MAX_EXTRACTED_TEXT_CHARS
+  );
+  const empty = !isMeaningfulText(combinedText);
+  return {
+    format: "docx",
+    text: combinedText,
+    pageCount: 1,
+    pages: combinedText ? [{ pageNumber: 1, text: combinedText }] : [],
+    isEmptyText: empty
+  };
+}
+async function extractDocumentText(params) {
+  const { buffer, mimeType, filename } = params;
+  const maxBytes = params.maxBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
+  if (!buffer || buffer.byteLength === 0) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_INVALID",
+      status: 400,
+      message: "\u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0648\u0639 \u0641\u0627\u0631\u063A \u0623\u0648 \u062A\u0639\u0630\u0631\u062A \u0642\u0631\u0627\u0621\u062A\u0647.",
+      detail: "Document buffer is empty."
+    });
+  }
+  if (buffer.byteLength > maxBytes) {
+    throw new DocumentExtractionError({
+      code: "AI_DOCUMENT_TOO_LARGE",
+      status: 413,
+      message: `\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0627\u0644\u0645\u0633\u0645\u0648\u062D (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+      detail: `Document size ${buffer.byteLength} bytes exceeds limit ${maxBytes} bytes.`
+    });
+  }
+  if (isLegacyDocMimeOrName(mimeType, filename) || hasOle2Header(buffer)) {
+    throw createLegacyDocError();
+  }
+  if (isPdfMimeOrName(mimeType, filename) || hasPdfHeader(buffer)) {
+    return extractPdfTextFromBuffer(buffer, {
+      maxPages: params.maxPages,
+      maxChars: params.maxChars,
+      sampleLarge: params.sampleLarge
+    });
+  }
+  if (isDocxMimeOrName(mimeType, filename) || hasZipHeader(buffer)) {
+    return extractDocxTextFromBuffer(buffer, {
+      maxChars: params.maxChars
+    });
+  }
+  throw new DocumentExtractionError({
+    code: "AI_DOCUMENT_UNSUPPORTED_FORMAT",
+    status: 400,
+    message: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629. \u0627\u0644\u0635\u064A\u063A \u0627\u0644\u0645\u062F\u0639\u0648\u0645\u0629 \u0647\u064A PDF (.pdf) \u0648 Word (.docx) \u0641\u0642\u0637.",
+    detail: `Unsupported document mimeType="${mimeType || ""}", filename="${filename || ""}".`
+  });
+}
+var import_node_zlib, DocumentExtractionError, DOCX_MIME_TYPE, LEGACY_DOC_MIME_TYPE, PDF_MIME_TYPE, DEFAULT_MAX_DOCUMENT_BYTES, DEFAULT_MAX_EXTRACTED_TEXT_CHARS, MIN_MEANINGFUL_TEXT_CHARS, MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_TOTAL_UNZIPPED_XML_BYTES, OLE2_MAGIC, PDF_MAGIC, ZIP_LOCAL_MAGIC, ZIP_EMPTY_MAGIC, ZIP_SPANNED_MAGIC;
+var init_documentTextExtractor = __esm({
+  "server/lib/documentTextExtractor.ts"() {
+    import_node_zlib = __toESM(require("node:zlib"), 1);
+    DocumentExtractionError = class extends Error {
+      constructor(params) {
+        super(params.message);
+        this.name = "DocumentExtractionError";
+        this.code = params.code;
+        this.status = params.status;
+        this.detail = params.detail;
+      }
+      toJSONPayload() {
+        return {
+          ok: false,
+          code: this.code,
+          error: this.message,
+          detail: this.detail
+        };
+      }
+    };
+    DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    LEGACY_DOC_MIME_TYPE = "application/msword";
+    PDF_MIME_TYPE = "application/pdf";
+    DEFAULT_MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+    DEFAULT_MAX_EXTRACTED_TEXT_CHARS = 9e4;
+    MIN_MEANINGFUL_TEXT_CHARS = 20;
+    MAX_ZIP_ENTRIES = 2e3;
+    MAX_ZIP_ENTRY_BYTES = 15 * 1024 * 1024;
+    MAX_TOTAL_UNZIPPED_XML_BYTES = 20 * 1024 * 1024;
+    OLE2_MAGIC = Buffer.from([208, 207, 17, 224, 161, 177, 26, 225]);
+    PDF_MAGIC = Buffer.from("%PDF", "ascii");
+    ZIP_LOCAL_MAGIC = Buffer.from([80, 75, 3, 4]);
+    ZIP_EMPTY_MAGIC = Buffer.from([80, 75, 5, 6]);
+    ZIP_SPANNED_MAGIC = Buffer.from([80, 75, 7, 8]);
+  }
+});
+
 // server/services/aiClient.ts
+var aiClient_exports = {};
+__export(aiClient_exports, {
+  AiClientError: () => AiClientError,
+  DEFAULT_GROQ_FAST_MODEL: () => DEFAULT_GROQ_FAST_MODEL,
+  DEFAULT_GROQ_HEALTH_TIMEOUT_MS: () => DEFAULT_GROQ_HEALTH_TIMEOUT_MS,
+  DEFAULT_GROQ_MAX_COMPLETION_TOKENS: () => DEFAULT_GROQ_MAX_COMPLETION_TOKENS,
+  DEFAULT_GROQ_MODEL: () => DEFAULT_GROQ_MODEL,
+  DEFAULT_GROQ_TIMEOUT_MS: () => DEFAULT_GROQ_TIMEOUT_MS,
+  GROQ_CHAT_COMPLETIONS_URL: () => GROQ_CHAT_COMPLETIONS_URL,
+  HEALTH_CHECK_MIN_COMPLETION_TOKENS: () => HEALTH_CHECK_MIN_COMPLETION_TOKENS,
+  callGroqChatCompletions: () => callGroqChatCompletions,
+  convertGeminiContentsToGroqMessages: () => convertGeminiContentsToGroqMessages,
+  executeGeminiRequestOnGroq: () => executeGeminiRequestOnGroq,
+  extractTextFromPdfBase64: () => extractTextFromPdfBase64,
+  generateJson: () => generateJson,
+  generateText: () => generateText,
+  getActiveKeyInfo: () => getActiveKeyInfo,
+  getHttpStatusForAiErrorCode: () => getHttpStatusForAiErrorCode,
+  getRawGeminiApiKey: () => getRawGeminiApiKey,
+  getRawGroqApiKey: () => getRawGroqApiKey,
+  hasConfiguredVisionSupport: () => hasConfiguredVisionSupport,
+  isAnyAiProviderConfigured: () => isAnyAiProviderConfigured,
+  normalizeGroqError: () => normalizeGroqError,
+  parseDefensiveJson: () => parseDefensiveJson,
+  probeAiHealth: () => probeAiHealth,
+  resolveAiProvider: () => resolveAiProvider,
+  resolveAiProviderOrNull: () => resolveAiProviderOrNull,
+  resolveGroqConfig: () => resolveGroqConfig,
+  sanitizeAiErrorMessage: () => sanitizeAiErrorMessage,
+  stripEnvQuotes: () => stripEnvQuotes,
+  stripReasoningAndFences: () => stripReasoningAndFences
+});
 function stripEnvQuotes(raw) {
   const trimmed = String(raw || "").trim();
   if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
@@ -176,6 +744,16 @@ function isAnyAiProviderConfigured() {
   if (explicit === "groq") return getRawGroqApiKey().length > 0;
   if (explicit === "gemini") return getRawGeminiApiKey().key.length > 0;
   return getRawGroqApiKey().length > 0 || getRawGeminiApiKey().key.length > 0;
+}
+function hasConfiguredVisionSupport() {
+  const provider = resolveAiProviderOrNull();
+  if (provider === "groq") {
+    return resolveGroqConfig().visionModel.length > 0;
+  }
+  if (provider === "gemini") {
+    return getRawGeminiApiKey().key.length > 0;
+  }
+  return false;
 }
 function getActiveKeyInfo() {
   const provider = resolveAiProviderOrNull();
@@ -291,8 +869,15 @@ function getHttpStatusForAiErrorCode(code) {
       return 429;
     case "AI_VISION_UNSUPPORTED":
     case "AI_PDF_TEXT_REQUIRED":
+    case "AI_PDF_SCANNED_NO_TEXT":
+    case "AI_DOC_LEGACY_UNSUPPORTED":
     case "AI_AUDIO_UNSUPPORTED":
       return 422;
+    case "AI_DOCUMENT_TOO_LARGE":
+      return 413;
+    case "AI_DOCUMENT_INVALID":
+    case "AI_DOCUMENT_UNSUPPORTED_FORMAT":
+      return 400;
     case "GEMINI_NETWORK_TIMEOUT":
     case "GEMINI_TIMEOUT":
       return 504;
@@ -389,35 +974,10 @@ function normalizeGroqError(params) {
   });
 }
 async function extractTextFromPdfBase64(base64Data, maxPages = 40) {
-  const clean = String(base64Data || "").replace(/^data:application\/pdf;base64,/i, "").replace(/\s+/g, "");
-  if (!clean) return "";
-  const buffer = Buffer.from(clean, "base64");
-  if (buffer.byteLength === 0) return "";
-  const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(buffer),
-    useWorkerFetch: false,
-    isEvalSupported: false
-  });
-  const doc = await loadingTask.promise;
-  try {
-    const totalPages = Math.min(Number(doc.numPages || 0), maxPages);
-    const chunks = [];
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-      const page = await doc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const pageText = (textContent?.items || []).map((item) => item?.str || "").join(" ").replace(/\s+/g, " ").trim();
-      if (pageText) {
-        chunks.push(`[\u0635\u0641\u062D\u0629 ${pageNum}]: ${pageText}`);
-      }
-    }
-    return chunks.join("\n\n").slice(0, 9e4).trim();
-  } finally {
-    await doc.cleanup().catch(() => {
-    });
-    await loadingTask.destroy().catch(() => {
-    });
-  }
+  const { base64ToDocumentBuffer: base64ToDocumentBuffer2, extractPdfTextFromBuffer: extractPdfTextFromBuffer2 } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+  const buffer = base64ToDocumentBuffer2(base64Data);
+  const result = await extractPdfTextFromBuffer2(buffer, { maxPages });
+  return result.text;
 }
 function summarizeGeminiSchemaForPrompt(schema, depth = 0) {
   if (!schema || typeof schema !== "object" || depth > 8) return "any";
@@ -503,24 +1063,87 @@ ${jsonRules}` : jsonRules;
           image_url: { url: `data:${mimeType};base64,${data}` }
         };
       }
-      if (mimeType === "application/pdf") {
+      if (mimeType === "application/pdf" || mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || mimeType === "application/msword") {
+        const {
+          base64ToDocumentBuffer: base64ToDocumentBuffer2,
+          createLegacyDocError: createLegacyDocError2,
+          createScannedPdfError: createScannedPdfError2,
+          DocumentExtractionError: DocumentExtractionError2,
+          extractDocumentText: extractDocumentText2
+        } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+        if (mimeType === "application/msword") {
+          const docErr = createLegacyDocError2();
+          throw new AiClientError({
+            code: docErr.code,
+            status: docErr.status,
+            provider: "groq",
+            message: docErr.message,
+            detail: docErr.detail,
+            isTransient: false
+          });
+        }
         try {
-          const extractedText = await extractTextFromPdfBase64(data);
-          if (!extractedText) {
-            throw new Error("No extractable text found in PDF");
+          const docBuf = base64ToDocumentBuffer2(data);
+          const extracted = await extractDocumentText2({
+            buffer: docBuf,
+            mimeType
+          });
+          if (extracted.isEmptyText) {
+            if (extracted.format === "pdf") {
+              const scannedErr = createScannedPdfError2();
+              throw new AiClientError({
+                code: scannedErr.code,
+                status: scannedErr.status,
+                provider: "groq",
+                message: scannedErr.message,
+                detail: scannedErr.detail,
+                isTransient: false
+              });
+            }
+            throw new AiClientError({
+              code: "AI_DOCUMENT_INVALID",
+              status: 422,
+              provider: "groq",
+              message: "\u0645\u0633\u062A\u0646\u062F Word (.docx) \u0627\u0644\u0645\u0631\u0641\u0642 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0646\u0635 \u0642\u0627\u0628\u0644 \u0644\u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0644\u0635\u0642 \u0627\u0644\u0646\u0635 \u0645\u0628\u0627\u0634\u0631\u0629.",
+              detail: "DOCX extracted text is empty or below minimum length.",
+              isTransient: false
+            });
           }
+          const label = extracted.format === "docx" ? "[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0633\u062A\u0646\u062F Word (.docx) \u0627\u0644\u0645\u0631\u0641\u0642]" : "[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF \u0627\u0644\u0645\u0631\u0641\u0642]";
           return {
             type: "text",
-            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF \u0627\u0644\u0645\u0631\u0641\u0642]
-${extractedText}`
+            text: `${label}
+${extracted.text}`
           };
-        } catch {
+        } catch (err) {
+          if (err instanceof AiClientError) throw err;
+          if (err instanceof DocumentExtractionError2) {
+            if (mimeType === "application/pdf" && err.code === "AI_DOCUMENT_INVALID") {
+              throw new AiClientError({
+                code: "AI_PDF_TEXT_REQUIRED",
+                status: 422,
+                provider: "groq",
+                message: err.message,
+                detail: err.detail,
+                isTransient: false
+              });
+            }
+            throw new AiClientError({
+              code: err.code,
+              status: err.status,
+              provider: "groq",
+              message: err.message,
+              detail: err.detail,
+              isTransient: false
+            });
+          }
+          const scannedErr = createScannedPdfError2();
           throw new AiClientError({
-            code: "AI_PDF_TEXT_REQUIRED",
-            status: 422,
+            code: scannedErr.code,
+            status: scannedErr.status,
             provider: "groq",
-            message: "\u0645\u0632\u0648\u0651\u062F Groq \u0644\u0627 \u064A\u0642\u0628\u0644 \u0645\u0644\u0641\u0627\u062A PDF \u0627\u0644\u062E\u0627\u0645 \u0645\u0628\u0627\u0634\u0631\u0629\u061B \u064A\u0631\u062C\u0649 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635 \u0623\u0648 \u0625\u062F\u062E\u0627\u0644\u0647 \u0623\u0648\u0644\u0627\u064B.",
-            detail: "Raw application/pdf binary is unsupported on Groq chat/completions.",
+            message: scannedErr.message,
+            detail: sanitizeAiErrorMessage(err?.message || scannedErr.detail),
             isTransient: false
           });
         }
@@ -767,6 +1390,67 @@ async function generateText(options) {
   }
   return {
     text,
+    modelUsed,
+    provider: "gemini",
+    usage: {
+      promptTokens: response?.usageMetadata?.promptTokenCount,
+      outputTokens: response?.usageMetadata?.candidatesTokenCount,
+      totalTokens: response?.usageMetadata?.totalTokenCount
+    }
+  };
+}
+async function generateJson(options) {
+  const provider = resolveAiProvider();
+  if (provider === "groq") {
+    const config = {
+      responseMimeType: "application/json",
+      ...options.systemInstruction ? { systemInstruction: options.systemInstruction } : {},
+      ...options.responseSchema ? { responseSchema: options.responseSchema } : {}
+    };
+    const { messages, usesVision } = await convertGeminiContentsToGroqMessages(
+      options.contents ?? options.prompt ?? "",
+      config
+    );
+    const groqCfg = resolveGroqConfig();
+    const res = await callGroqChatCompletions({
+      messages,
+      model: usesVision ? groqCfg.visionModel : options.fast ? groqCfg.fastModel : groqCfg.model,
+      temperature: options.temperature,
+      maxCompletionTokens: options.maxCompletionTokens,
+      expectsJson: true,
+      timeoutMs: options.timeoutMs ?? DEFAULT_GROQ_TIMEOUT_MS
+    });
+    const parsed2 = parseDefensiveJson(res.text, "groq");
+    return {
+      data: parsed2,
+      text: JSON.stringify(parsed2),
+      modelUsed: res.modelUsed,
+      provider: "groq",
+      usage: res.usage
+    };
+  }
+  const { generateContentWithAutoDiscovery: generateContentWithAutoDiscovery2 } = await Promise.resolve().then(() => (init_geminiClient(), geminiClient_exports));
+  const { response, modelUsed } = await generateContentWithAutoDiscovery2(
+    () => ({
+      contents: options.contents ?? options.prompt ?? "",
+      config: {
+        responseMimeType: "application/json",
+        ...options.systemInstruction ? { systemInstruction: options.systemInstruction } : {},
+        ...options.responseSchema ? { responseSchema: options.responseSchema } : {},
+        ...typeof options.temperature === "number" ? { temperature: options.temperature } : {},
+        ...options.maxCompletionTokens ? { maxOutputTokens: options.maxCompletionTokens } : {}
+      }
+    }),
+    {
+      contextLabel: options.contextLabel || "AiClient:json",
+      timeoutMs: options.timeoutMs,
+      forceGemini: true
+    }
+  );
+  const parsed = parseDefensiveJson(String(response?.text || ""), "gemini");
+  return {
+    data: parsed,
+    text: JSON.stringify(parsed),
     modelUsed,
     provider: "gemini",
     usage: {
@@ -9280,6 +9964,7 @@ var import_promises = __toESM(require("node:dns/promises"), 1);
 var import_node_net = __toESM(require("node:net"), 1);
 init_geminiClient();
 init_aiClient();
+init_documentTextExtractor();
 var aiLearningRouter = import_express2.default.Router();
 aiLearningRouter.use(authenticateFirebaseUser);
 var staffRoles = ["teacher", "editor", "supervisor", "admin", "super_admin"];
@@ -10528,31 +11213,75 @@ aiLearningRouter.post("/textbook/ocr-page", requireRoles(staffRoles), async (req
     });
   }
 });
-function appendPdfFileToMultimodalParts(parts, label, fileInput, budget) {
+async function appendPdfFileToMultimodalParts(parts, label, fileInput, budget) {
   if (!fileInput || typeof fileInput !== "object") return "";
+  const {
+    base64ToDocumentBuffer: base64ToDocumentBuffer2,
+    createScannedPdfError: createScannedPdfError2,
+    extractDocumentText: extractDocumentText2
+  } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+  const {
+    hasConfiguredVisionSupport: hasConfiguredVisionSupport2,
+    resolveAiProviderOrNull: resolveAiProviderOrNull2
+  } = await Promise.resolve().then(() => (init_aiClient(), aiClient_exports));
+  const isGroqNoVision = resolveAiProviderOrNull2() === "groq" && !hasConfiguredVisionSupport2();
   const textChunks = [];
-  const rawPdfB64 = typeof fileInput.pdfBase64 === "string" ? fileInput.pdfBase64.replace(/^data:application\/pdf;base64,/i, "").trim() : "";
-  const estPdfBytes = Math.floor(rawPdfB64.length * 3 / 4);
-  if (rawPdfB64 && estPdfBytes > 20 && estPdfBytes <= budget.remainingBytes) {
-    budget.remainingBytes -= estPdfBytes;
-    parts.push({
-      inlineData: {
-        mimeType: "application/pdf",
-        data: rawPdfB64
-      }
-    });
-    textChunks.push(`${label}: \u062A\u0645 \u0625\u0631\u0641\u0627\u0642 \u0645\u0644\u0641 PDF \u0627\u0644\u0643\u0627\u0645\u0644 "${fileInput.fileName}" (${fileInput.totalPages || "\u061F"} \u0635\u0641\u062D\u0629).`);
-  } else {
-    textChunks.push(`${label}: "${fileInput.fileName}" (\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0635\u0641\u062D\u0627\u062A/\u0627\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C\u0629 \u0644\u0644\u062A\u062D\u0644\u064A\u0644).`);
-  }
   const samples = Array.isArray(fileInput.pagesSample) ? fileInput.pagesSample : [];
+  const sampleTextLines = [];
   for (const pg of samples.slice(0, 18)) {
     const pageNum = Number(pg?.pageNumber || 1);
     const pgText = String(pg?.text || "").trim().slice(0, 1600);
     if (pgText) {
-      textChunks.push(`[${label} - \u0635\u0641\u062D\u0629 ${pageNum}]:
+      sampleTextLines.push(`[${label} - \u0635\u0641\u062D\u0629 ${pageNum}]:
 ${pgText}`);
     }
+  }
+  const rawPdfB64 = typeof fileInput.pdfBase64 === "string" ? fileInput.pdfBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
+  const estPdfBytes = Math.floor(rawPdfB64.length * 3 / 4);
+  const fileMime = String(fileInput.mimeType || "application/pdf").toLowerCase();
+  if (isGroqNoVision) {
+    if (sampleTextLines.length > 0) {
+      textChunks.push(`${label}: "${fileInput.fileName}" (\u0646\u0635 \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0627\u0644\u0635\u0641\u062D\u0627\u062A).`);
+      textChunks.push(...sampleTextLines);
+      return textChunks.join("\n\n");
+    }
+    if (rawPdfB64 && estPdfBytes > 20 && estPdfBytes <= budget.remainingBytes) {
+      const buf = base64ToDocumentBuffer2(rawPdfB64, Math.max(budget.remainingBytes, 1));
+      const extracted = await extractDocumentText2({
+        buffer: buf,
+        mimeType: fileMime,
+        filename: fileInput.fileName
+      });
+      if (extracted.isEmptyText) {
+        if (extracted.format === "pdf") throw createScannedPdfError2();
+      } else {
+        budget.remainingBytes -= estPdfBytes;
+        textChunks.push(
+          `${label}: "${fileInput.fileName}" (${extracted.pageCount} \u0635\u0641\u062D\u0629\u060C \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0646\u0635\u064A \u0645\u0628\u0627\u0634\u0631).`
+        );
+        textChunks.push(extracted.text);
+        return textChunks.join("\n\n");
+      }
+    }
+    if (rawPdfB64 || samples.some((pg) => typeof pg?.imageBase64 === "string" && pg.imageBase64.length > 50)) {
+      throw createScannedPdfError2();
+    }
+    return "";
+  }
+  if (rawPdfB64 && estPdfBytes > 20 && estPdfBytes <= budget.remainingBytes) {
+    budget.remainingBytes -= estPdfBytes;
+    parts.push({
+      inlineData: {
+        mimeType: fileMime || "application/pdf",
+        data: rawPdfB64
+      }
+    });
+    textChunks.push(`${label}: \u062A\u0645 \u0625\u0631\u0641\u0627\u0642 \u0645\u0644\u0641 "${fileInput.fileName}" (${fileInput.totalPages || "\u061F"} \u0635\u0641\u062D\u0629).`);
+  } else {
+    textChunks.push(`${label}: "${fileInput.fileName}" (\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0635\u0641\u062D\u0627\u062A/\u0627\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C\u0629 \u0644\u0644\u062A\u062D\u0644\u064A\u0644).`);
+  }
+  textChunks.push(...sampleTextLines);
+  for (const pg of samples.slice(0, 18)) {
     if (typeof pg?.imageBase64 === "string" && pg.imageBase64.length > 50) {
       const match = pg.imageBase64.match(/^data:([^;]+);base64,(.+)$/i);
       const mime = match?.[1] || String(pg.mimeType || "image/jpeg");
@@ -10644,8 +11373,8 @@ aiLearningRouter.post("/ministerial/extract-pdf", requireRoles(staffRoles), asyn
     const ai = getAiClient2();
     const parts = [];
     const budget = { remainingBytes: 17 * 1024 * 1024 };
-    const qContext = appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629", questionsFile, budget);
-    const sContext = appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u062D\u0644\u0648\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A\u0629", solutionsFile, budget);
+    const qContext = await appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0648\u0632\u0627\u0631\u064A\u0629", questionsFile, budget);
+    const sContext = await appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u062D\u0644\u0648\u0644 \u0627\u0644\u0646\u0645\u0648\u0630\u062C\u064A\u0629", solutionsFile, budget);
     if (parts.length === 0 && !qContext.trim() && !sContext.trim()) {
       return res.status(400).json({ error: "\u0627\u0644\u0645\u0644\u0641\u0627\u062A \u0627\u0644\u0645\u0631\u0641\u0642\u0629 \u0644\u0627 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0635\u0641\u062D\u0627\u062A \u0642\u0627\u0628\u0644\u0629 \u0644\u0644\u0642\u0631\u0627\u0621\u0629." });
     }
@@ -10740,6 +11469,13 @@ $$`
       questions: normalizedQuestions
     });
   } catch (error) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || "");
     const isTimeout = msg.toLowerCase().includes("timeout");
     console.error("Ministerial PDF extraction error:", msg || error);
@@ -10807,7 +11543,7 @@ aiLearningRouter.post("/content-studio/generate-from-pdf", requireRoles(staffRol
     const ai = getAiClient2();
     const parts = [];
     const budget = { remainingBytes: 17 * 1024 * 1024 };
-    const pdfContext = pdfFile ? appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF)", pdfFile, budget) : "";
+    const pdfContext = pdfFile ? await appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF / Word)", pdfFile, budget) : "";
     const indexedPagesText = hasPages ? textbookPages.slice(0, 16).map((p) => `[\u0635\u0641\u062D\u0629 \u0627\u0644\u0643\u062A\u0627\u0628 ${Number(p.printedPageNumber || p.pageNumber || 1)}${p.title ? ` \u2014 ${p.title}` : ""}]:
 ${String(p.extractedText || "").slice(0, 2200)}`).join("\n\n") : "";
     const ministerialsContext = Array.isArray(matchedMinisterials) && matchedMinisterials.length > 0 ? matchedMinisterials.slice(0, 8).map((m, idx) => {
@@ -10903,6 +11639,13 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       generatedFlashcards
     });
   } catch (error) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || "");
     const isTimeout = msg.toLowerCase().includes("timeout");
     console.error("Content studio PDF package generation error:", msg || error);
@@ -10964,7 +11707,7 @@ aiLearningRouter.post("/pipeline/blueprint", requireRoles(staffRoles), async (re
     const ai = getAiClient2();
     const parts = [];
     const budget = { remainingBytes: 12 * 1024 * 1024 };
-    const pdfContext = pdfFile ? appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF)", pdfFile, budget) : "";
+    const pdfContext = pdfFile ? await appendPdfFileToMultimodalParts(parts, "\u0645\u0644\u0641 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u0645\u0646\u0647\u062C\u064A (PDF / Word)", pdfFile, budget) : "";
     const indexedText = hasPages ? textbookPages.slice(0, 60).map((p) => `[\u0635\u0641\u062D\u0629 ${Number(p.printedPageNumber || p.pageNumber || 1)}${p.title ? ` \u2014 ${p.title}` : ""}]: ${String(p.extractedText || "").slice(0, 400)}`).join("\n") : "";
     const chaptersRef = Array.isArray(availableChapters) ? availableChapters.slice(0, 25).map((c) => `- id: "${c.id}" | title: "${c.title}"`).join("\n") : "";
     const lessonsRef = Array.isArray(availableLessons) ? availableLessons.slice(0, 80).map((l) => `- id: "${l.id}" | chapterId: "${l.chapterId || ""}" | title: "${l.title}"`).join("\n") : "";
@@ -11031,6 +11774,13 @@ ${lessonsRef || "\u063A\u064A\u0631 \u0645\u062D\u062F\u062F\u0629"}
       chapters
     });
   } catch (error) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || "");
     const isTimeout = msg.toLowerCase().includes("timeout");
     console.error("Pipeline blueprint error:", msg || error);
@@ -20970,13 +21720,48 @@ curriculumFoundationRouter.post(
               if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
                 if (cumulativeBase64Bytes + arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
                   cumulativeBase64Bytes += arrayBuf.byteLength;
-                  parts.push({
-                    inlineData: {
-                      mimeType: "application/pdf",
-                      data: Buffer.from(arrayBuf).toString("base64")
+                  const fileBuf = Buffer.from(arrayBuf);
+                  const {
+                    createScannedPdfError: createScannedPdfError2,
+                    DocumentExtractionError: DocumentExtractionError2,
+                    extractDocumentText: extractDocumentText2,
+                    isDocxMimeOrName: isDocxMimeOrName2,
+                    isLegacyDocMimeOrName: isLegacyDocMimeOrName2
+                  } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+                  const { hasConfiguredVisionSupport: hasConfiguredVisionSupport2 } = await Promise.resolve().then(() => (init_aiClient(), aiClient_exports));
+                  const fName = String(f.fileName || resolvedPath);
+                  const fMime = String(f.mimeType || "");
+                  if (activeProvider === "groq" || isDocxMimeOrName2(fMime, fName) || isLegacyDocMimeOrName2(fMime, fName)) {
+                    try {
+                      const docRes = await extractDocumentText2({ buffer: fileBuf, mimeType: fMime, filename: fName });
+                      if (!docRes.isEmptyText) {
+                        parts.push({
+                          text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 "${fName}" (${docRes.format.toUpperCase()})]
+${docRes.text}`
+                        });
+                        hasAttachedDocument = true;
+                      } else if (docRes.format === "pdf" && hasConfiguredVisionSupport2()) {
+                        parts.push({ inlineData: { mimeType: "application/pdf", data: fileBuf.toString("base64") } });
+                        hasAttachedDocument = true;
+                      } else if (docRes.format === "pdf") {
+                        const scannedErr = createScannedPdfError2();
+                        return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
+                      }
+                    } catch (docErr) {
+                      if (docErr instanceof DocumentExtractionError2) {
+                        return res.status(docErr.status).json(docErr.toJSONPayload());
+                      }
+                      throw docErr;
                     }
-                  });
-                  hasAttachedDocument = true;
+                  } else {
+                    parts.push({
+                      inlineData: {
+                        mimeType: "application/pdf",
+                        data: fileBuf.toString("base64")
+                      }
+                    });
+                    hasAttachedDocument = true;
+                  }
                 }
               }
             } else if (dlErr) {
@@ -20994,13 +21779,41 @@ curriculumFoundationRouter.post(
             if (activeProvider === "groq" || !ai) {
               try {
                 const fileBuf = await import_promises2.default.readFile(uploadedRec.filePath);
-                parts.push({
-                  inlineData: {
-                    mimeType: "application/pdf",
-                    data: fileBuf.toString("base64")
+                const {
+                  createScannedPdfError: createScannedPdfError2,
+                  DocumentExtractionError: DocumentExtractionError2,
+                  extractDocumentText: extractDocumentText2
+                } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+                const { hasConfiguredVisionSupport: hasConfiguredVisionSupport2 } = await Promise.resolve().then(() => (init_aiClient(), aiClient_exports));
+                try {
+                  const docRes = await extractDocumentText2({
+                    buffer: fileBuf,
+                    filename: String(f.fileName || uploadedRec.fileName)
+                  });
+                  if (!docRes.isEmptyText) {
+                    parts.push({
+                      text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 "${uploadedRec.fileName}"]
+${docRes.text}`
+                    });
+                    hasAttachedDocument = true;
+                  } else if (docRes.format === "pdf" && hasConfiguredVisionSupport2()) {
+                    parts.push({
+                      inlineData: {
+                        mimeType: "application/pdf",
+                        data: fileBuf.toString("base64")
+                      }
+                    });
+                    hasAttachedDocument = true;
+                  } else if (docRes.format === "pdf") {
+                    const scannedErr = createScannedPdfError2();
+                    return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
                   }
-                });
-                hasAttachedDocument = true;
+                } catch (docErr) {
+                  if (docErr instanceof DocumentExtractionError2) {
+                    return res.status(docErr.status).json(docErr.toJSONPayload());
+                  }
+                  throw docErr;
+                }
               } catch (readErr) {
                 console.warn("Local PDF read warning in extract-pdf-structure:", readErr);
               }
@@ -21035,17 +21848,52 @@ curriculumFoundationRouter.post(
             }
           }
         } else {
-          const rawB64 = typeof f.pdfBase64 === "string" ? f.pdfBase64.replace(/^data:application\/pdf;base64,/i, "").trim() : "";
+          const rawB64 = typeof f.pdfBase64 === "string" ? f.pdfBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
           const estBytes = Math.floor(rawB64.length * 3 / 4);
           if (rawB64 && estBytes > 0 && cumulativeBase64Bytes + estBytes <= MAX_INLINE_BYTES) {
             cumulativeBase64Bytes += estBytes;
-            parts.push({
-              inlineData: {
-                mimeType: "application/pdf",
-                data: rawB64
+            const fileBuf = Buffer.from(rawB64, "base64");
+            const fName = String(f.fileName || "document.pdf");
+            const fMime = String(f.mimeType || "application/pdf");
+            const {
+              createScannedPdfError: createScannedPdfError2,
+              DocumentExtractionError: DocumentExtractionError2,
+              extractDocumentText: extractDocumentText2,
+              isDocxMimeOrName: isDocxMimeOrName2,
+              isLegacyDocMimeOrName: isLegacyDocMimeOrName2
+            } = await Promise.resolve().then(() => (init_documentTextExtractor(), documentTextExtractor_exports));
+            const { hasConfiguredVisionSupport: hasConfiguredVisionSupport2 } = await Promise.resolve().then(() => (init_aiClient(), aiClient_exports));
+            if (activeProvider === "groq" || isDocxMimeOrName2(fMime, fName) || isLegacyDocMimeOrName2(fMime, fName)) {
+              try {
+                const docRes = await extractDocumentText2({ buffer: fileBuf, mimeType: fMime, filename: fName });
+                if (!docRes.isEmptyText) {
+                  parts.push({
+                    text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 "${fName}" (${docRes.format.toUpperCase()})]
+${docRes.text}`
+                  });
+                  hasAttachedDocument = true;
+                } else if (docRes.format === "pdf" && hasConfiguredVisionSupport2()) {
+                  parts.push({ inlineData: { mimeType: "application/pdf", data: rawB64 } });
+                  hasAttachedDocument = true;
+                } else if (docRes.format === "pdf") {
+                  const scannedErr = createScannedPdfError2();
+                  return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
+                }
+              } catch (docErr) {
+                if (docErr instanceof DocumentExtractionError2) {
+                  return res.status(docErr.status).json(docErr.toJSONPayload());
+                }
+                throw docErr;
               }
-            });
-            hasAttachedDocument = true;
+            } else {
+              parts.push({
+                inlineData: {
+                  mimeType: "application/pdf",
+                  data: rawB64
+                }
+              });
+              hasAttachedDocument = true;
+            }
           } else if (rawB64 && estBytes > MAX_INLINE_BYTES && !sampleSnippet) {
             return res.status(413).json({
               errorCode: "INLINE_PDF_TOO_LARGE",
@@ -22089,6 +22937,7 @@ var import_firestore9 = require("firebase-admin/firestore");
 var import_genai15 = require("@google/genai");
 init_geminiClient();
 init_aiClient();
+init_documentTextExtractor();
 var MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024;
 var PRIMARY_TIMEOUT_MS = 24e4;
 var VALID_EQUATION_CATEGORIES = /* @__PURE__ */ new Set([
@@ -22616,42 +23465,18 @@ async function extractPdfSampleTextFallbackFromPath(filePath, maxSamplePages = 4
       return null;
     }
     const rawBuf = await import_fs2.default.promises.readFile(filePath);
-    const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(rawBuf),
-      useWorkerFetch: false,
-      isEvalSupported: false
+    const extracted = await extractPdfTextFromBuffer(rawBuf, {
+      maxPages: maxSamplePages,
+      maxChars: 9e4,
+      sampleLarge: true
     });
-    const doc = await loadingTask.promise;
-    const totalPages = Number(doc.numPages || 0);
-    if (totalPages <= 0) {
-      await doc.cleanup();
-      await loadingTask.destroy();
+    if (extracted.pageCount <= 0 || extracted.isEmptyText) {
       return null;
     }
-    const pageIndices = [];
-    const frontCount = Math.min(totalPages, 15);
-    for (let i = 1; i <= frontCount; i++) pageIndices.push(i);
-    if (totalPages > frontCount) {
-      const remainingSlots = Math.max(1, maxSamplePages - frontCount);
-      const step = Math.max(1, Math.floor((totalPages - frontCount) / remainingSlots));
-      for (let p = frontCount + 1; p <= totalPages && pageIndices.length < maxSamplePages; p += step) {
-        pageIndices.push(p);
-      }
-    }
-    const snippets = [];
-    for (const pNum of pageIndices) {
-      const pg = await doc.getPage(pNum);
-      const tc = await pg.getTextContent();
-      const txt = tc.items.map((it) => it.str || "").join(" ").replace(/\s+/g, " ").trim();
-      if (txt) {
-        snippets.push(`[\u0635\u0641\u062D\u0629 ${pNum}]: ${txt.slice(0, 1400)}`);
-      }
-    }
-    await doc.cleanup();
-    await loadingTask.destroy();
-    const combined = snippets.join("\n\n");
-    return combined ? { totalPages, sampleText: combined.slice(0, 9e4) } : null;
+    return {
+      totalPages: extracted.pageCount,
+      sampleText: extracted.text
+    };
   } catch {
     return null;
   }
@@ -22804,7 +23629,7 @@ async function analyzePdfBufferWithGemini(input) {
             text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF (${extracted.totalPages} \u0635\u0641\u062D\u0629)]
 ${extracted.sampleText}`
           });
-        } else {
+        } else if (hasConfiguredVisionSupport()) {
           const diskBuf = await import_fs2.default.promises.readFile(filePath);
           parts.push({
             inlineData: {
@@ -22812,20 +23637,53 @@ ${extracted.sampleText}`
               data: diskBuf.toString("base64")
             }
           });
+        } else {
+          const scannedErr = createScannedPdfError();
+          throw new AiClientError({
+            code: scannedErr.code,
+            status: scannedErr.status,
+            provider: "groq",
+            message: scannedErr.message,
+            detail: scannedErr.detail,
+            isTransient: false
+          });
         }
       } else if (buffer) {
-        const extractedText = await extractTextFromPdfBase64(buffer.toString("base64"));
-        if (extractedText) {
+        const docRes = await extractDocumentText({
+          buffer,
+          mimeType: meta.mimeType,
+          filename: meta.name
+        });
+        if (!docRes.isEmptyText) {
           parts.push({
-            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0645\u0644\u0641 PDF]
-${extractedText}`
+            text: `[\u0645\u062D\u062A\u0648\u0649 \u0646\u0635\u064A \u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 ${docRes.format === "docx" ? "\u0645\u0633\u062A\u0646\u062F Word (.docx)" : "\u0645\u0644\u0641 PDF"}]
+${docRes.text}`
           });
-        } else {
+        } else if (docRes.format === "pdf" && hasConfiguredVisionSupport()) {
           parts.push({
             inlineData: {
               mimeType: "application/pdf",
               data: buffer.toString("base64")
             }
+          });
+        } else if (docRes.format === "pdf") {
+          const scannedErr = createScannedPdfError();
+          throw new AiClientError({
+            code: scannedErr.code,
+            status: scannedErr.status,
+            provider: "groq",
+            message: scannedErr.message,
+            detail: scannedErr.detail,
+            isTransient: false
+          });
+        } else {
+          throw new AiClientError({
+            code: "AI_DOCUMENT_INVALID",
+            status: 422,
+            provider: "groq",
+            message: "\u0645\u0633\u062A\u0646\u062F Word (.docx) \u0627\u0644\u0645\u0631\u0641\u0642 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0646\u0635 \u0642\u0627\u0628\u0644 \u0644\u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C.",
+            detail: "DOCX extracted text is empty.",
+            isTransient: false
           });
         }
       }
@@ -27567,6 +28425,7 @@ var import_crypto7 = __toESM(require("crypto"), 1);
 var import_express15 = __toESM(require("express"), 1);
 var import_genai16 = require("@google/genai");
 init_aiClient();
+init_documentTextExtractor();
 
 // src/lib/curriculum/iraqiMathChapters.ts
 var IRAQI_MATH_CHAPTERS = [
@@ -27626,6 +28485,7 @@ var ALLOWED_ROLES = ["admin", "super_admin", "teacher"];
 var SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 var ALLOWED_UPLOAD_MIMES = /* @__PURE__ */ new Set([
   "application/pdf",
+  DOCX_MIME_TYPE,
   "image/png",
   "image/jpeg",
   "image/webp"
@@ -28121,20 +28981,63 @@ curriculumStructurerRouter.post(
     const cleanedBase64 = rawBase64.includes(",") ? rawBase64.slice(rawBase64.indexOf(",") + 1).replace(/\s+/g, "") : rawBase64.replace(/\s+/g, "");
     if (!rawText && !cleanedBase64) {
       return res.status(400).json({
-        error: "\u064A\u0631\u062C\u0649 \u0644\u0635\u0642 \u0646\u0635 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0631\u0641\u0639 \u0635\u0648\u0631\u0629 / \u0645\u0644\u0641 PDF \u0644\u0635\u0641\u062D\u0629 \u0645\u0646 \u0627\u0644\u0645\u0644\u0632\u0645\u0629 \u0642\u0628\u0644 \u0628\u062F\u0621 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A."
+        error: "\u064A\u0631\u062C\u0649 \u0644\u0635\u0642 \u0646\u0635 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0631\u0641\u0639 \u0645\u0644\u0641 PDF / Word (.docx) \u0623\u0648 \u0635\u0648\u0631\u0629 \u0644\u0635\u0641\u062D\u0629 \u0645\u0646 \u0627\u0644\u0645\u0644\u0632\u0645\u0629 \u0642\u0628\u0644 \u0628\u062F\u0621 \u0627\u0644\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0630\u0643\u064A."
       });
     }
-    if (cleanedBase64 && !ALLOWED_UPLOAD_MIMES.has(mimeType)) {
+    const isLegacyDoc = cleanedBase64 && isLegacyDocMimeOrName(mimeType, fileName);
+    if (isLegacyDoc) {
+      const legacyErr = createLegacyDocError();
+      return res.status(legacyErr.status).json({
+        ...legacyErr.toJSONPayload(),
+        errorCode: legacyErr.code,
+        statusDetail: legacyErr.detail
+      });
+    }
+    const isDocx = cleanedBase64 && isDocxMimeOrName(mimeType, fileName);
+    const isPdf = cleanedBase64 && isPdfMimeOrName(mimeType, fileName);
+    const isImage = cleanedBase64 && !isPdf && !isDocx && mimeType.startsWith("image/") && ALLOWED_UPLOAD_MIMES.has(mimeType);
+    if (cleanedBase64 && !isPdf && !isDocx && !isImage) {
       return res.status(400).json({
-        error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0643\u064A. \u0627\u0644\u0635\u064A\u063A \u0627\u0644\u0645\u062F\u0639\u0648\u0645\u0629: PDF\u060C PNG\u060C JPG\u060C WEBP."
+        code: "AI_DOCUMENT_UNSUPPORTED_FORMAT",
+        errorCode: "AI_DOCUMENT_UNSUPPORTED_FORMAT",
+        error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u0644\u0644\u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0630\u0643\u064A. \u0627\u0644\u0635\u064A\u063A \u0627\u0644\u0645\u062F\u0639\u0648\u0645\u0629: PDF\u060C Word (.docx)\u060C PNG\u060C JPG\u060C WEBP."
       });
     }
     try {
       const parts = [];
-      if (cleanedBase64) {
+      let extractedDocText = "";
+      if (cleanedBase64 && (isPdf || isDocx)) {
+        const docBuf = base64ToDocumentBuffer(cleanedBase64, process.env.VERCEL ? 4 * 1024 * 1024 : 18 * 1024 * 1024);
+        const extracted = await extractDocumentText({
+          buffer: docBuf,
+          mimeType: isDocx ? DOCX_MIME_TYPE : "application/pdf",
+          filename: fileName,
+          maxBytes: process.env.VERCEL ? 4 * 1024 * 1024 : 18 * 1024 * 1024
+        });
+        if (!extracted.isEmptyText) {
+          extractedDocText = extracted.text;
+        } else if (extracted.format === "pdf" && hasConfiguredVisionSupport()) {
+          parts.push({
+            inlineData: {
+              mimeType: "application/pdf",
+              data: cleanedBase64
+            }
+          });
+        } else if (extracted.format === "pdf") {
+          throw createScannedPdfError();
+        } else {
+          return res.status(422).json({
+            ok: false,
+            code: "AI_DOCUMENT_INVALID",
+            errorCode: "AI_DOCUMENT_INVALID",
+            error: "\u0645\u0633\u062A\u0646\u062F Word (.docx) \u0627\u0644\u0645\u0631\u0641\u0642 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0646\u0635 \u0642\u0627\u0628\u0644 \u0644\u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C.",
+            detail: "DOCX extracted text is empty."
+          });
+        }
+      } else if (cleanedBase64 && isImage) {
         parts.push({
           inlineData: {
-            mimeType: mimeType === "application/pdf" ? "application/pdf" : mimeType,
+            mimeType,
             data: cleanedBase64
           }
         });
@@ -28142,6 +29045,10 @@ curriculumStructurerRouter.post(
       const promptLines = [
         `\u062D\u0644\u0651\u0644 \u0627\u0644\u0645\u0627\u062F\u0629 \u0627\u0644\u062F\u0631\u0627\u0633\u064A\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u0640 \xAB${chapterMeta.title}\xBB \u0645\u0646 \u0645\u0646\u0647\u062C \u0627\u0644\u0631\u064A\u0627\u0636\u064A\u0627\u062A \u0644\u0644\u0635\u0641 \u0627\u0644\u0633\u0627\u062F\u0633 \u0627\u0644\u0639\u0644\u0645\u064A \u0627\u0644\u0639\u0631\u0627\u0642\u064A.`,
         fileName ? `\u0627\u0633\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642: ${fileName}` : "",
+        extractedDocText ? `\u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642 (${isDocx ? "Word .docx" : "PDF"}):
+"""
+${extractedDocText}
+"""` : "",
         rawText ? `\u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u064F\u0644\u0635\u0642 \u0645\u0646 \u0627\u0644\u062F\u0631\u0633 \u0623\u0648 \u0627\u0644\u0645\u0644\u0632\u0645\u0629:
 """
 ${rawText}
@@ -28194,6 +29101,13 @@ ${rawText}
         topics
       });
     } catch (err) {
+      if (err instanceof DocumentExtractionError) {
+        return res.status(err.status).json({
+          ...err.toJSONPayload(),
+          errorCode: err.code,
+          statusDetail: err.detail
+        });
+      }
       if (err instanceof AiClientError) {
         if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
         return res.status(err.status).json({
@@ -35657,6 +36571,7 @@ var import_express23 = __toESM(require("express"), 1);
 var import_genai19 = require("@google/genai");
 init_geminiClient();
 init_aiClient();
+init_documentTextExtractor();
 init_errorTelemetry();
 var hybridIngestionRouter = import_express23.default.Router();
 var MAX_BATCH_PAGES = 4;
@@ -35951,6 +36866,12 @@ ${params.existingUnitsSummary || "\u0644\u0627 \u062A\u0648\u062C\u062F \u0641\u
 ${params.learnedRulesBlock}` : ""}`;
 }
 function buildErrorResponse(res, err, fallbackMessage, route = "hybrid-ingestion", pageNumbers = []) {
+  if (err instanceof DocumentExtractionError) {
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      ...pageNumbers.length > 0 ? { pageNumbers } : {}
+    });
+  }
   if (err instanceof AiClientError) {
     if (err.retryAfter) res.setHeader("Retry-After", err.retryAfter);
     return res.status(err.status).json({
@@ -36160,36 +37081,126 @@ hybridIngestionRouter.post("/batch", async (req, res) => {
   const saveStatus = normalizeSaveStatus(body.saveStatus);
   const replaceExistingForPages = Boolean(body.replaceExistingForPages);
   const pages = Array.isArray(body.pages) ? body.pages : [];
+  const textPages = Array.isArray(body.textPages) ? body.textPages : [];
+  const documentBase64 = typeof body.documentBase64 === "string" ? body.documentBase64.trim() : "";
+  const documentMimeType = typeof body.documentMimeType === "string" ? body.documentMimeType.trim().toLowerCase() : "";
   if (!textbookId) {
     return res.status(400).json({ code: "MISSING_TEXTBOOK", error: "\u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0644\u0643\u062A\u0627\u0628 \u0627\u0644\u062F\u0631\u0627\u0633\u064A \u0623\u0648\u0644\u0627\u064B." });
   }
-  if (pages.length < 1 || pages.length > MAX_BATCH_PAGES) {
+  const hasTextPages = textPages.length > 0;
+  const hasDocumentBase64 = documentBase64.length > 0;
+  const hasImagePages = pages.length > 0;
+  if (!hasTextPages && !hasDocumentBase64 && !hasImagePages) {
+    return res.status(400).json({
+      code: "INVALID_BATCH_PAGES",
+      error: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0641\u0627\u0642 \u0645\u0644\u0641 PDF \u0623\u0648 Word (.docx) \u0623\u0648 \u0646\u0635\u0648\u0635 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0644\u0644\u062A\u062D\u0644\u064A\u0644."
+    });
+  }
+  if (hasImagePages && !hasTextPages && !hasDocumentBase64 && pages.length > MAX_BATCH_PAGES) {
     return res.status(400).json({
       code: "INVALID_BATCH_PAGES",
       error: `\u064A\u062C\u0628 \u0623\u0646 \u062A\u062D\u062A\u0648\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0639\u0644\u0649 1 \u0625\u0644\u0649 ${MAX_BATCH_PAGES} \u0635\u0641\u062D\u0627\u062A \u0641\u0642\u0637.`
     });
   }
-  let totalBytes = 0;
-  for (const p of pages) {
-    if (!p?.base64Data || !Number.isInteger(Number(p.pageNumber)) || Number(p.pageNumber) < 1) {
-      return res.status(400).json({
-        code: "INVALID_PAGE_PAYLOAD",
-        error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0625\u062D\u062F\u0649 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629."
-      });
-    }
-    totalBytes += estimateBase64Bytes(p.base64Data);
-  }
-  if (totalBytes > MAX_BATCH_BASE64_BYTES) {
-    return res.status(413).json({
-      ok: false,
-      code: "BATCH_PAYLOAD_TOO_LARGE",
-      error: "\u062D\u062C\u0645 \u0635\u0648\u0631 \u0647\u0630\u0647 \u0627\u0644\u062F\u0641\u0639\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0622\u0645\u0646 (6 MB). \u0642\u0644\u0651\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0625\u0644\u0649 1 \u0635\u0641\u062D\u0629 \u062B\u0645 \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
-      detail: `Payload bytes: ${totalBytes}, limit: ${MAX_BATCH_BASE64_BYTES}`,
-      attemptedModels: [],
-      pageNumbers: pages.map((p) => Number(p.pageNumber)).filter((n) => Number.isFinite(n))
+  if (hasTextPages && textPages.length > 10) {
+    return res.status(400).json({
+      code: "INVALID_BATCH_PAGES",
+      error: "\u064A\u062C\u0628 \u0623\u0646 \u062A\u062D\u062A\u0648\u064A \u062F\u0641\u0639\u0629 \u0627\u0644\u0646\u0635\u0648\u0635 \u0639\u0644\u0649 10 \u0635\u0641\u062D\u0627\u062A \u0643\u062D\u062F \u0623\u0642\u0635\u0649."
     });
   }
-  const pageNumbers = pages.map((p) => Number(p.pageNumber)).sort((a, b) => a - b);
+  let extractedDocumentPages = [];
+  let pageNumbers = [];
+  try {
+    if (hasDocumentBase64) {
+      const docBuffer = base64ToDocumentBuffer(documentBase64, MAX_BATCH_BASE64_BYTES);
+      const isDocLike = isLegacyDocMimeOrName(documentMimeType, sourceFileName) || isDocxMimeOrName(documentMimeType, sourceFileName) || isPdfMimeOrName(documentMimeType, sourceFileName);
+      if (!isDocLike && !documentMimeType) {
+        return res.status(400).json({
+          code: "AI_DOCUMENT_UNSUPPORTED_FORMAT",
+          error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629. \u0627\u0644\u0635\u064A\u063A \u0627\u0644\u0645\u062F\u0639\u0648\u0645\u0629 \u0647\u064A PDF (.pdf) \u0648 Word (.docx) \u0641\u0642\u0637."
+        });
+      }
+      const docResult = await extractDocumentText({
+        buffer: docBuffer,
+        mimeType: documentMimeType,
+        filename: sourceFileName,
+        maxBytes: MAX_BATCH_BASE64_BYTES
+      });
+      if (docResult.isEmptyText) {
+        if (docResult.format === "pdf") {
+          if (!hasConfiguredVisionSupport() || !hasImagePages) {
+            throw createScannedPdfError();
+          }
+        } else {
+          return res.status(422).json({
+            ok: false,
+            code: "AI_DOCUMENT_INVALID",
+            error: "\u0645\u0633\u062A\u0646\u062F Word (.docx) \u0627\u0644\u0645\u0631\u0641\u0642 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0646\u0635 \u0642\u0627\u0628\u0644 \u0644\u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C.",
+            detail: "DOCX contained no meaningful extractable text."
+          });
+        }
+      } else {
+        extractedDocumentPages = docResult.pages.length > 0 ? docResult.pages : [{ pageNumber: 1, text: docResult.text }];
+        pageNumbers = extractedDocumentPages.map((p) => p.pageNumber).sort((a, b) => a - b);
+      }
+    } else if (hasTextPages) {
+      for (const tp of textPages) {
+        const pNum = Number(tp?.pageNumber);
+        if (!Number.isInteger(pNum) || pNum < 1) {
+          return res.status(400).json({
+            code: "INVALID_PAGE_PAYLOAD",
+            error: "\u0631\u0642\u0645 \u0625\u062D\u062F\u0649 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0646\u0635\u064A\u0629 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D."
+          });
+        }
+        const cleaned = normalizeExtractedText(String(tp?.text || ""), 24e3);
+        if (cleaned) {
+          extractedDocumentPages.push({ pageNumber: pNum, text: cleaned });
+        }
+      }
+      const combinedLen = extractedDocumentPages.map((p) => p.text).join(" ");
+      if (!isMeaningfulText(combinedLen)) {
+        if (!hasConfiguredVisionSupport() || !hasImagePages) {
+          throw createScannedPdfError();
+        }
+      } else {
+        pageNumbers = extractedDocumentPages.map((p) => p.pageNumber).sort((a, b) => a - b);
+      }
+    }
+    if (extractedDocumentPages.length === 0 && hasImagePages) {
+      let totalBytes = 0;
+      for (const p of pages) {
+        if (!p?.base64Data || !Number.isInteger(Number(p.pageNumber)) || Number(p.pageNumber) < 1) {
+          return res.status(400).json({
+            code: "INVALID_PAGE_PAYLOAD",
+            error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0625\u062D\u062F\u0649 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629."
+          });
+        }
+        totalBytes += estimateBase64Bytes(p.base64Data);
+      }
+      if (totalBytes > MAX_BATCH_BASE64_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          code: "BATCH_PAYLOAD_TOO_LARGE",
+          error: "\u062D\u062C\u0645 \u0635\u0648\u0631 \u0647\u0630\u0647 \u0627\u0644\u062F\u0641\u0639\u0629 \u064A\u062A\u062C\u0627\u0648\u0632 \u0627\u0644\u062D\u062F \u0627\u0644\u0622\u0645\u0646 (6 MB). \u0642\u0644\u0651\u0644 \u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u0627\u0644\u062F\u0641\u0639\u0629 \u0625\u0644\u0649 1 \u0635\u0641\u062D\u0629 \u062B\u0645 \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629.",
+          detail: `Payload bytes: ${totalBytes}, limit: ${MAX_BATCH_BASE64_BYTES}`,
+          attemptedModels: [],
+          pageNumbers: pages.map((p) => Number(p.pageNumber)).filter((n) => Number.isFinite(n))
+        });
+      }
+      if (!hasConfiguredVisionSupport()) {
+        throw createScannedPdfError();
+      }
+      pageNumbers = pages.map((p) => Number(p.pageNumber)).sort((a, b) => a - b);
+    }
+  } catch (preErr) {
+    return buildErrorResponse(
+      res,
+      preErr,
+      "\u062A\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u0644\u0641 \u0623\u0648 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635 \u0645\u0646\u0647.",
+      "hybrid-ingestion/batch.extract",
+      pageNumbers
+    );
+  }
   try {
     const [{ data: textbook, error: tbErr }, { data: existingUnitsRaw, error: unitsErr }] = await Promise.all([
       supabase.from("textbooks").select("id, title").eq("id", textbookId).maybeSingle(),
@@ -36264,16 +37275,25 @@ hybridIngestionRouter.post("/batch", async (req, res) => {
       learnedRulesBlock: learnedExtractionRules
     });
     const contentParts = [{ text: promptText }];
-    for (const p of pages) {
-      contentParts.push({
-        text: `[\u0635\u0641\u062D\u0629 \u0631\u0642\u0645 ${Number(p.pageNumber)}]`
-      });
-      contentParts.push({
-        inlineData: {
-          mimeType: p.mimeType || "image/jpeg",
-          data: stripDataUrlPrefix3(p.base64Data)
-        }
-      });
+    if (extractedDocumentPages.length > 0) {
+      for (const tp of extractedDocumentPages) {
+        contentParts.push({
+          text: `[\u0646\u0635 \u0645\u0633\u062A\u062E\u0631\u062C \u2014 \u0635\u0641\u062D\u0629 \u0631\u0642\u0645 ${Number(tp.pageNumber)} \u0645\u0646 "${sourceFileName}"]
+${tp.text}`
+        });
+      }
+    } else {
+      for (const p of pages) {
+        contentParts.push({
+          text: `[\u0635\u0641\u062D\u0629 \u0631\u0642\u0645 ${Number(p.pageNumber)}]`
+        });
+        contentParts.push({
+          inlineData: {
+            mimeType: p.mimeType || "image/jpeg",
+            data: stripDataUrlPrefix3(p.base64Data)
+          }
+        });
+      }
     }
     const { response, modelUsed } = await generateContentWithAutoDiscovery(
       () => ({

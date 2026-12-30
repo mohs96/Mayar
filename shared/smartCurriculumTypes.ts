@@ -10,6 +10,11 @@ export interface PdfPageImagePayload {
   base64Data: string;
 }
 
+export interface DocumentTextPagePayload {
+  pageNumber: number;
+  text: string;
+}
+
 export interface SmartBatchIngestRequest {
   textbookId: string;
   chapterUnitId: string | 'auto';
@@ -19,7 +24,10 @@ export interface SmartBatchIngestRequest {
   saveStatus?: SmartSaveStatus;
   replaceExistingForPages?: boolean;
   jobId?: string | null;
-  pages: PdfPageImagePayload[];
+  pages?: PdfPageImagePayload[];
+  textPages?: DocumentTextPagePayload[];
+  documentBase64?: string;
+  documentMimeType?: string;
 }
 
 export interface SmartIngestCounts {

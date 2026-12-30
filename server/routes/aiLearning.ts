@@ -17,6 +17,7 @@ import {
   resolveAiProvider,
   resolveAiProviderOrNull,
 } from '../services/aiClient';
+import { DocumentExtractionError } from '../lib/documentTextExtractor';
 import {
   AiLanguage,
   IRAQI_MASTER_TEACHER_PEDAGOGY,
@@ -1477,41 +1478,89 @@ interface PdfExtractionInputFile {
   }>;
 }
 
-function appendPdfFileToMultimodalParts(
+async function appendPdfFileToMultimodalParts(
   parts: any[],
   label: string,
   fileInput: PdfExtractionInputFile | undefined,
   budget: { remainingBytes: number }
-): string {
+): Promise<string> {
   if (!fileInput || typeof fileInput !== 'object') return '';
 
+  const {
+    base64ToDocumentBuffer,
+    createScannedPdfError,
+    extractDocumentText,
+  } = await import('../lib/documentTextExtractor');
+  const {
+    hasConfiguredVisionSupport,
+    resolveAiProviderOrNull,
+  } = await import('../services/aiClient');
+
+  const isGroqNoVision = resolveAiProviderOrNull() === 'groq' && !hasConfiguredVisionSupport();
   const textChunks: string[] = [];
+  const samples = Array.isArray(fileInput.pagesSample) ? fileInput.pagesSample : [];
+  const sampleTextLines: string[] = [];
+  for (const pg of samples.slice(0, 18)) {
+    const pageNum = Number(pg?.pageNumber || 1);
+    const pgText = String(pg?.text || '').trim().slice(0, 1600);
+    if (pgText) {
+      sampleTextLines.push(`[${label} - صفحة ${pageNum}]:\n${pgText}`);
+    }
+  }
+
   const rawPdfB64 =
     typeof fileInput.pdfBase64 === 'string'
-      ? fileInput.pdfBase64.replace(/^data:application\/pdf;base64,/i, '').trim()
+      ? fileInput.pdfBase64.replace(/^data:[^;]+;base64,/i, '').trim()
       : '';
   const estPdfBytes = Math.floor((rawPdfB64.length * 3) / 4);
+  const fileMime = String((fileInput as any).mimeType || 'application/pdf').toLowerCase();
+
+  if (isGroqNoVision) {
+    if (sampleTextLines.length > 0) {
+      textChunks.push(`${label}: "${fileInput.fileName}" (نص مستخرج من الصفحات).`);
+      textChunks.push(...sampleTextLines);
+      return textChunks.join('\n\n');
+    }
+    if (rawPdfB64 && estPdfBytes > 20 && estPdfBytes <= budget.remainingBytes) {
+      const buf = base64ToDocumentBuffer(rawPdfB64, Math.max(budget.remainingBytes, 1));
+      const extracted = await extractDocumentText({
+        buffer: buf,
+        mimeType: fileMime,
+        filename: fileInput.fileName,
+      });
+      if (extracted.isEmptyText) {
+        if (extracted.format === 'pdf') throw createScannedPdfError();
+      } else {
+        budget.remainingBytes -= estPdfBytes;
+        textChunks.push(
+          `${label}: "${fileInput.fileName}" (${extracted.pageCount} صفحة، استخراج نصي مباشر).`
+        );
+        textChunks.push(extracted.text);
+        return textChunks.join('\n\n');
+      }
+    }
+    // No extractable text on Groq without vision model
+    if (rawPdfB64 || samples.some((pg) => typeof pg?.imageBase64 === 'string' && pg.imageBase64.length > 50)) {
+      throw createScannedPdfError();
+    }
+    return '';
+  }
 
   if (rawPdfB64 && estPdfBytes > 20 && estPdfBytes <= budget.remainingBytes) {
     budget.remainingBytes -= estPdfBytes;
     parts.push({
       inlineData: {
-        mimeType: 'application/pdf',
+        mimeType: fileMime || 'application/pdf',
         data: rawPdfB64,
       },
     });
-    textChunks.push(`${label}: تم إرفاق ملف PDF الكامل "${fileInput.fileName}" (${fileInput.totalPages || '؟'} صفحة).`);
+    textChunks.push(`${label}: تم إرفاق ملف "${fileInput.fileName}" (${fileInput.totalPages || '؟'} صفحة).`);
   } else {
     textChunks.push(`${label}: "${fileInput.fileName}" (تم إرسال الصفحات/النصوص المستخرجة للتحليل).`);
   }
 
-  const samples = Array.isArray(fileInput.pagesSample) ? fileInput.pagesSample : [];
+  textChunks.push(...sampleTextLines);
   for (const pg of samples.slice(0, 18)) {
-    const pageNum = Number(pg?.pageNumber || 1);
-    const pgText = String(pg?.text || '').trim().slice(0, 1600);
-    if (pgText) {
-      textChunks.push(`[${label} - صفحة ${pageNum}]:\n${pgText}`);
-    }
     if (typeof pg?.imageBase64 === 'string' && pg.imageBase64.length > 50) {
       const match = pg.imageBase64.match(/^data:([^;]+);base64,(.+)$/i);
       const mime = match?.[1] || String(pg.mimeType || 'image/jpeg');
@@ -1609,8 +1658,8 @@ aiLearningRouter.post('/ministerial/extract-pdf', requireRoles(staffRoles), asyn
     const parts: any[] = [];
     const budget = { remainingBytes: 17 * 1024 * 1024 };
 
-    const qContext = appendPdfFileToMultimodalParts(parts, 'ملف الأسئلة الوزارية', questionsFile, budget);
-    const sContext = appendPdfFileToMultimodalParts(parts, 'ملف الحلول النموذجية', solutionsFile, budget);
+    const qContext = await appendPdfFileToMultimodalParts(parts, 'ملف الأسئلة الوزارية', questionsFile, budget);
+    const sContext = await appendPdfFileToMultimodalParts(parts, 'ملف الحلول النموذجية', solutionsFile, budget);
 
     if (parts.length === 0 && !qContext.trim() && !sContext.trim()) {
       return res.status(400).json({ error: 'الملفات المرفقة لا تحتوي على صفحات قابلة للقراءة.' });
@@ -1723,6 +1772,13 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       questions: normalizedQuestions,
     });
   } catch (error: any) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || '');
     const isTimeout = msg.toLowerCase().includes('timeout');
     console.error('Ministerial PDF extraction error:', msg || error);
@@ -1803,7 +1859,7 @@ aiLearningRouter.post('/content-studio/generate-from-pdf', requireRoles(staffRol
     const budget = { remainingBytes: 17 * 1024 * 1024 };
 
     const pdfContext = pdfFile
-      ? appendPdfFileToMultimodalParts(parts, 'ملف الكتاب المنهجي (PDF)', pdfFile, budget)
+      ? await appendPdfFileToMultimodalParts(parts, 'ملف الكتاب المنهجي (PDF / Word)', pdfFile, budget)
       : '';
 
     const indexedPagesText = hasPages
@@ -1918,6 +1974,13 @@ ${MATH_LATEX_FORMATTING_RULES}`;
       generatedFlashcards,
     });
   } catch (error: any) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || '');
     const isTimeout = msg.toLowerCase().includes('timeout');
     console.error('Content studio PDF package generation error:', msg || error);
@@ -1991,7 +2054,7 @@ aiLearningRouter.post('/pipeline/blueprint', requireRoles(staffRoles), async (re
     const budget = { remainingBytes: 12 * 1024 * 1024 };
 
     const pdfContext = pdfFile
-      ? appendPdfFileToMultimodalParts(parts, 'ملف الكتاب المنهجي (PDF)', pdfFile, budget)
+      ? await appendPdfFileToMultimodalParts(parts, 'ملف الكتاب المنهجي (PDF / Word)', pdfFile, budget)
       : '';
 
     const indexedText = hasPages
@@ -2072,6 +2135,13 @@ ${lessonsRef || 'غير محددة'}
       chapters,
     });
   } catch (error: any) {
+    if (error instanceof DocumentExtractionError) {
+      return res.status(error.status).json(error.toJSONPayload());
+    }
+    if (error instanceof AiClientError) {
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
+      return res.status(error.status).json(error.toJSONPayload());
+    }
     const msg = String(error?.message || '');
     const isTimeout = msg.toLowerCase().includes('timeout');
     console.error('Pipeline blueprint error:', msg || error);

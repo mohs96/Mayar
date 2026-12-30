@@ -1000,13 +1000,47 @@ curriculumFoundationRouter.post(
               if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
                 if (cumulativeBase64Bytes + arrayBuf.byteLength <= MAX_STORAGE_INLINE_BYTES) {
                   cumulativeBase64Bytes += arrayBuf.byteLength;
-                  parts.push({
-                    inlineData: {
-                      mimeType: 'application/pdf',
-                      data: Buffer.from(arrayBuf).toString('base64'),
-                    },
-                  });
-                  hasAttachedDocument = true;
+                  const fileBuf = Buffer.from(arrayBuf);
+                  const {
+                    createScannedPdfError,
+                    DocumentExtractionError,
+                    extractDocumentText,
+                    isDocxMimeOrName,
+                    isLegacyDocMimeOrName,
+                  } = await import('../lib/documentTextExtractor');
+                  const { hasConfiguredVisionSupport } = await import('../services/aiClient');
+                  const fName = String(f.fileName || resolvedPath);
+                  const fMime = String(f.mimeType || '');
+                  if (activeProvider === 'groq' || isDocxMimeOrName(fMime, fName) || isLegacyDocMimeOrName(fMime, fName)) {
+                    try {
+                      const docRes = await extractDocumentText({ buffer: fileBuf, mimeType: fMime, filename: fName });
+                      if (!docRes.isEmptyText) {
+                        parts.push({
+                          text: `[محتوى نصي مستخرج من "${fName}" (${docRes.format.toUpperCase()})]\n${docRes.text}`,
+                        });
+                        hasAttachedDocument = true;
+                      } else if (docRes.format === 'pdf' && hasConfiguredVisionSupport()) {
+                        parts.push({ inlineData: { mimeType: 'application/pdf', data: fileBuf.toString('base64') } });
+                        hasAttachedDocument = true;
+                      } else if (docRes.format === 'pdf') {
+                        const scannedErr = createScannedPdfError();
+                        return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
+                      }
+                    } catch (docErr: any) {
+                      if (docErr instanceof DocumentExtractionError) {
+                        return res.status(docErr.status).json(docErr.toJSONPayload());
+                      }
+                      throw docErr;
+                    }
+                  } else {
+                    parts.push({
+                      inlineData: {
+                        mimeType: 'application/pdf',
+                        data: fileBuf.toString('base64'),
+                      },
+                    });
+                    hasAttachedDocument = true;
+                  }
                 }
               }
             } else if (dlErr) {
@@ -1025,13 +1059,40 @@ curriculumFoundationRouter.post(
             if (activeProvider === 'groq' || !ai) {
               try {
                 const fileBuf = await fs.readFile(uploadedRec.filePath);
-                parts.push({
-                  inlineData: {
-                    mimeType: 'application/pdf',
-                    data: fileBuf.toString('base64'),
-                  },
-                });
-                hasAttachedDocument = true;
+                const {
+                  createScannedPdfError,
+                  DocumentExtractionError,
+                  extractDocumentText,
+                } = await import('../lib/documentTextExtractor');
+                const { hasConfiguredVisionSupport } = await import('../services/aiClient');
+                try {
+                  const docRes = await extractDocumentText({
+                    buffer: fileBuf,
+                    filename: String(f.fileName || uploadedRec.fileName),
+                  });
+                  if (!docRes.isEmptyText) {
+                    parts.push({
+                      text: `[محتوى نصي مستخرج من "${uploadedRec.fileName}"]\n${docRes.text}`,
+                    });
+                    hasAttachedDocument = true;
+                  } else if (docRes.format === 'pdf' && hasConfiguredVisionSupport()) {
+                    parts.push({
+                      inlineData: {
+                        mimeType: 'application/pdf',
+                        data: fileBuf.toString('base64'),
+                      },
+                    });
+                    hasAttachedDocument = true;
+                  } else if (docRes.format === 'pdf') {
+                    const scannedErr = createScannedPdfError();
+                    return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
+                  }
+                } catch (docErr: any) {
+                  if (docErr instanceof DocumentExtractionError) {
+                    return res.status(docErr.status).json(docErr.toJSONPayload());
+                  }
+                  throw docErr;
+                }
               } catch (readErr) {
                 console.warn('Local PDF read warning in extract-pdf-structure:', readErr);
               }
@@ -1067,19 +1128,53 @@ curriculumFoundationRouter.post(
           }
         } else {
           const rawB64 = typeof f.pdfBase64 === 'string'
-            ? f.pdfBase64.replace(/^data:application\/pdf;base64,/i, '').trim()
+            ? f.pdfBase64.replace(/^data:[^;]+;base64,/i, '').trim()
             : '';
           const estBytes = Math.floor((rawB64.length * 3) / 4);
 
           if (rawB64 && estBytes > 0 && cumulativeBase64Bytes + estBytes <= MAX_INLINE_BYTES) {
             cumulativeBase64Bytes += estBytes;
-            parts.push({
-              inlineData: {
-                mimeType: 'application/pdf',
-                data: rawB64,
-              },
-            });
-            hasAttachedDocument = true;
+            const fileBuf = Buffer.from(rawB64, 'base64');
+            const fName = String(f.fileName || 'document.pdf');
+            const fMime = String(f.mimeType || 'application/pdf');
+            const {
+              createScannedPdfError,
+              DocumentExtractionError,
+              extractDocumentText,
+              isDocxMimeOrName,
+              isLegacyDocMimeOrName,
+            } = await import('../lib/documentTextExtractor');
+            const { hasConfiguredVisionSupport } = await import('../services/aiClient');
+            if (activeProvider === 'groq' || isDocxMimeOrName(fMime, fName) || isLegacyDocMimeOrName(fMime, fName)) {
+              try {
+                const docRes = await extractDocumentText({ buffer: fileBuf, mimeType: fMime, filename: fName });
+                if (!docRes.isEmptyText) {
+                  parts.push({
+                    text: `[محتوى نصي مستخرج من "${fName}" (${docRes.format.toUpperCase()})]\n${docRes.text}`,
+                  });
+                  hasAttachedDocument = true;
+                } else if (docRes.format === 'pdf' && hasConfiguredVisionSupport()) {
+                  parts.push({ inlineData: { mimeType: 'application/pdf', data: rawB64 } });
+                  hasAttachedDocument = true;
+                } else if (docRes.format === 'pdf') {
+                  const scannedErr = createScannedPdfError();
+                  return res.status(scannedErr.status).json(scannedErr.toJSONPayload());
+                }
+              } catch (docErr: any) {
+                if (docErr instanceof DocumentExtractionError) {
+                  return res.status(docErr.status).json(docErr.toJSONPayload());
+                }
+                throw docErr;
+              }
+            } else {
+              parts.push({
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: rawB64,
+                },
+              });
+              hasAttachedDocument = true;
+            }
           } else if (rawB64 && estBytes > MAX_INLINE_BYTES && !sampleSnippet) {
             return res.status(413).json({
               errorCode: 'INLINE_PDF_TOO_LARGE',

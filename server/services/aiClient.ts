@@ -36,6 +36,11 @@ export type AiClientErrorCode =
   | 'AI_INVALID_JSON'
   | 'AI_VISION_UNSUPPORTED'
   | 'AI_PDF_TEXT_REQUIRED'
+  | 'AI_PDF_SCANNED_NO_TEXT'
+  | 'AI_DOC_LEGACY_UNSUPPORTED'
+  | 'AI_DOCUMENT_INVALID'
+  | 'AI_DOCUMENT_TOO_LARGE'
+  | 'AI_DOCUMENT_UNSUPPORTED_FORMAT'
   | 'AI_AUDIO_UNSUPPORTED'
   | 'AI_UPSTREAM_ERROR';
 
@@ -222,6 +227,21 @@ export function isAnyAiProviderConfigured(): boolean {
   return getRawGroqApiKey().length > 0 || getRawGeminiApiKey().key.length > 0;
 }
 
+/**
+ * Returns true only when the active provider supports vision/image OCR directly
+ * (`GROQ_VISION_MODEL` set on Groq, or Gemini key configured when Gemini is active).
+ */
+export function hasConfiguredVisionSupport(): boolean {
+  const provider = resolveAiProviderOrNull();
+  if (provider === 'groq') {
+    return resolveGroqConfig().visionModel.length > 0;
+  }
+  if (provider === 'gemini') {
+    return getRawGeminiApiKey().key.length > 0;
+  }
+  return false;
+}
+
 export function getActiveKeyInfo(): {
   provider: AiProvider | null;
   keyConfigured: boolean;
@@ -365,8 +385,15 @@ export function getHttpStatusForAiErrorCode(code?: string): number {
       return 429;
     case 'AI_VISION_UNSUPPORTED':
     case 'AI_PDF_TEXT_REQUIRED':
+    case 'AI_PDF_SCANNED_NO_TEXT':
+    case 'AI_DOC_LEGACY_UNSUPPORTED':
     case 'AI_AUDIO_UNSUPPORTED':
       return 422;
+    case 'AI_DOCUMENT_TOO_LARGE':
+      return 413;
+    case 'AI_DOCUMENT_INVALID':
+    case 'AI_DOCUMENT_UNSUPPORTED_FORMAT':
+      return 400;
     case 'GEMINI_NETWORK_TIMEOUT':
     case 'GEMINI_TIMEOUT':
       return 504;
@@ -492,45 +519,15 @@ export function normalizeGroqError(params: {
 }
 
 /**
- * Extracts text from a PDF base64 payload server-side using `pdfjs-dist` (already installed).
+ * Extracts text from a PDF base64 payload server-side via the unified `documentTextExtractor`.
  */
 export async function extractTextFromPdfBase64(base64Data: string, maxPages = 40): Promise<string> {
-  const clean = String(base64Data || '')
-    .replace(/^data:application\/pdf;base64,/i, '')
-    .replace(/\s+/g, '');
-  if (!clean) return '';
-
-  const buffer = Buffer.from(clean, 'base64');
-  if (buffer.byteLength === 0) return '';
-
-  const pdfjsLib: any = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(buffer),
-    useWorkerFetch: false,
-    isEvalSupported: false,
-  });
-
-  const doc = await loadingTask.promise;
-  try {
-    const totalPages = Math.min(Number(doc.numPages || 0), maxPages);
-    const chunks: string[] = [];
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-      const page = await doc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const pageText = (textContent?.items || [])
-        .map((item: any) => item?.str || '')
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (pageText) {
-        chunks.push(`[صفحة ${pageNum}]: ${pageText}`);
-      }
-    }
-    return chunks.join('\n\n').slice(0, 90_000).trim();
-  } finally {
-    await doc.cleanup().catch(() => {});
-    await loadingTask.destroy().catch(() => {});
-  }
+  const { base64ToDocumentBuffer, extractPdfTextFromBuffer } = await import(
+    '../lib/documentTextExtractor'
+  );
+  const buffer = base64ToDocumentBuffer(base64Data);
+  const result = await extractPdfTextFromBuffer(buffer, { maxPages });
+  return result.text;
 }
 
 function summarizeGeminiSchemaForPrompt(schema: any, depth = 0): string {
@@ -660,24 +657,96 @@ export async function convertGeminiContentsToGroqMessages(
         };
       }
 
-      if (mimeType === 'application/pdf') {
+      if (
+        mimeType === 'application/pdf' ||
+        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        mimeType === 'application/msword'
+      ) {
+        const {
+          base64ToDocumentBuffer,
+          createLegacyDocError,
+          createScannedPdfError,
+          DocumentExtractionError,
+          extractDocumentText,
+        } = await import('../lib/documentTextExtractor');
+
+        if (mimeType === 'application/msword') {
+          const docErr = createLegacyDocError();
+          throw new AiClientError({
+            code: docErr.code,
+            status: docErr.status,
+            provider: 'groq',
+            message: docErr.message,
+            detail: docErr.detail,
+            isTransient: false,
+          });
+        }
+
         try {
-          const extractedText = await extractTextFromPdfBase64(data);
-          if (!extractedText) {
-            throw new Error('No extractable text found in PDF');
+          const docBuf = base64ToDocumentBuffer(data);
+          const extracted = await extractDocumentText({
+            buffer: docBuf,
+            mimeType,
+          });
+          if (extracted.isEmptyText) {
+            if (extracted.format === 'pdf') {
+              const scannedErr = createScannedPdfError();
+              throw new AiClientError({
+                code: scannedErr.code,
+                status: scannedErr.status,
+                provider: 'groq',
+                message: scannedErr.message,
+                detail: scannedErr.detail,
+                isTransient: false,
+              });
+            }
+            throw new AiClientError({
+              code: 'AI_DOCUMENT_INVALID',
+              status: 422,
+              provider: 'groq',
+              message:
+                'مستند Word (.docx) المرفق لا يحتوي على نص قابل للاستخراج. يرجى التحقق من الملف أو لصق النص مباشرة.',
+              detail: 'DOCX extracted text is empty or below minimum length.',
+              isTransient: false,
+            });
           }
+          const label =
+            extracted.format === 'docx'
+              ? '[محتوى نصي مستخرج من مستند Word (.docx) المرفق]'
+              : '[محتوى نصي مستخرج من ملف PDF المرفق]';
           return {
             type: 'text',
-            text: `[محتوى نصي مستخرج من ملف PDF المرفق]\n${extractedText}`,
+            text: `${label}\n${extracted.text}`,
           };
-        } catch {
+        } catch (err: any) {
+          if (err instanceof AiClientError) throw err;
+          if (err instanceof DocumentExtractionError) {
+            if (mimeType === 'application/pdf' && err.code === 'AI_DOCUMENT_INVALID') {
+              throw new AiClientError({
+                code: 'AI_PDF_TEXT_REQUIRED',
+                status: 422,
+                provider: 'groq',
+                message: err.message,
+                detail: err.detail,
+                isTransient: false,
+              });
+            }
+            throw new AiClientError({
+              code: err.code,
+              status: err.status,
+              provider: 'groq',
+              message: err.message,
+              detail: err.detail,
+              isTransient: false,
+            });
+          }
+          const scannedErr = createScannedPdfError();
           throw new AiClientError({
-            code: 'AI_PDF_TEXT_REQUIRED',
-            status: 422,
+            code: scannedErr.code,
+            status: scannedErr.status,
             provider: 'groq',
-            message:
-              'مزوّد Groq لا يقبل ملفات PDF الخام مباشرة؛ يرجى استخراج النص أو إدخاله أولاً.',
-            detail: 'Raw application/pdf binary is unsupported on Groq chat/completions.',
+            message: scannedErr.message,
+            detail: sanitizeAiErrorMessage(err?.message || scannedErr.detail),
             isTransient: false,
           });
         }

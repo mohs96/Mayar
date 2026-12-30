@@ -16,9 +16,21 @@ import {
   AiClientError,
   getActiveKeyInfo,
   getHttpStatusForAiErrorCode,
+  hasConfiguredVisionSupport,
   probeAiHealth,
   sanitizeAiErrorMessage,
 } from '../services/aiClient';
+import {
+  base64ToDocumentBuffer,
+  createScannedPdfError,
+  DocumentExtractionError,
+  extractDocumentText,
+  isDocxMimeOrName,
+  isLegacyDocMimeOrName,
+  isMeaningfulText,
+  isPdfMimeOrName,
+  normalizeExtractedText,
+} from '../lib/documentTextExtractor';
 import {
   getActiveRulesPromptBlock,
   incrementActiveRuleHits,
@@ -28,6 +40,7 @@ import {
 } from '../lib/learningMemory';
 import { recordPlatformIncident } from '../lib/errorTelemetry';
 import type {
+  DocumentTextPagePayload,
   HybridReviewItemUnit,
   HybridReviewResponse,
   PdfPageImagePayload,
@@ -380,6 +393,12 @@ function buildErrorResponse(
   route = 'hybrid-ingestion',
   pageNumbers: number[] = []
 ) {
+  if (err instanceof DocumentExtractionError) {
+    return res.status(err.status).json({
+      ...err.toJSONPayload(),
+      ...(pageNumbers.length > 0 ? { pageNumbers } : {}),
+    });
+  }
   if (err instanceof AiClientError) {
     if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
     return res.status(err.status).json({
@@ -657,40 +676,142 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
   const saveStatus = normalizeSaveStatus(body.saveStatus);
   const replaceExistingForPages = Boolean(body.replaceExistingForPages);
   const pages: PdfPageImagePayload[] = Array.isArray(body.pages) ? body.pages : [];
+  const textPages: DocumentTextPagePayload[] = Array.isArray(body.textPages) ? body.textPages : [];
+  const documentBase64 = typeof body.documentBase64 === 'string' ? body.documentBase64.trim() : '';
+  const documentMimeType = typeof body.documentMimeType === 'string' ? body.documentMimeType.trim().toLowerCase() : '';
 
   if (!textbookId) {
     return res.status(400).json({ code: 'MISSING_TEXTBOOK', error: 'يرجى اختيار الكتاب الدراسي أولاً.' });
   }
-  if (pages.length < 1 || pages.length > MAX_BATCH_PAGES) {
+
+  const hasTextPages = textPages.length > 0;
+  const hasDocumentBase64 = documentBase64.length > 0;
+  const hasImagePages = pages.length > 0;
+
+  if (!hasTextPages && !hasDocumentBase64 && !hasImagePages) {
+    return res.status(400).json({
+      code: 'INVALID_BATCH_PAGES',
+      error: 'يرجى إرفاق ملف PDF أو Word (.docx) أو نصوص الصفحات للتحليل.',
+    });
+  }
+
+  if (hasImagePages && !hasTextPages && !hasDocumentBase64 && pages.length > MAX_BATCH_PAGES) {
     return res.status(400).json({
       code: 'INVALID_BATCH_PAGES',
       error: `يجب أن تحتوي الدفعة على 1 إلى ${MAX_BATCH_PAGES} صفحات فقط.`,
     });
   }
 
-  let totalBytes = 0;
-  for (const p of pages) {
-    if (!p?.base64Data || !Number.isInteger(Number(p.pageNumber)) || Number(p.pageNumber) < 1) {
-      return res.status(400).json({
-        code: 'INVALID_PAGE_PAYLOAD',
-        error: 'بيانات إحدى الصفحات غير صالحة.',
-      });
-    }
-    totalBytes += estimateBase64Bytes(p.base64Data);
-  }
-
-  if (totalBytes > MAX_BATCH_BASE64_BYTES) {
-    return res.status(413).json({
-      ok: false,
-      code: 'BATCH_PAYLOAD_TOO_LARGE',
-      error: 'حجم صور هذه الدفعة يتجاوز الحد الآمن (6 MB). قلّل عدد الصفحات في الدفعة إلى 1 صفحة ثم أعد المحاولة.',
-      detail: `Payload bytes: ${totalBytes}, limit: ${MAX_BATCH_BASE64_BYTES}`,
-      attemptedModels: [],
-      pageNumbers: pages.map((p) => Number(p.pageNumber)).filter((n) => Number.isFinite(n)),
+  if (hasTextPages && textPages.length > 10) {
+    return res.status(400).json({
+      code: 'INVALID_BATCH_PAGES',
+      error: 'يجب أن تحتوي دفعة النصوص على 10 صفحات كحد أقصى.',
     });
   }
 
-  const pageNumbers = pages.map((p) => Number(p.pageNumber)).sort((a, b) => a - b);
+  let extractedDocumentPages: DocumentTextPagePayload[] = [];
+  let pageNumbers: number[] = [];
+
+  try {
+    if (hasDocumentBase64) {
+      const docBuffer = base64ToDocumentBuffer(documentBase64, MAX_BATCH_BASE64_BYTES);
+      const isDocLike =
+        isLegacyDocMimeOrName(documentMimeType, sourceFileName) ||
+        isDocxMimeOrName(documentMimeType, sourceFileName) ||
+        isPdfMimeOrName(documentMimeType, sourceFileName);
+      if (!isDocLike && !documentMimeType) {
+        return res.status(400).json({
+          code: 'AI_DOCUMENT_UNSUPPORTED_FORMAT',
+          error: 'صيغة الملف غير مدعومة. الصيغ المدعومة هي PDF (.pdf) و Word (.docx) فقط.',
+        });
+      }
+      const docResult = await extractDocumentText({
+        buffer: docBuffer,
+        mimeType: documentMimeType,
+        filename: sourceFileName,
+        maxBytes: MAX_BATCH_BASE64_BYTES,
+      });
+      if (docResult.isEmptyText) {
+        if (docResult.format === 'pdf') {
+          if (!hasConfiguredVisionSupport() || !hasImagePages) {
+            throw createScannedPdfError();
+          }
+        } else {
+          return res.status(422).json({
+            ok: false,
+            code: 'AI_DOCUMENT_INVALID',
+            error: 'مستند Word (.docx) المرفق لا يحتوي على نص قابل للاستخراج.',
+            detail: 'DOCX contained no meaningful extractable text.',
+          });
+        }
+      } else {
+        extractedDocumentPages =
+          docResult.pages.length > 0
+            ? docResult.pages
+            : [{ pageNumber: 1, text: docResult.text }];
+        pageNumbers = extractedDocumentPages.map((p) => p.pageNumber).sort((a, b) => a - b);
+      }
+    } else if (hasTextPages) {
+      for (const tp of textPages) {
+        const pNum = Number(tp?.pageNumber);
+        if (!Number.isInteger(pNum) || pNum < 1) {
+          return res.status(400).json({
+            code: 'INVALID_PAGE_PAYLOAD',
+            error: 'رقم إحدى الصفحات النصية غير صالح.',
+          });
+        }
+        const cleaned = normalizeExtractedText(String(tp?.text || ''), 24_000);
+        if (cleaned) {
+          extractedDocumentPages.push({ pageNumber: pNum, text: cleaned });
+        }
+      }
+      const combinedLen = extractedDocumentPages.map((p) => p.text).join(' ');
+      if (!isMeaningfulText(combinedLen)) {
+        if (!hasConfiguredVisionSupport() || !hasImagePages) {
+          throw createScannedPdfError();
+        }
+      } else {
+        pageNumbers = extractedDocumentPages.map((p) => p.pageNumber).sort((a, b) => a - b);
+      }
+    }
+
+    if (extractedDocumentPages.length === 0 && hasImagePages) {
+      let totalBytes = 0;
+      for (const p of pages) {
+        if (!p?.base64Data || !Number.isInteger(Number(p.pageNumber)) || Number(p.pageNumber) < 1) {
+          return res.status(400).json({
+            code: 'INVALID_PAGE_PAYLOAD',
+            error: 'بيانات إحدى الصفحات غير صالحة.',
+          });
+        }
+        totalBytes += estimateBase64Bytes(p.base64Data);
+      }
+
+      if (totalBytes > MAX_BATCH_BASE64_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          code: 'BATCH_PAYLOAD_TOO_LARGE',
+          error: 'حجم صور هذه الدفعة يتجاوز الحد الآمن (6 MB). قلّل عدد الصفحات في الدفعة إلى 1 صفحة ثم أعد المحاولة.',
+          detail: `Payload bytes: ${totalBytes}, limit: ${MAX_BATCH_BASE64_BYTES}`,
+          attemptedModels: [],
+          pageNumbers: pages.map((p) => Number(p.pageNumber)).filter((n) => Number.isFinite(n)),
+        });
+      }
+
+      if (!hasConfiguredVisionSupport()) {
+        throw createScannedPdfError();
+      }
+      pageNumbers = pages.map((p) => Number(p.pageNumber)).sort((a, b) => a - b);
+    }
+  } catch (preErr: any) {
+    return buildErrorResponse(
+      res,
+      preErr,
+      'تعذر قراءة الملف أو استخراج النص منه.',
+      'hybrid-ingestion/batch.extract',
+      pageNumbers
+    );
+  }
 
   try {
     // 1. Load textbook and existing units tree
@@ -807,16 +928,25 @@ hybridIngestionRouter.post('/batch', async (req: PlatformAuthenticatedRequest, r
     });
 
     const contentParts: any[] = [{ text: promptText }];
-    for (const p of pages) {
-      contentParts.push({
-        text: `[صفحة رقم ${Number(p.pageNumber)}]`,
-      });
-      contentParts.push({
-        inlineData: {
-          mimeType: p.mimeType || 'image/jpeg',
-          data: stripDataUrlPrefix(p.base64Data),
-        },
-      });
+    if (extractedDocumentPages.length > 0) {
+      // Text-first path: route extracted PDF / DOCX text straight to Groq/LLM (never image_url)
+      for (const tp of extractedDocumentPages) {
+        contentParts.push({
+          text: `[نص مستخرج — صفحة رقم ${Number(tp.pageNumber)} من "${sourceFileName}"]\n${tp.text}`,
+        });
+      }
+    } else {
+      for (const p of pages) {
+        contentParts.push({
+          text: `[صفحة رقم ${Number(p.pageNumber)}]`,
+        });
+        contentParts.push({
+          inlineData: {
+            mimeType: p.mimeType || 'image/jpeg',
+            data: stripDataUrlPrefix(p.base64Data),
+          },
+        });
+      }
     }
 
     const { response, modelUsed } = await generateContentWithAutoDiscovery(

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { getAuthHeaders, parseJsonResponse } from '../../lib/api';
 import {
+  extractLocalPdfPageText,
   formatBytesCompact,
   openLocalPdfForSlicing,
   slicePdfPageToJpeg,
@@ -101,6 +102,29 @@ interface StructuredErrorState {
   attemptedModels?: GeminiAttemptDiagnostic[];
 }
 
+const DOCX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const LEGACY_DOC_MIME_TYPE = 'application/msword';
+const MAX_LOCAL_DOCX_BYTES = 4 * 1024 * 1024;
+const MIN_MEANINGFUL_TEXT_CHARS = 20;
+
+function countNonWhitespaceChars(text: string): number {
+  return String(text || '').replace(/\s+/g, '').length;
+}
+
+function readFileAsRawBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const idx = result.indexOf('base64,');
+      resolve(idx >= 0 ? result.slice(idx + 7) : result);
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف المرفق.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 const INITIAL_COUNTS: SmartIngestCounts = {
   chaptersCreated: 0,
   lessonsCreated: 0,
@@ -154,8 +178,10 @@ export function AdminCurriculumStudio() {
   const [newChapterCode, setNewChapterCode] = useState('');
   const [creatingChapter, setCreatingChapter] = useState(false);
 
-  // Tab 1: Zero-storage PDF slicer & batch runner
+  // Tab 1: Zero-storage PDF/DOCX extractor & batch runner
   const openedPdfRef = useRef<OpenedLocalPdf | null>(null);
+  const localDocxFileRef = useRef<File | null>(null);
+  const [localFileKind, setLocalFileKind] = useState<'pdf' | 'docx' | null>(null);
   const [localFileName, setLocalFileName] = useState('');
   const [localFileSize, setLocalFileSize] = useState(0);
   const [pdfPageCount, setPdfPageCount] = useState(0);
@@ -380,11 +406,66 @@ export function AdminCurriculumStudio() {
   const handleSelectLocalPdf = async (file: File | null) => {
     if (!file) return;
     setLastError(null);
+
+    const lowerName = file.name.toLowerCase();
+    const lowerMime = (file.type || '').toLowerCase();
+
+    if (lowerMime === LEGACY_DOC_MIME_TYPE || (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx'))) {
+      await openedPdfRef.current?.destroy();
+      openedPdfRef.current = null;
+      localDocxFileRef.current = null;
+      setLocalFileKind(null);
+      setLocalFileName('');
+      setLocalFileSize(0);
+      setPdfPageCount(0);
+      setLastError({
+        code: 'AI_DOC_LEGACY_UNSUPPORTED',
+        message: 'صيغة Word القديمة (.doc) غير مدعومة؛ يرجى حفظ الملف بصيغة .docx أو .pdf ثم إعادة الرفع.',
+        detail: 'Legacy binary .doc format is unsupported; please save as .docx.',
+      });
+      setStatusMessage('');
+      return;
+    }
+
+    const isDocx = lowerMime === DOCX_MIME_TYPE || lowerName.endsWith('.docx');
+    if (isDocx) {
+      await openedPdfRef.current?.destroy();
+      openedPdfRef.current = null;
+      if (file.size > MAX_LOCAL_DOCX_BYTES) {
+        localDocxFileRef.current = null;
+        setLocalFileKind(null);
+        setLocalFileName('');
+        setLocalFileSize(0);
+        setPdfPageCount(0);
+        setLastError({
+          code: 'AI_DOCUMENT_TOO_LARGE',
+          message: 'حجم ملف Word (.docx) يتجاوز الحد الأقصى للرفع المباشر (4 MB). يرجى تقسيم الملف أو تصديره إلى PDF نصي.',
+          detail: `DOCX file size ${file.size} exceeds ${MAX_LOCAL_DOCX_BYTES} bytes.`,
+        });
+        setStatusMessage('');
+        return;
+      }
+      localDocxFileRef.current = file;
+      setLocalFileKind('docx');
+      setLocalFileName(file.name);
+      setLocalFileSize(file.size);
+      setPdfPageCount(1);
+      setPageStart(1);
+      setPageEnd(1);
+      setBatches([]);
+      setPageThumbnails({});
+      currentJobIdRef.current = null;
+      setStatusMessage('ملف Word (.docx) جاهز لاستخراج النص المباشر وإرساله إلى الذكاء الاصطناعي.');
+      return;
+    }
+
     try {
       await openedPdfRef.current?.destroy();
+      localDocxFileRef.current = null;
       setStatusMessage('جارٍ قراءة ملف PDF محلياً في المتصفح (بدون رفع سحابي)...');
       const opened = await openLocalPdfForSlicing(file);
       openedPdfRef.current = opened;
+      setLocalFileKind('pdf');
       setLocalFileName(opened.fileName);
       setLocalFileSize(opened.fileSizeBytes);
       setPdfPageCount(opened.pageCount);
@@ -393,8 +474,10 @@ export function AdminCurriculumStudio() {
       setBatches([]);
       setPageThumbnails({});
       currentJobIdRef.current = null;
-      setStatusMessage(`جاهز لتقطيع ${opened.pageCount} صفحة محلياً على جهازك.`);
+      setStatusMessage(`جاهز لاستخراج النص محلياً من ${opened.pageCount} صفحة على جهازك.`);
     } catch (err: any) {
+      localDocxFileRef.current = null;
+      setLocalFileKind(null);
       setLastError({
         code: 'PDF_OPEN_ERROR',
         message: 'تعذر فتح ملف PDF محلياً. تأكد من أن الملف سليم وغير محمي بكلمة مرور.',
@@ -424,10 +507,17 @@ export function AdminCurriculumStudio() {
 
   const executeBatchList = async (plan: BatchPlanItem[], retryFailedOnly = false) => {
     const opened = openedPdfRef.current;
-    if (!opened || !textbookId) {
-      showToast('error', 'اختر الكتاب الدراسي وملف PDF محلي أولاً.');
+    const docxFile = localDocxFileRef.current;
+    const isDocxMode = localFileKind === 'docx' && Boolean(docxFile);
+
+    if ((!opened && !isDocxMode) || !textbookId) {
+      showToast('error', 'اختر الكتاب الدراسي وملف PDF أو Word (.docx) محلي أولاً.');
       return;
     }
+
+    const canUseVisionFallback = health?.provider === 'gemini';
+    const providerLabel =
+      health?.provider === 'groq' ? 'Groq' : health?.provider === 'gemini' ? 'Gemini' : 'الذكاء الاصطناعي';
 
     stopRef.current = false;
     pauseRef.current = false;
@@ -464,37 +554,97 @@ export function AdminCurriculumStudio() {
       setBatches(workingPlan);
 
       try {
-        setStatusMessage(
-          `جارٍ تقطيع وضغط الصفحات [${batch.pages.join(', ')}] محلياً في المتصفح...`
-        );
-        const slicedPages = [];
-        const newThumbs: Record<number, string> = {};
         let batchBytes = 0;
+        let resp;
 
-        for (const pNum of batch.pages) {
-          const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pNum);
-          slicedPages.push(sliced.payload);
-          batchBytes += sliced.estimatedBytes;
-          if (sliced.thumbnailDataUrl) newThumbs[pNum] = sliced.thumbnailDataUrl;
+        if (isDocxMode && docxFile) {
+          setStatusMessage('جارٍ قراءة ملف Word (.docx) وإرساله لاستخراج النص المباشر...');
+          const documentBase64 = await readFileAsRawBase64(docxFile);
+          batchBytes = docxFile.size;
+          setStatusMessage(
+            `جارٍ إرسال مستند Word (${formatBytesCompact(batchBytes)}) إلى ${providerLabel} للتصنيف والاستخراج...`
+          );
+          resp = await submitHybridBatch({
+            textbookId,
+            chapterUnitId,
+            fileHint,
+            sourceFileName: docxFile.name,
+            telegramUrl: telegramUrl.trim() || null,
+            saveStatus,
+            jobId: currentJobIdRef.current,
+            documentBase64,
+            documentMimeType: DOCX_MIME_TYPE,
+          });
+        } else if (opened) {
+          setStatusMessage(
+            `جارٍ استخراج النص من الصفحات [${batch.pages.join(', ')}] محلياً في المتصفح...`
+          );
+          const extractedTextPages: Array<{ pageNumber: number; text: string }> = [];
+          let totalTextChars = 0;
+          for (const pNum of batch.pages) {
+            const pageText = await extractLocalPdfPageText(opened.pdfDoc, pNum);
+            const chars = countNonWhitespaceChars(pageText);
+            if (chars > 0) {
+              extractedTextPages.push({ pageNumber: pNum, text: pageText });
+              totalTextChars += chars;
+            }
+          }
+
+          if (totalTextChars >= MIN_MEANINGFUL_TEXT_CHARS) {
+            batchBytes = extractedTextPages.reduce(
+              (acc, p) => acc + new TextEncoder().encode(p.text).byteLength,
+              0
+            );
+            setStatusMessage(
+              `جارٍ إرسال نص الصفحات [${batch.pages.join(', ')}] (${formatBytesCompact(
+                batchBytes
+              )}) إلى ${providerLabel} للتصنيف والاستخراج...`
+            );
+            resp = await submitHybridBatch({
+              textbookId,
+              chapterUnitId,
+              fileHint,
+              sourceFileName: opened.fileName,
+              telegramUrl: telegramUrl.trim() || null,
+              saveStatus,
+              jobId: currentJobIdRef.current,
+              textPages: extractedTextPages,
+            });
+          } else if (canUseVisionFallback) {
+            setStatusMessage(
+              `الصفحات [${batch.pages.join(', ')}] مصوّرة؛ جارٍ تحويلها محلياً وإرسالها إلى Gemini...`
+            );
+            const slicedPages = [];
+            const newThumbs: Record<number, string> = {};
+            for (const pNum of batch.pages) {
+              const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pNum);
+              slicedPages.push(sliced.payload);
+              batchBytes += sliced.estimatedBytes;
+              if (sliced.thumbnailDataUrl) newThumbs[pNum] = sliced.thumbnailDataUrl;
+            }
+            setPageThumbnails((prev) => ({ ...prev, ...newThumbs }));
+            resp = await submitHybridBatch({
+              textbookId,
+              chapterUnitId,
+              fileHint,
+              sourceFileName: opened.fileName,
+              telegramUrl: telegramUrl.trim() || null,
+              saveStatus,
+              jobId: currentJobIdRef.current,
+              pages: slicedPages,
+            });
+          } else {
+            throw new HybridApiError({
+              status: 422,
+              code: 'AI_PDF_SCANNED_NO_TEXT',
+              message:
+                'هذا ملف PDF مصوّر (صفحات بدون نص قابل للنسخ). يرجى رفع ملف PDF نصي أو ملف Word (.docx)، أو لصق النص مباشرة.',
+              detail: 'PDF contains no extractable text layer and no vision model is configured.',
+            });
+          }
+        } else {
+          throw new Error('لم يتم اختيار ملف صالح للتحليل.');
         }
-        setPageThumbnails((prev) => ({ ...prev, ...newThumbs }));
-
-        setStatusMessage(
-          `جارٍ إرسال الصفحات [${batch.pages.join(', ')}] (${formatBytesCompact(
-            batchBytes
-          )}) إلى Gemini للتصنيف والاستخراج...`
-        );
-
-        const resp = await submitHybridBatch({
-          textbookId,
-          chapterUnitId,
-          fileHint,
-          sourceFileName: opened.fileName,
-          telegramUrl: telegramUrl.trim() || null,
-          saveStatus,
-          jobId: currentJobIdRef.current,
-          pages: slicedPages,
-        });
 
         currentJobIdRef.current = resp.jobId || currentJobIdRef.current;
         setSessionDetectedType(resp.detectedFileType);
@@ -546,7 +696,7 @@ export function AdminCurriculumStudio() {
     if (!stopRef.current) {
       setStatusMessage(
         failedCount === 0
-          ? `اكتملت جميع الدفعات (${doneCount}/${workingPlan.length}) بنجاح دون تخزين ملف PDF سحابياً.`
+          ? `اكتملت جميع الدفعات (${doneCount}/${workingPlan.length}) بنجاح دون تخزين الملف الأصلي سحابياً.`
           : `انتهت الدفعات: ${doneCount} ناجحة، ${failedCount} فاشلة. يمكنك إعادة محاولة الفاشلة.`
       );
       if (doneCount > 0) {
@@ -576,20 +726,41 @@ export function AdminCurriculumStudio() {
     }
     setReanalyzingPage(pageNum);
     try {
-      const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pageNum);
-      if (sliced.thumbnailDataUrl) {
-        setPageThumbnails((prev) => ({ ...prev, [pageNum]: sliced.thumbnailDataUrl }));
+      const pageText = await extractLocalPdfPageText(opened.pdfDoc, pageNum);
+      if (countNonWhitespaceChars(pageText) >= MIN_MEANINGFUL_TEXT_CHARS) {
+        await submitHybridBatch({
+          textbookId,
+          chapterUnitId,
+          fileHint,
+          sourceFileName: opened.fileName,
+          telegramUrl: telegramUrl.trim() || null,
+          saveStatus: 'draft',
+          replaceExistingForPages: true,
+          textPages: [{ pageNumber: pageNum, text: pageText }],
+        });
+      } else if (health?.provider === 'gemini') {
+        const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pageNum);
+        if (sliced.thumbnailDataUrl) {
+          setPageThumbnails((prev) => ({ ...prev, [pageNum]: sliced.thumbnailDataUrl }));
+        }
+        await submitHybridBatch({
+          textbookId,
+          chapterUnitId,
+          fileHint,
+          sourceFileName: opened.fileName,
+          telegramUrl: telegramUrl.trim() || null,
+          saveStatus: 'draft',
+          replaceExistingForPages: true,
+          pages: [sliced.payload],
+        });
+      } else {
+        throw new HybridApiError({
+          status: 422,
+          code: 'AI_PDF_SCANNED_NO_TEXT',
+          message:
+            'هذه الصفحة مصوّرة (بدون نص قابل للنسخ). يرجى رفع ملف PDF نصي أو ملف Word (.docx)، أو لصق النص مباشرة.',
+        });
       }
-      await submitHybridBatch({
-        textbookId,
-        chapterUnitId,
-        fileHint,
-        sourceFileName: opened.fileName,
-        telegramUrl: telegramUrl.trim() || null,
-        saveStatus: 'draft',
-        replaceExistingForPages: true,
-        pages: [sliced.payload],
-      });
       showToast('success', `تمت إعادة تحليل الصفحة ${pageNum} واستبدال المسودات السابقة.`);
       await loadReview(chapterUnitId, textbookId);
     } catch (err: any) {
@@ -1111,14 +1282,14 @@ export function AdminCurriculumStudio() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-base font-bold text-[#2D2352]">
-                      محرك التحليل والتصنيف التلقائي (صفر تخزين PDF)
+                      محرك التحليل والتصنيف التلقائي (استخراج نصي مباشر — صفر تخزين)
                     </h2>
                     <p className="text-xs text-[#6B628A] mt-0.5">
-                      يُقرأ الملف محلياً في متصفحك وتُرسل الصور المضغوطة فقط (1–2 صفحة/دفعة) إلى Gemini لتحليلها وتوزيعها في Supabase.
+                      يُستخرج النص من ملفات PDF وWord (.docx) مباشرةً ويُرسل إلى الذكاء الاصطناعي (Groq / Gemini) للتصنيف والتوزيع في Supabase دون تخزين الملف الأصلي سحابياً.
                     </p>
                   </div>
                   <span className="px-2.5 py-1 rounded-lg bg-[#FEF5E8] border border-[#F0B775] text-[#945B1A] text-[11px] font-bold shrink-0">
-                    لا يُرفع الـ PDF سحابياً
+                    لا يُرفع الملف سحابياً
                   </span>
                 </div>
 
@@ -1126,7 +1297,7 @@ export function AdminCurriculumStudio() {
                 <label className="block border-2 border-dashed border-[#C7BFE3] hover:border-[#4D3C82] bg-[#FAF9FE] rounded-2xl p-6 text-center cursor-pointer transition">
                   <input
                     type="file"
-                    accept="application/pdf"
+                    accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                     className="hidden"
                     disabled={isRunning}
                     onChange={(e) => handleSelectLocalPdf(e.target.files?.[0] || null)}
@@ -1136,16 +1307,18 @@ export function AdminCurriculumStudio() {
                     <div>
                       <p className="text-sm font-bold text-[#2D2352]">{localFileName}</p>
                       <p className="text-xs text-[#6B628A] mt-1">
-                        {pdfPageCount} صفحة • {formatBytesCompact(localFileSize)} • جاهز للتقطيع المحلي
+                        {localFileKind === 'docx'
+                          ? `مستند Word (.docx) • ${formatBytesCompact(localFileSize)} • جاهز لاستخراج النص المباشر`
+                          : `${pdfPageCount} صفحة • ${formatBytesCompact(localFileSize)} • جاهز لاستخراج النص المحلي`}
                       </p>
                     </div>
                   ) : (
                     <div>
                       <p className="text-sm font-bold text-[#2D2352]">
-                        اضغط لاختيار أي ملف PDF من جهازك
+                        اضغط لاختيار ملف PDF نصي أو Word (.docx) من جهازك
                       </p>
                       <p className="text-xs text-[#6B628A] mt-1">
-                        يدعم الكتب المنهجية، الملازم الوزارية، أو الملفات المختلطة بأي حجم
+                        يدعم الكتب المنهجية، الملازم الوزارية، ومستندات Word الحديثة (.docx)
                       </p>
                     </div>
                   )}

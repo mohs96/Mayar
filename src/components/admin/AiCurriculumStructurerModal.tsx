@@ -59,13 +59,21 @@ export function AiCurriculumStructurerModal({
   const handleFilePick = (file: File | null) => {
     setError(null);
     if (!file) return;
-    const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-    if (!allowed.includes(file.type)) {
-      setError('الصيغ المدعومة للتحليل الذكي هي: PDF، PNG، JPG، WEBP فقط.');
+    const lowerName = (file.name || '').toLowerCase();
+    if (file.type === 'application/msword' || lowerName.endsWith('.doc')) {
+      setError('صيغة Word القديمة (.doc) غير مدعومة؛ يرجى حفظ الملف بصيغة .docx أو .pdf ثم إعادة الرفع.');
+      return;
+    }
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const allowed = ['application/pdf', docxMime, 'image/png', 'image/jpeg', 'image/webp'];
+    const isPdfExt = lowerName.endsWith('.pdf');
+    const isDocxExt = lowerName.endsWith('.docx');
+    if (!allowed.includes(file.type) && !isPdfExt && !isDocxExt) {
+      setError('الصيغ المدعومة للتحليل الذكي هي: PDF، Word (.docx)، PNG، JPG، WEBP فقط.');
       return;
     }
     if (file.size > MAX_AI_FILE_BYTES) {
-      setError('حجم الملف يتجاوز 2.6 ميجابايت للتحليل الفوري. يرجى اختيار صفحة واحدة أو لصق النص.');
+      setError('حجم الملف يتجاوز 2.6 ميجابايت للتحليل الفوري. يرجى اختيار ملف أصغر أو لصق النص.');
       return;
     }
     setAttachedFile(file);
@@ -207,7 +215,7 @@ export function AiCurriculumStructurerModal({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp"
+                  accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   className="hidden"
                   onChange={(e) => handleFilePick(e.target.files?.[0] || null)}
                 />
@@ -219,12 +227,12 @@ export function AiCurriculumStructurerModal({
                     <div className="text-sm font-black text-slate-900">
                       {attachedFile
                         ? attachedFile.name
-                        : 'أرفق صورة صفحة من الملزمة أو ملف PDF صغير'}
+                        : 'أرفق ملف PDF / Word (.docx) أو صورة صفحة من الملزمة'}
                     </div>
                     <div className="text-xs text-slate-500">
                       {attachedFile
                         ? `${(attachedFile.size / 1024).toFixed(0)} كيلوبايت — اضغط للاستبدال`
-                        : 'اسحب الملف هنا أو اضغط للاختيار (حتى 2.6 ميجابايت)'}
+                        : 'يدعم PDF النصي وWord (.docx) مباشرةً (حتى 2.6 ميجابايت)'}
                     </div>
                   </div>
                 </div>

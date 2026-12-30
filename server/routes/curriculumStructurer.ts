@@ -11,7 +11,18 @@ import {
   isGeminiConfigured,
 } from '../services/aiEngine/geminiClient';
 import { GeminiChainError, generateContentWithFallback } from '../lib/aiModels';
-import { AiClientError } from '../services/aiClient';
+import { AiClientError, hasConfiguredVisionSupport } from '../services/aiClient';
+import {
+  base64ToDocumentBuffer,
+  createLegacyDocError,
+  createScannedPdfError,
+  DOCX_MIME_TYPE,
+  DocumentExtractionError,
+  extractDocumentText,
+  isDocxMimeOrName,
+  isLegacyDocMimeOrName,
+  isPdfMimeOrName,
+} from '../lib/documentTextExtractor';
 import {
   IRAQI_MATH_CHAPTERS,
   type AiExtractedTopicDraft,
@@ -28,6 +39,7 @@ const ALLOWED_ROLES = ['admin', 'super_admin', 'teacher'];
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 const ALLOWED_UPLOAD_MIMES = new Set([
   'application/pdf',
+  DOCX_MIME_TYPE,
   'image/png',
   'image/jpeg',
   'image/webp',
@@ -623,23 +635,69 @@ curriculumStructurerRouter.post(
 
     if (!rawText && !cleanedBase64) {
       return res.status(400).json({
-        error: 'يرجى لصق نص الدرس أو رفع صورة / ملف PDF لصفحة من الملزمة قبل بدء التفصيل الذكي.',
+        error: 'يرجى لصق نص الدرس أو رفع ملف PDF / Word (.docx) أو صورة لصفحة من الملزمة قبل بدء التفصيل الذكي.',
       });
     }
 
-    if (cleanedBase64 && !ALLOWED_UPLOAD_MIMES.has(mimeType)) {
+    const isLegacyDoc = cleanedBase64 && isLegacyDocMimeOrName(mimeType, fileName);
+    if (isLegacyDoc) {
+      const legacyErr = createLegacyDocError();
+      return res.status(legacyErr.status).json({
+        ...legacyErr.toJSONPayload(),
+        errorCode: legacyErr.code,
+        statusDetail: legacyErr.detail,
+      });
+    }
+
+    const isDocx = cleanedBase64 && isDocxMimeOrName(mimeType, fileName);
+    const isPdf = cleanedBase64 && isPdfMimeOrName(mimeType, fileName);
+    const isImage = cleanedBase64 && !isPdf && !isDocx && mimeType.startsWith('image/') && ALLOWED_UPLOAD_MIMES.has(mimeType);
+
+    if (cleanedBase64 && !isPdf && !isDocx && !isImage) {
       return res.status(400).json({
-        error: 'صيغة الملف غير مدعومة للتحليل الذكي. الصيغ المدعومة: PDF، PNG، JPG، WEBP.',
+        code: 'AI_DOCUMENT_UNSUPPORTED_FORMAT',
+        errorCode: 'AI_DOCUMENT_UNSUPPORTED_FORMAT',
+        error: 'صيغة الملف غير مدعومة للتحليل الذكي. الصيغ المدعومة: PDF، Word (.docx)، PNG، JPG، WEBP.',
       });
     }
 
     try {
       const parts: Array<Record<string, any>> = [];
+      let extractedDocText = '';
 
-      if (cleanedBase64) {
+      if (cleanedBase64 && (isPdf || isDocx)) {
+        const docBuf = base64ToDocumentBuffer(cleanedBase64, process.env.VERCEL ? 4 * 1024 * 1024 : 18 * 1024 * 1024);
+        const extracted = await extractDocumentText({
+          buffer: docBuf,
+          mimeType: isDocx ? DOCX_MIME_TYPE : 'application/pdf',
+          filename: fileName,
+          maxBytes: process.env.VERCEL ? 4 * 1024 * 1024 : 18 * 1024 * 1024,
+        });
+
+        if (!extracted.isEmptyText) {
+          extractedDocText = extracted.text;
+        } else if (extracted.format === 'pdf' && hasConfiguredVisionSupport()) {
+          parts.push({
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: cleanedBase64,
+            },
+          });
+        } else if (extracted.format === 'pdf') {
+          throw createScannedPdfError();
+        } else {
+          return res.status(422).json({
+            ok: false,
+            code: 'AI_DOCUMENT_INVALID',
+            errorCode: 'AI_DOCUMENT_INVALID',
+            error: 'مستند Word (.docx) المرفق لا يحتوي على نص قابل للاستخراج.',
+            detail: 'DOCX extracted text is empty.',
+          });
+        }
+      } else if (cleanedBase64 && isImage) {
         parts.push({
           inlineData: {
-            mimeType: mimeType === 'application/pdf' ? 'application/pdf' : mimeType,
+            mimeType,
             data: cleanedBase64,
           },
         });
@@ -648,6 +706,9 @@ curriculumStructurerRouter.post(
       const promptLines = [
         `حلّل المادة الدراسية التالية الخاصة بـ «${chapterMeta.title}» من منهج الرياضيات للصف السادس العلمي العراقي.`,
         fileName ? `اسم الملف المرفق: ${fileName}` : '',
+        extractedDocText
+          ? `النص المستخرج من الملف المرفق (${isDocx ? 'Word .docx' : 'PDF'}):\n"""\n${extractedDocText}\n"""`
+          : '',
         rawText ? `النص المُلصق من الدرس أو الملزمة:\n"""\n${rawText}\n"""` : '',
         'استخرج منها محتوى منظماً بدقة عالية يشمل:',
         '1) المواضيع أو الدروس الفرعية بعناوين واضحة وملخص مركز.',
@@ -705,6 +766,13 @@ curriculumStructurerRouter.post(
         topics,
       });
     } catch (err: any) {
+      if (err instanceof DocumentExtractionError) {
+        return res.status(err.status).json({
+          ...err.toJSONPayload(),
+          errorCode: err.code,
+          statusDetail: err.detail,
+        });
+      }
       if (err instanceof AiClientError) {
         if (err.retryAfter) res.setHeader('Retry-After', err.retryAfter);
         return res.status(err.status).json({

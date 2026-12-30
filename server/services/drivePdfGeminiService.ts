@@ -7,9 +7,15 @@ import { PRIMARY_GEMINI_MODEL } from './aiEngine/geminiClient';
 import { generateContentWithFallback } from '../lib/aiModels';
 import { getSharedGeminiClient } from '../lib/geminiClient';
 import {
-  extractTextFromPdfBase64,
+  AiClientError,
+  hasConfiguredVisionSupport,
   resolveAiProviderOrNull,
 } from './aiClient';
+import {
+  createScannedPdfError,
+  extractDocumentText,
+  extractPdfTextFromBuffer,
+} from '../lib/documentTextExtractor';
 import {
   DriveApiClientError,
   DriveFileMeta,
@@ -803,49 +809,18 @@ async function extractPdfSampleTextFallbackFromPath(
       return null;
     }
     const rawBuf = await fs.promises.readFile(filePath);
-    const pdfjsLib: any = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(rawBuf),
-      useWorkerFetch: false,
-      isEvalSupported: false,
+    const extracted = await extractPdfTextFromBuffer(rawBuf, {
+      maxPages: maxSamplePages,
+      maxChars: 90_000,
+      sampleLarge: true,
     });
-    const doc = await loadingTask.promise;
-    const totalPages = Number(doc.numPages || 0);
-    if (totalPages <= 0) {
-      await doc.cleanup();
-      await loadingTask.destroy();
+    if (extracted.pageCount <= 0 || extracted.isEmptyText) {
       return null;
     }
-
-    const pageIndices: number[] = [];
-    const frontCount = Math.min(totalPages, 15);
-    for (let i = 1; i <= frontCount; i++) pageIndices.push(i);
-    if (totalPages > frontCount) {
-      const remainingSlots = Math.max(1, maxSamplePages - frontCount);
-      const step = Math.max(1, Math.floor((totalPages - frontCount) / remainingSlots));
-      for (let p = frontCount + 1; p <= totalPages && pageIndices.length < maxSamplePages; p += step) {
-        pageIndices.push(p);
-      }
-    }
-
-    const snippets: string[] = [];
-    for (const pNum of pageIndices) {
-      const pg = await doc.getPage(pNum);
-      const tc = await pg.getTextContent();
-      const txt = tc.items
-        .map((it: any) => it.str || '')
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (txt) {
-        snippets.push(`[صفحة ${pNum}]: ${txt.slice(0, 1400)}`);
-      }
-    }
-
-    await doc.cleanup();
-    await loadingTask.destroy();
-    const combined = snippets.join('\n\n');
-    return combined ? { totalPages, sampleText: combined.slice(0, 90_000) } : null;
+    return {
+      totalPages: extracted.pageCount,
+      sampleText: extracted.text,
+    };
   } catch {
     return null;
   }
@@ -1082,7 +1057,7 @@ async function analyzePdfBufferWithGemini(
           parts.push({
             text: `[محتوى نصي مستخرج من ملف PDF (${extracted.totalPages} صفحة)]\n${extracted.sampleText}`,
           });
-        } else {
+        } else if (hasConfiguredVisionSupport()) {
           const diskBuf = await fs.promises.readFile(filePath);
           parts.push({
             inlineData: {
@@ -1090,19 +1065,52 @@ async function analyzePdfBufferWithGemini(
               data: diskBuf.toString('base64'),
             },
           });
+        } else {
+          const scannedErr = createScannedPdfError();
+          throw new AiClientError({
+            code: scannedErr.code,
+            status: scannedErr.status,
+            provider: 'groq',
+            message: scannedErr.message,
+            detail: scannedErr.detail,
+            isTransient: false,
+          });
         }
       } else if (buffer) {
-        const extractedText = await extractTextFromPdfBase64(buffer.toString('base64'));
-        if (extractedText) {
+        const docRes = await extractDocumentText({
+          buffer,
+          mimeType: meta.mimeType,
+          filename: meta.name,
+        });
+        if (!docRes.isEmptyText) {
           parts.push({
-            text: `[محتوى نصي مستخرج من ملف PDF]\n${extractedText}`,
+            text: `[محتوى نصي مستخرج من ${docRes.format === 'docx' ? 'مستند Word (.docx)' : 'ملف PDF'}]\n${docRes.text}`,
           });
-        } else {
+        } else if (docRes.format === 'pdf' && hasConfiguredVisionSupport()) {
           parts.push({
             inlineData: {
               mimeType: 'application/pdf',
               data: buffer.toString('base64'),
             },
+          });
+        } else if (docRes.format === 'pdf') {
+          const scannedErr = createScannedPdfError();
+          throw new AiClientError({
+            code: scannedErr.code,
+            status: scannedErr.status,
+            provider: 'groq',
+            message: scannedErr.message,
+            detail: scannedErr.detail,
+            isTransient: false,
+          });
+        } else {
+          throw new AiClientError({
+            code: 'AI_DOCUMENT_INVALID',
+            status: 422,
+            provider: 'groq',
+            message: 'مستند Word (.docx) المرفق لا يحتوي على نص قابل للاستخراج.',
+            detail: 'DOCX extracted text is empty.',
+            isTransient: false,
           });
         }
       }

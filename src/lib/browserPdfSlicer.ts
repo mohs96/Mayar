@@ -91,6 +91,31 @@ export async function openLocalPdfForSlicing(file: File): Promise<OpenedLocalPdf
   };
 }
 
+/**
+ * Extracts readable UTF-8 text directly from a local PDF page without canvas rendering.
+ * Used for text-first Groq ingestion so text PDFs never trigger AI_VISION_UNSUPPORTED.
+ */
+export async function extractLocalPdfPageText(
+  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  pageNumber: number
+): Promise<string> {
+  const page = await pdfDoc.getPage(pageNumber);
+  const textContent = await page.getTextContent();
+  const raw = (textContent?.items || [])
+    .map((item: any) => {
+      const str = typeof item?.str === 'string' ? item.str : '';
+      return item?.hasEOL ? `${str}\n` : `${str} `;
+    })
+    .join('');
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export async function slicePdfPageToJpeg(
   pdfDoc: pdfjsLib.PDFDocumentProxy,
   pageNumber: number
