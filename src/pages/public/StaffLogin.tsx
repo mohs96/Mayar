@@ -12,16 +12,18 @@ import {
 } from 'lucide-react';
 import {
   GoogleAuthProvider,
-  browserLocalPersistence,
-  browserSessionPersistence,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import { auth } from '../../firebase/config';
+import {
+  applyAuthPersistence,
+  getRememberMePreference,
+  saveRememberMePreference,
+} from '../../lib/authPersistence';
 import { useAuthStore } from '../../store/authStore';
 import { formatFirebaseGoogleError, useAuth } from '../../contexts/AuthContext';
 import { useTranslation } from '../../i18n';
@@ -38,7 +40,7 @@ import {
 export function StaffLogin() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
 
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -83,7 +85,7 @@ export function StaffLogin() {
     setIsLoading(true);
 
     try {
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
       await signInWithEmailAndPassword(auth, email.trim(), password);
       const ok = await refreshUser();
       syncAuthErrorAfterRefresh(ok);
@@ -103,7 +105,7 @@ export function StaffLogin() {
     provider.setCustomParameters({ prompt: 'select_account' });
 
     try {
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
       if (shouldUseDirectRedirect()) {
         await signInWithRedirect(auth, provider);
         return;
@@ -356,7 +358,11 @@ export function StaffLogin() {
                   <input
                     type="checkbox"
                     checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRememberMe(next);
+                      saveRememberMePreference(next);
+                    }}
                     className="rounded border-[#8B85C9]/40 bg-[#141026] text-[#F0B775] focus:ring-[#F0B775]"
                   />
                   <span>{t('auth.rememberMe')}</span>

@@ -14,11 +14,8 @@ import {
 } from 'lucide-react';
 import {
   GoogleAuthProvider,
-  browserLocalPersistence,
-  browserSessionPersistence,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -26,6 +23,12 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth } from '../../firebase/config';
+import {
+  applyAuthPersistence,
+  clearCachedAuthProfile,
+  getRememberMePreference,
+  saveRememberMePreference,
+} from '../../lib/authPersistence';
 import { useAuthStore } from '../../store/authStore';
 import {
   PENDING_GENDER_STORAGE_KEY,
@@ -56,7 +59,7 @@ export function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
 
   const [error, setError] = useState('');
   const [isCredentialError, setIsCredentialError] = useState(false);
@@ -104,7 +107,7 @@ export function Login() {
     setIsLoading(true);
 
     try {
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
       await signInWithEmailAndPassword(auth, email.trim(), password);
       const ok = await refreshUser();
       syncAuthErrorAfterRefresh(ok);
@@ -144,6 +147,7 @@ export function Login() {
     try {
       window.sessionStorage.setItem(PENDING_GENDER_STORAGE_KEY, gender);
       applyStudentGenderTheme('student', gender);
+      await applyAuthPersistence(auth, rememberMe);
       const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
       if (fullName.trim() && userCredential.user) {
         await updateProfile(userCredential.user, {
@@ -184,6 +188,7 @@ export function Login() {
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem(PENDING_GENDER_STORAGE_KEY);
       }
+      clearCachedAuthProfile();
       await signOut(auth);
     } catch {
       // Proceed to clear local state even if remote sign-out fails
@@ -211,7 +216,7 @@ export function Login() {
         window.sessionStorage.setItem(PENDING_GENDER_STORAGE_KEY, gender);
         applyStudentGenderTheme('student', gender);
       }
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
 
       if (shouldUseDirectRedirect()) {
         await signInWithRedirect(auth, provider);
@@ -534,7 +539,11 @@ export function Login() {
                       <input
                         type="checkbox"
                         checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setRememberMe(next);
+                          saveRememberMePreference(next);
+                        }}
                         className="rounded border-[#C9C3E3] text-[#4D3C82] focus:ring-[#4D3C82]"
                       />
                       <span>{t('auth.rememberMe')}</span>

@@ -13,11 +13,8 @@ import {
 } from 'lucide-react';
 import {
   GoogleAuthProvider,
-  browserLocalPersistence,
-  browserSessionPersistence,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
-  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -25,6 +22,11 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth } from '../../firebase/config';
+import {
+  applyAuthPersistence,
+  getRememberMePreference,
+  saveRememberMePreference,
+} from '../../lib/authPersistence';
 import { useAuthStore } from '../../store/authStore';
 import { formatFirebaseGoogleError, useAuth } from '../../contexts/AuthContext';
 import { Input } from '../../components/ui/Input';
@@ -46,7 +48,7 @@ export function ParentLogin() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
 
   const [error, setError] = useState('');
   const [isCredentialError, setIsCredentialError] = useState(false);
@@ -95,7 +97,7 @@ export function ParentLogin() {
     setIsLoading(true);
 
     try {
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
       await signInWithEmailAndPassword(auth, email.trim(), password);
       const ok = await refreshUser();
       syncAuthErrorAfterRefresh(ok);
@@ -128,6 +130,7 @@ export function ParentLogin() {
     setIsLoading(true);
 
     try {
+      await applyAuthPersistence(auth, rememberMe);
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       if (fullName.trim() && cred.user) {
         await updateProfile(cred.user, { displayName: fullName.trim() });
@@ -160,7 +163,7 @@ export function ParentLogin() {
     provider.setCustomParameters({ prompt: 'select_account' });
 
     try {
-      await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+      await applyAuthPersistence(auth, rememberMe);
       if (shouldUseDirectRedirect()) {
         await signInWithRedirect(auth, provider);
         return;
@@ -516,7 +519,11 @@ export function ParentLogin() {
                       <input
                         type="checkbox"
                         checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setRememberMe(next);
+                          saveRememberMePreference(next);
+                        }}
                         className="rounded border-[#C9C3E3] text-[#4D3C82] focus:ring-[#4D3C82]"
                       />
                       <span>{t('auth.rememberMe')}</span>

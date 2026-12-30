@@ -1,20 +1,22 @@
 import { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
-import { StudentLayout } from './layouts/StudentLayout';
-import { AdminLayout } from './layouts/AdminLayout';
-import { ParentLayout } from './layouts/ParentLayout';
-import { SupervisorLayout } from './layouts/SupervisorLayout';
+const StudentLayout = lazy(() => import('./layouts/StudentLayout').then((m) => ({ default: m.StudentLayout })));
+const AdminLayout = lazy(() => import('./layouts/AdminLayout').then((m) => ({ default: m.AdminLayout })));
+const ParentLayout = lazy(() => import('./layouts/ParentLayout').then((m) => ({ default: m.ParentLayout })));
+const SupervisorLayout = lazy(() => import('./layouts/SupervisorLayout').then((m) => ({ default: m.SupervisorLayout })));
 import { AuthProvider } from './contexts/AuthContext';
 import { FocusModeProvider } from './context/FocusModeContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { RoleGuard } from './components/guards/RoleGuard';
-import { Home } from './pages/public/Home';
-import { Login } from './pages/public/Login';
-import { ParentLogin } from './pages/public/ParentLogin';
-import { StaffLogin } from './pages/public/StaffLogin';
-import { Activate } from './pages/public/Activate';
-import { PrivacyPolicy } from './pages/public/PrivacyPolicy';
+
+// Lazy-loaded Public pages
+const Home = lazy(() => import('./pages/public/Home').then((m) => ({ default: m.Home })));
+const Login = lazy(() => import('./pages/public/Login').then((m) => ({ default: m.Login })));
+const ParentLogin = lazy(() => import('./pages/public/ParentLogin').then((m) => ({ default: m.ParentLogin })));
+const StaffLogin = lazy(() => import('./pages/public/StaffLogin').then((m) => ({ default: m.StaffLogin })));
+const Activate = lazy(() => import('./pages/public/Activate').then((m) => ({ default: m.Activate })));
+const PrivacyPolicy = lazy(() => import('./pages/public/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })));
 
 // Lazy-loaded Student pages
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard').then((m) => ({ default: m.StudentDashboard })));
@@ -107,7 +109,10 @@ const AdminSubscriptionsPage = lazy(() => import('./pages/admin/AdminSubscriptio
 
 function RouteLoadingFallback() {
   return (
-    <div className="flex min-h-[40vh] w-full flex-col items-center justify-center gap-3 text-slate-500">
+    <div
+      dir="rtl"
+      className="flex min-h-[50vh] w-full flex-col items-center justify-center gap-3 text-slate-500 font-cairo"
+    >
       <Loader2 className="h-7 w-7 animate-spin text-primary-600" />
       <span className="text-sm font-medium">جاري تحميل الصفحة...</span>
     </div>

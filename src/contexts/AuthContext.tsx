@@ -2,6 +2,12 @@ import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { getRedirectResult, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { fetchWithRetry } from '../lib/api';
+import {
+  clearCachedAuthProfile,
+  getRememberMePreference,
+  loadCachedAuthProfile,
+  saveCachedAuthProfile,
+} from '../lib/authPersistence';
 import { useAuthStore } from '../store/authStore';
 import { BaseUser, Student, StudentGender } from '../types';
 
@@ -142,18 +148,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     applyStudentGenderTheme(user?.role, user?.gender);
   }, [user?.role, user?.gender]);
 
+  const callAuthMe = async (token: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), AUTH_ME_TIMEOUT_MS);
+    try {
+      return await fetchWithRetry(
+        '/api/auth/me',
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          signal: controller.signal,
+        },
+        AUTH_ME_MAX_RETRIES,
+        AUTH_ME_RETRY_BASE_DELAY_MS
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleTransientFailure = (firebaseUser: FirebaseUser, message: string): void => {
+    const existingUser = useAuthStore.getState().user;
+    if (existingUser && existingUser.uid === firebaseUser.uid) {
+      // Preserve active in-memory session on transient network/5xx/timeout errors
+      useAuthStore.setState({ isLoading: false, authError: message, isTransientError: true });
+      return;
+    }
+
+    const cachedProfile = loadCachedAuthProfile(firebaseUser.uid);
+    if (cachedProfile) {
+      // Hydrate last verified snapshot strictly matching active Firebase UID
+      useAuthStore.setState({
+        user: cachedProfile,
+        isAuthenticated: true,
+        isLoading: false,
+        authError: message,
+        isTransientError: true,
+      });
+      return;
+    }
+
+    // No cached snapshot yet, but Firebase session IS active: mark transient so RoleGuard shows retry UI instead of kicking to /login
+    failAuth(message, true);
+  };
+
   const fetchAuthoritativeUser = (firebaseUser: FirebaseUser): Promise<boolean> => {
     if (inFlightAuthRef.current && inFlightAuthRef.current.uid === firebaseUser.uid) {
       return inFlightAuthRef.current.promise;
     }
 
     const currentSeq = ++authSequenceRef.current;
-    setLoading(true);
+    // Keep existing user rendered silently if re-validating same UID to avoid UI flicker on mobile wake
+    const existingUid = useAuthStore.getState().user?.uid;
+    if (existingUid !== firebaseUser.uid) {
+      setLoading(true);
+    }
 
     const promise = (async (): Promise<boolean> => {
       try {
         // 1. Obtain current Firebase ID token
-        const idToken = await firebaseUser.getIdToken();
+        let idToken = await firebaseUser.getIdToken();
 
         // Guard against sign-out or account switch
         if (currentSeq !== authSequenceRef.current) return false;
@@ -188,52 +245,78 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (currentSeq !== authSequenceRef.current) return false;
 
         // 2. Call server-authoritative session bootstrap with 25s timeout + cold-start retries
-        const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), AUTH_ME_TIMEOUT_MS);
-        let response: Response;
-        try {
-          response = await fetchWithRetry(
-            '/api/auth/me',
-            {
-              method: 'GET',
-              headers: {
-                Authorization: `Bearer ${idToken}`,
-                'Content-Type': 'application/json',
-              },
-              signal: controller.signal,
-            },
-            AUTH_ME_MAX_RETRIES,
-            AUTH_ME_RETRY_BASE_DELAY_MS
-          );
-        } finally {
-          window.clearTimeout(timeoutId);
-        }
-
+        let response = await callAuthMe(idToken);
         if (currentSeq !== authSequenceRef.current) return false;
+
+        // 3. On 401 (possible stale ID token after mobile sleep), force-refresh token ONCE and retry
+        if (response.status === 401) {
+          try {
+            idToken = await firebaseUser.getIdToken(true);
+            if (currentSeq !== authSequenceRef.current) return false;
+            response = await callAuthMe(idToken);
+            if (currentSeq !== authSequenceRef.current) return false;
+          } catch (refreshErr: any) {
+            if (currentSeq !== authSequenceRef.current) return false;
+            const refreshCode = String(refreshErr?.code || '');
+            if (refreshCode === 'auth/network-request-failed' || refreshCode === 'auth/internal-error') {
+              handleTransientFailure(
+                firebaseUser,
+                'تعذر تحديث رمز الجلسة مؤقتاً بسبب الاتصال [NETWORK_ERROR]. يرجى إعادة المحاولة.'
+              );
+              return false;
+            }
+            clearCachedAuthProfile();
+            failAuth(formatAuthMeError(401, 'INVALID_TOKEN', ''), false);
+            return false;
+          }
+        }
 
         if (!response.ok) {
           const { message: serverMsg, code } = await extractServerError(response);
           if (currentSeq !== authSequenceRef.current) return false;
-          failAuth(formatAuthMeError(response.status, code, serverMsg));
+          const formatted = formatAuthMeError(response.status, code, serverMsg);
+
+          // Confirmed 401 (after refresh retry) or 403 -> clear cached snapshot & deny access
+          if (response.status === 401 || response.status === 403) {
+            clearCachedAuthProfile();
+            failAuth(formatted, false);
+            return false;
+          }
+
+          // Transient 5xx / 429 / gateway failure -> preserve valid active session
+          if (response.status >= 500 || response.status === 429 || response.status === 408) {
+            handleTransientFailure(firebaseUser, formatted);
+            return false;
+          }
+
+          failAuth(formatted, false);
           return false;
         }
 
         // Case: Firebase authenticated + backend authenticated + role returned
         const contentType = response.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
-          failAuth(`استجابة غير صالحة من خادم التحقق (${response.status}) [INVALID_RESPONSE].`);
+          // Often a transient HTML cold-start / proxy page on mobile
+          handleTransientFailure(
+            firebaseUser,
+            `استجابة غير صالحة من خادم التحقق (${response.status}) [INVALID_RESPONSE].`
+          );
           return false;
         }
 
         const data = await response.json().catch(() => null);
         if (currentSeq !== authSequenceRef.current) return false;
         if (!data) {
-          failAuth(`تعذر قراءة بيانات الجلسة من الخادم (${response.status}) [INVALID_JSON].`);
+          handleTransientFailure(
+            firebaseUser,
+            `تعذر قراءة بيانات الجلسة من الخادم (${response.status}) [INVALID_JSON].`
+          );
           return false;
         }
 
         if (!data.authenticated || !data.role) {
-          failAuth('لم يتم العثور على دور صالح لهذا الحساب [ROLE_NOT_FOUND].');
+          clearCachedAuthProfile();
+          failAuth('لم يتم العثور على دور صالح لهذا الحساب [ROLE_NOT_FOUND].', false);
           return false;
         }
 
@@ -255,16 +338,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         appUser.authProvider =
           appUser.authProvider || firebaseUser.providerData?.[0]?.providerId || undefined;
 
+        saveCachedAuthProfile(appUser, getRememberMePreference());
         setUser(appUser);
         return true;
       } catch (err: any) {
         if (currentSeq !== authSequenceRef.current) return false;
         console.error('[AuthContext] Network or unexpected error:', err);
-        if (err?.name === 'AbortError') {
-          failAuth('انتهت مهلة الاتصال بخادم التحقق (25 ثانية) [AUTH_TIMEOUT]. يرجى إعادة المحاولة.');
-        } else {
-          failAuth('تعذر الاتصال بالخادم [NETWORK_ERROR]. يرجى التحقق من اتصالك بالإنترنت والمحاولة مجدداً.');
-        }
+        const msg =
+          err?.name === 'AbortError'
+            ? 'انتهت مهلة الاتصال بخادم التحقق (25 ثانية) [AUTH_TIMEOUT]. يرجى إعادة المحاولة.'
+            : 'تعذر الاتصال بالخادم [NETWORK_ERROR]. يرجى التحقق من اتصالك بالإنترنت والمحاولة مجدداً.';
+        handleTransientFailure(firebaseUser, msg);
         return false;
       }
     })();
@@ -301,6 +385,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Logged out / unauthenticated
         authSequenceRef.current++;
         inFlightAuthRef.current = null;
+        clearCachedAuthProfile();
         logout();
       }
     });
@@ -311,6 +396,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = async (): Promise<boolean> => {
     const currentUser = auth.currentUser;
     if (!currentUser) {
+      clearCachedAuthProfile();
       logout();
       return false;
     }

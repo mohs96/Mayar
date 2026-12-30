@@ -10,6 +10,7 @@ import {
 } from 'firebase/auth';
 import { motion, useReducedMotion } from 'motion/react';
 import { auth } from '../../firebase/config';
+import { applyAuthPersistence, getRememberMePreference } from '../../lib/authPersistence';
 import {
   normalizeArabicDigits,
   normalizeStudentCodeInput,
@@ -774,6 +775,7 @@ export function Activate() {
           return;
         }
 
+        await applyAuthPersistence(auth, getRememberMePreference());
         if (authTab === 'new_account') {
           const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
           currentUser = cred.user;
@@ -809,6 +811,7 @@ export function Activate() {
       if (!auth.currentUser) {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
+        await applyAuthPersistence(auth, getRememberMePreference());
         await signInWithPopup(auth, provider);
       }
       await completeActivationOnServer(verifiedCode);

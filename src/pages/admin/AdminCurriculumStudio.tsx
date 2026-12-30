@@ -29,13 +29,13 @@ import {
   X,
 } from 'lucide-react';
 import { getAuthHeaders, parseJsonResponse } from '../../lib/api';
-import {
-  extractLocalPdfPageText,
-  formatBytesCompact,
-  openLocalPdfForSlicing,
-  slicePdfPageToJpeg,
-  type OpenedLocalPdf,
-} from '../../lib/browserPdfSlicer';
+import type { OpenedLocalPdf } from '../../lib/browserPdfSlicer';
+
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 import { MathMarkdown } from '../../components/ui/MathMarkdown';
 import { StudioEvolutionTab } from '../../components/admin/StudioEvolutionTab';
 import { useAuthStore } from '../../store/authStore';
@@ -463,6 +463,7 @@ export function AdminCurriculumStudio() {
       await openedPdfRef.current?.destroy();
       localDocxFileRef.current = null;
       setStatusMessage('جارٍ قراءة ملف PDF محلياً في المتصفح (بدون رفع سحابي)...');
+      const { openLocalPdfForSlicing } = await import('../../lib/browserPdfSlicer');
       const opened = await openLocalPdfForSlicing(file);
       openedPdfRef.current = opened;
       setLocalFileKind('pdf');
@@ -581,6 +582,7 @@ export function AdminCurriculumStudio() {
           );
           const extractedTextPages: Array<{ pageNumber: number; text: string }> = [];
           let totalTextChars = 0;
+          const { extractLocalPdfPageText } = await import('../../lib/browserPdfSlicer');
           for (const pNum of batch.pages) {
             const pageText = await extractLocalPdfPageText(opened.pdfDoc, pNum);
             const chars = countNonWhitespaceChars(pageText);
@@ -616,6 +618,7 @@ export function AdminCurriculumStudio() {
             );
             const slicedPages = [];
             const newThumbs: Record<number, string> = {};
+            const { slicePdfPageToJpeg } = await import('../../lib/browserPdfSlicer');
             for (const pNum of batch.pages) {
               const sliced = await slicePdfPageToJpeg(opened.pdfDoc, pNum);
               slicedPages.push(sliced.payload);
@@ -726,6 +729,7 @@ export function AdminCurriculumStudio() {
     }
     setReanalyzingPage(pageNum);
     try {
+      const { extractLocalPdfPageText, slicePdfPageToJpeg } = await import('../../lib/browserPdfSlicer');
       const pageText = await extractLocalPdfPageText(opened.pdfDoc, pageNum);
       if (countNonWhitespaceChars(pageText) >= MIN_MEANINGFUL_TEXT_CHARS) {
         await submitHybridBatch({
