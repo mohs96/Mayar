@@ -249,6 +249,7 @@
   direction: ltr;
   unicode-bidi: isolate;
   display: inline-block;
+  max-width: 100%;
 }
 
 .katex-display {
@@ -258,10 +259,22 @@
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  white-space: nowrap;
   padding-block: 0.4rem;
   padding-inline: 0.5rem;
   margin: 0.75rem 0;
   -webkit-overflow-scrolling: touch;
+}
+
+.katex-display > .katex {
+  display: inline-block;
+  max-width: none;
+  white-space: nowrap;
+}
+
+.miyar-math-prose {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .miyar-math-prose .katex-display {
@@ -274,8 +287,31 @@
   margin: 0.9rem 0;
 }
 
+.miyar-math-inline {
+  overflow-wrap: break-word;
+}
+
 .miyar-math-inline .katex {
-  margin-inline: 0.12rem;
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
+  margin-inline: 0.14rem;
+  vertical-align: middle;
+}
+
+@media (max-width: 639px) {
+  .katex-display {
+    font-size: 0.88rem;
+  }
+
+  .miyar-math-prose .katex-display {
+    text-align: left;
+    padding: 0.65rem 0.75rem;
+  }
+
+  .miyar-math-inline .katex {
+    font-size: 0.95em;
+  }
 }
 
 .miyar-math-card-box .katex-display {

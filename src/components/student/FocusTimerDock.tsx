@@ -129,10 +129,10 @@ export function FocusTimerDock() {
       {/* Floating Collapsible Focus Timer Dock */}
       <div
         dir="rtl"
-        className="fixed bottom-20 md:bottom-5 left-4 z-40 flex flex-col items-start gap-2"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 md:left-4 z-40 flex flex-col items-start gap-2"
       >
         {expanded && (
-          <div className="w-72 rounded-2xl bg-white border border-[#DCD6F0] shadow-2xl p-4 space-y-3">
+          <div className="w-[min(18rem,calc(100vw-1.5rem))] rounded-2xl bg-white border border-[#DCD6F0] shadow-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-black text-[#2D2352] flex items-center gap-1.5">
@@ -233,20 +233,32 @@ export function FocusTimerDock() {
           </div>
         )}
 
-        {/* Compact Trigger Pill */}
+        {/* Compact Trigger Pill (circular icon-only FAB on mobile when idle) */}
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className={`h-10 px-3.5 rounded-full shadow-lg border flex items-center gap-2 text-xs font-black transition ${
+          aria-label="تركيز"
+          title="تركيز"
+          className={`h-10 rounded-full shadow-lg border flex items-center justify-center text-xs font-black transition ${
+            isRunning || timer.status === 'paused'
+              ? 'px-2.5 md:px-3.5 gap-1.5 md:gap-2'
+              : 'w-10 p-0 md:w-auto md:px-3.5 md:gap-2'
+          } ${
             timer.status === 'break'
               ? 'bg-emerald-600 text-white border-emerald-500'
               : isRunning
               ? 'bg-[#4D3C82] text-white border-[#8B85C9]'
-              : 'bg-white text-[#4D3C82] border-[#DCD6F0] hover:bg-[#F3F0FA]'
+              : 'bg-white/95 backdrop-blur-sm text-[#4D3C82] border-[#DCD6F0] hover:bg-[#F3F0FA]'
           }`}
         >
-          <Timer className={`w-4 h-4 ${isRunning ? 'text-[#F0B775]' : 'text-[#4D3C82]'}`} />
-          <span className="tabular-nums">
+          <Timer className={`w-4 h-4 shrink-0 ${isRunning ? 'text-[#F0B775]' : 'text-[#4D3C82]'}`} />
+          <span
+            className={
+              isRunning || timer.status === 'paused'
+                ? 'tabular-nums'
+                : 'hidden md:inline tabular-nums'
+            }
+          >
             {isRunning || timer.status === 'paused'
               ? formatClock(timer.remainingSeconds)
               : 'تركيز'}

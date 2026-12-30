@@ -6,9 +6,34 @@
 const BLOCK_ENV_REGEX =
   /(\\begin\{(?:cases|pmatrix|bmatrix|vmatrix|matrix|aligned|align\*?|gather\*?|equation\*?|array)\}[\s\S]*?\\end\{(?:cases|pmatrix|bmatrix|vmatrix|matrix|aligned|align\*?|gather\*?|equation\*?|array)\})/g;
 
+const MISSING_SLASH_CMD_REGEX =
+  /(?<![\\a-zA-Z])(mathbb|sqrt|frac|text|textbf|mathrm|overline|underline|vec|hat|bar)(?=\s*[\{\[])/g;
+
+const MISSING_SLASH_SYM_REGEX =
+  /(?<![\\a-zA-Z])(cdot|times|pm|mp|leq|geq|neq|approx|equiv|Rightarrow|Leftarrow|Leftrightarrow|infty)(?![a-zA-Z])/g;
+
+/**
+ * Cleans common AI/OCR LaTeX defects inside an already-delimited math span
+ * without altering normal prose.
+ */
+function sanitizeInnerLatex(inner: string): string {
+  let expr = String(inner).trim();
+  if (!expr) return '';
+
+  // Repair malformed \- used as subtraction before numbers, vars, or grouping (e.g. \sqrt{-3}\-1)
+  expr = expr.replace(/\\-(?=\s*[\d(a-zA-Z\\])/g, '-');
+
+  // Restore missing leading backslash on unambiguous LaTeX commands/symbols
+  expr = expr.replace(MISSING_SLASH_CMD_REGEX, '\\$1');
+  expr = expr.replace(MISSING_SLASH_SYM_REGEX, '\\$1');
+
+  return expr;
+}
+
 /**
  * Normalizes alternate LaTeX delimiters (\(...\), \[...\]) and bare block math
- * environments into standard remark-math / KaTeX delimiters ($...$, $$...$$).
+ * environments into standard remark-math / KaTeX delimiters ($...$, $$...$$),
+ * while defensively repairing common escaped/missing-backslash LaTeX issues.
  */
 export function normalizeMathMarkdown(raw?: string | null): string {
   if (!raw) return '';
@@ -16,18 +41,44 @@ export function normalizeMathMarkdown(raw?: string | null): string {
 
   // Convert \[ ... \] display math to $$ ... $$
   text = text.replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, (_match, inner) => {
-    return `\n$$\n${String(inner).trim()}\n$$\n`;
+    const cleaned = sanitizeInnerLatex(String(inner));
+    return cleaned ? `\n$$\n${cleaned}\n$$\n` : '';
   });
 
   // Convert \( ... \) inline math to $ ... $
   text = text.replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, (_match, inner) => {
-    return `$${String(inner).trim()}$`;
+    const cleaned = sanitizeInnerLatex(String(inner));
+    return cleaned ? `$${cleaned}$` : '';
   });
 
   // Normalize ```math or ```latex fenced blocks to $$ ... $$
   text = text.replace(/```(?:math|latex)\s*\n([\s\S]*?)```/gi, (_match, inner) => {
-    return `\n$$\n${String(inner).trim()}\n$$\n`;
+    const cleaned = sanitizeInnerLatex(String(inner));
+    return cleaned ? `\n$$\n${cleaned}\n$$\n` : '';
   });
+
+  // Repair escaped closing delimiter like $mathbb{C}\$ or $x^2 + 1\$
+  text = text.replace(/(?<!\\)\$([^$\n]{1,180}?)\\\$/g, (_match, inner) => {
+    const cleaned = sanitizeInnerLatex(String(inner));
+    return cleaned ? `$${cleaned}$` : '';
+  });
+
+  // Wrap bare \mathbb{...} outside existing $...$ delimiters (e.g. "في مجموعة mathbb{C}")
+  text = text
+    .split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g)
+    .map((segment) => {
+      if (segment.startsWith('$$') && segment.endsWith('$$') && segment.length >= 4) {
+        const inner = sanitizeInnerLatex(segment.slice(2, -2));
+        return inner ? `$$\n${inner}\n$$` : '';
+      }
+      if (segment.startsWith('$') && segment.endsWith('$') && segment.length >= 2) {
+        const inner = sanitizeInnerLatex(segment.slice(1, -1));
+        return inner ? `$${inner}$` : '';
+      }
+      // Prose segment: rescue unmistakable bare math tokens like mathbb{C}
+      return segment.replace(/(?<![\\a-zA-Z])mathbb\{([A-Za-z]+)\}/g, '$\\mathbb{$1}$');
+    })
+    .join('');
 
   // Wrap standalone \begin{cases|pmatrix|aligned...} blocks if not already inside $ or $$
   text = text.replace(BLOCK_ENV_REGEX, (match, _grp, offset, fullStr) => {

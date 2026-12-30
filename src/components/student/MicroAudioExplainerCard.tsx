@@ -29,6 +29,8 @@ interface MicroAudioExplainerCardProps {
   chapterId?: string;
   autoOpen?: boolean;
   label?: string;
+  triggerClassName?: string;
+  wrapperClassName?: string;
   onClose?: () => void;
 }
 
@@ -39,6 +41,8 @@ export function MicroAudioExplainerCard({
   chapterId,
   autoOpen = false,
   label = 'اسمع الفكرة بـ 60 ثانية',
+  triggerClassName,
+  wrapperClassName,
   onClose,
 }: MicroAudioExplainerCardProps) {
   const [open, setOpen] = useState(autoOpen);
@@ -201,10 +205,13 @@ export function MicroAudioExplainerCard({
       <button
         type="button"
         onClick={() => void loadScriptAndOpen()}
-        className="px-3 py-1.5 rounded-xl bg-[#EFEBF9] hover:bg-[#E2DAF5] border border-[#C9C0E8] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5 transition"
+        className={
+          triggerClassName ||
+          'px-3 py-1.5 rounded-xl bg-[#EFEBF9] hover:bg-[#E2DAF5] border border-[#C9C0E8] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5 transition'
+        }
       >
-        <Headphones className="w-3.5 h-3.5 text-[#4D3C82]" />
-        <span>{label}</span>
+        <Headphones className="w-3.5 h-3.5 text-[#4D3C82] shrink-0" />
+        <span className="leading-tight">{label}</span>
       </button>
     );
   }
@@ -218,7 +225,7 @@ export function MicroAudioExplainerCard({
   return (
     <div
       dir="rtl"
-      className="rounded-2xl bg-gradient-to-l from-[#F4F1FC] to-white border-2 border-[#8B85C9]/60 p-4 space-y-3 shadow-sm"
+      className={`rounded-2xl bg-gradient-to-l from-[#F4F1FC] to-white border-2 border-[#8B85C9]/60 p-4 space-y-3 shadow-sm ${wrapperClassName || ''}`}
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">

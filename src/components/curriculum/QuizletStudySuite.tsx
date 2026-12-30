@@ -655,12 +655,12 @@ export function QuizletStudySuite({
   return (
     <section
       dir="rtl"
-      className="rounded-2xl border border-[#DCD6F0] bg-[#FFFFFF] shadow-[0_6px_28px_-12px_rgba(77,60,130,0.16)] overflow-hidden"
+      className="rounded-2xl border border-[#DCD6F0] bg-[#FFFFFF] shadow-[0_6px_28px_-12px_rgba(77,60,130,0.16)] overflow-x-clip"
     >
       {/* Suite Header */}
-      <div className="bg-gradient-to-l from-[#4D3C82] via-[#5E4D99] to-[#8B85C9] text-white p-5 sm:p-6">
+      <div className="rounded-t-2xl bg-gradient-to-l from-[#4D3C82] via-[#5E4D99] to-[#8B85C9] text-white p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 mb-2">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-semibold">
                 <Sparkles className="w-3.5 h-3.5 text-[#F0B775]" />
@@ -673,7 +673,9 @@ export function QuizletStudySuite({
                 </div>
               )}
             </div>
-            <h2 className="font-cairo text-lg sm:text-xl font-bold">{data.chapter.title}</h2>
+            <h2 className="font-cairo text-lg sm:text-xl font-bold break-words">
+              <MathMarkdown inline content={data.chapter.title || ''} />
+            </h2>
             <p className="text-xs text-white/85 mt-0.5">
               {allExercises.length} سؤال وحل موثّق • {data.flashcards.length} بطاقة ذكية • {data.commonMistakes.length} تنبيه خطأ شائع
             </p>
@@ -761,7 +763,7 @@ export function QuizletStudySuite({
       </div>
 
       {/* Mode Body */}
-      <div className="p-4 sm:p-6 bg-[#F8F7FC]">
+      <div className="rounded-b-2xl p-3.5 sm:p-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-6 bg-[#F8F7FC]">
         {/* === TAB 1: SOLUTIONS & EXPLANATION LADDER === */}
         {activeTab === 'solutions' && (
           <div className="space-y-4">
@@ -811,100 +813,116 @@ export function QuizletStudySuite({
                       className="bg-white rounded-2xl border border-[#E7E3F3] p-5 shadow-sm space-y-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                          <span className="px-2 py-0.5 rounded-full bg-[#EFEBF9] text-[#4D3C82]">
-                            #{idx + 1} • {ex.lesson_title}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold min-w-0">
+                          <span className="px-2 py-0.5 rounded-full bg-[#EFEBF9] text-[#4D3C82] break-words max-w-full">
+                            #{idx + 1} • <MathMarkdown inline content={ex.lesson_title || ''} />
                           </span>
-                          <span className={`px-2 py-0.5 rounded-full border ${badge.cls}`}>
+                          <span className={`px-2 py-0.5 rounded-full border shrink-0 ${badge.cls}`}>
                             {badge.label}
                           </span>
                           {ex.is_ministerial && (
-                            <span className="px-2 py-0.5 rounded-full bg-[#FEF5E8] text-[#945B1A] border border-[#F0B775]">
+                            <span className="px-2 py-0.5 rounded-full bg-[#FEF5E8] text-[#945B1A] border border-[#F0B775] shrink-0">
                               وزاري {ex.source_year || ''} {ex.source_round || ''}
                             </span>
                           )}
                         </div>
                         {ex.source_page_number && (
-                          <span className="text-[11px] text-[#6B628A]">ص {ex.source_page_number}</span>
+                          <span className="text-[11px] text-[#6B628A] shrink-0">ص {ex.source_page_number}</span>
                         )}
                       </div>
 
-                      <div className="text-sm sm:text-base font-semibold text-[#1E1A2E] leading-relaxed">
+                      <div className="text-sm sm:text-base font-semibold text-[#1E1A2E] leading-relaxed min-w-0">
                         <MathMarkdown content={ex.statement} />
                       </div>
 
-                      {/* Active Thinking 3-Button Toolbar */}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleStartCue(ex)}
-                          className="px-3 py-1.5 rounded-xl bg-[#FEF5E8] hover:bg-[#FDE9CB] border border-[#F0B775]/70 text-[#945B1A] text-xs font-bold flex items-center gap-1.5 transition"
-                        >
-                          <Lightbulb className="w-3.5 h-3.5" />
-                          شلون أبدأ؟
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!isOnline}
-                          title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتصحيح صورة الدفتر' : undefined}
-                          onClick={() =>
-                            setGraderTarget({
-                              exerciseId: ex.id,
-                              problemStatement: ex.statement,
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-[#4D3C82] hover:bg-[#3F306E] text-white text-xs font-bold flex items-center gap-1.5 transition shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
-                        >
-                          <Camera className="w-3.5 h-3.5 text-[#F0B775]" />
-                          {isOnline ? 'صوّر حلك للتصحيح الوزاري (من 10)' : 'تصحيح الورقة (يتطلب إنترنت)'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={twinLoading[ex.id] || !isOnline}
-                          title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتوليد سؤال توأم' : undefined}
-                          onClick={() => void handleGenerateTwin(ex)}
-                          className="px-3 py-1.5 rounded-xl bg-[#F3F0FA] hover:bg-[#E7E1F6] border border-[#D8D2EB] text-[#4D3C82] text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
-                        >
-                          {twinLoading[ex.id] ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          {isOnline ? 'سؤال توأم (تأكّد إنك فهمت)' : 'سؤال توأم (أونلاين فقط)'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRescueTarget({
-                              exerciseId: ex.id,
-                              statement: ex.statement,
-                              mistakeText: ex.solution?.common_mistake || undefined,
-                              lessonTitle: ex.lesson_title || chapterTitle,
-                              unitId: ex.unit_id || chapterId,
-                              chapterId,
-                              textbookId,
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1.5 transition"
-                        >
-                          <Wrench className="w-3.5 h-3.5 text-amber-700" />
-                          أساسيات (3 دقائق)
-                        </button>
-                        {(ex.difficulty === 'hard' || ex.difficulty === 'very_hard' || ex.is_ministerial) && (
-                          <MicroAudioExplainerCard
-                            chapterId={chapterId}
-                            request={{
-                              targetType: 'exercise',
-                              targetId: ex.id,
-                              title: ex.lesson_title || 'شرح الفكرة بـ 60 ثانية',
-                              statementOrContent: ex.statement,
-                              solutionSummary: ex.solution?.final_answer || null,
-                              commonMistake: ex.solution?.common_mistake || null,
-                              lessonTitle: ex.lesson_title || chapterTitle || null,
-                            }}
-                          />
-                        )}
-                      </div>
+                      {/* Active Thinking Toolbar: full-width primary CTA + balanced 2x2 secondary grid on mobile */}
+                      {(() => {
+                        const showAudio =
+                          ex.difficulty === 'hard' ||
+                          ex.difficulty === 'very_hard' ||
+                          Boolean(ex.is_ministerial);
+                        return (
+                          <div className="grid grid-cols-2 gap-2 pt-1 sm:flex sm:flex-wrap sm:items-center">
+                            <button
+                              type="button"
+                              disabled={!isOnline}
+                              title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتصحيح صورة الدفتر' : undefined}
+                              onClick={() =>
+                                setGraderTarget({
+                                  exerciseId: ex.id,
+                                  problemStatement: ex.statement,
+                                })
+                              }
+                              className="col-span-2 w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#4D3C82] hover:bg-[#3F306E] text-white text-xs font-bold flex items-center justify-center text-center gap-1.5 transition shadow-sm disabled:opacity-45 disabled:cursor-not-allowed sm:w-auto sm:min-h-0 sm:py-1.5 sm:order-2"
+                            >
+                              <Camera className="w-3.5 h-3.5 text-[#F0B775] shrink-0" />
+                              <span className="leading-tight">
+                                {isOnline ? 'صوّر حلك للتصحيح الوزاري (من 10)' : 'تصحيح الورقة (يتطلب إنترنت)'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleStartCue(ex)}
+                              className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#FEF5E8] hover:bg-[#FDE9CB] border border-[#F0B775]/70 text-[#945B1A] text-xs font-bold flex items-center justify-center text-center gap-1.5 transition sm:w-auto sm:min-h-0 sm:px-3 sm:order-1"
+                            >
+                              <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                              <span className="leading-tight">شلون أبدأ؟</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={twinLoading[ex.id] || !isOnline}
+                              title={!isOnline ? 'يتطلب اتصالاً بالإنترنت لتوليد سؤال توأم' : undefined}
+                              onClick={() => void handleGenerateTwin(ex)}
+                              className="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#F3F0FA] hover:bg-[#E7E1F6] border border-[#D8D2EB] text-[#4D3C82] text-xs font-bold flex items-center justify-center text-center gap-1.5 transition disabled:opacity-50 sm:w-auto sm:min-h-0 sm:px-3 sm:order-3"
+                            >
+                              {twinLoading[ex.id] ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span className="leading-tight">
+                                {isOnline ? 'سؤال توأم (تأكّد إنك فهمت)' : 'سؤال توأم (أونلاين فقط)'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRescueTarget({
+                                  exerciseId: ex.id,
+                                  statement: ex.statement,
+                                  mistakeText: ex.solution?.common_mistake || undefined,
+                                  lessonTitle: ex.lesson_title || chapterTitle,
+                                  unitId: ex.unit_id || chapterId,
+                                  chapterId,
+                                  textbookId,
+                                })
+                              }
+                              className={`${
+                                showAudio ? '' : 'col-span-2 '
+                              }w-full min-h-[40px] px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-center text-center gap-1.5 transition sm:w-auto sm:min-h-0 sm:px-3 sm:order-4`}
+                            >
+                              <Wrench className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span className="leading-tight">أساسيات (3 دقائق)</span>
+                            </button>
+                            {showAudio && (
+                              <MicroAudioExplainerCard
+                                chapterId={chapterId}
+                                triggerClassName="w-full min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#EFEBF9] hover:bg-[#E2DAF5] border border-[#C9C0E8] text-[#4D3C82] text-xs font-bold flex items-center justify-center text-center gap-1.5 transition sm:w-auto sm:min-h-0 sm:px-3 sm:order-5"
+                                wrapperClassName="col-span-2 w-full sm:order-5"
+                                request={{
+                                  targetType: 'exercise',
+                                  targetId: ex.id,
+                                  title: ex.lesson_title || 'شرح الفكرة بـ 60 ثانية',
+                                  statementOrContent: ex.statement,
+                                  solutionSummary: ex.solution?.final_answer || null,
+                                  commonMistake: ex.solution?.common_mistake || null,
+                                  lessonTitle: ex.lesson_title || chapterTitle || null,
+                                }}
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Inline Non-Spoiling Start Cue Panel */}
                       {openCueId[ex.id] && (
@@ -930,8 +948,9 @@ export function QuizletStudySuite({
                                 <MathMarkdown content={startCues[ex.id].methodChoiceReasonAr} />
                               </div>
                               {startCues[ex.id].keyLawLatex && (
-                                <div className="bg-white rounded-xl border border-[#F0B775]/40 p-2 text-center overflow-x-auto">
+                                <div dir="ltr" className="bg-white rounded-xl border border-[#F0B775]/40 p-2 text-center overflow-x-auto">
                                   <MathMarkdown
+                                    forceDir="ltr"
                                     content={`$$${startCues[ex.id].keyLawLatex!.replace(/^\$\$|\$\$$/g, '')}$$`}
                                   />
                                 </div>
@@ -990,9 +1009,9 @@ export function QuizletStudySuite({
                         return (
                           <div className="rounded-2xl bg-[#F4F1FC] border-2 border-[#8B85C9] p-4 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-xs font-black text-[#4D3C82] flex items-center gap-1.5">
-                                <Copy className="w-4 h-4" />
-                                {tw.title}
+                              <span className="text-xs font-black text-[#4D3C82] flex items-center gap-1.5 min-w-0 leading-snug">
+                                <Copy className="w-4 h-4 shrink-0" />
+                                <MathMarkdown inline content={tw.title || ''} />
                               </span>
                               <button
                                 type="button"
@@ -1051,13 +1070,14 @@ export function QuizletStudySuite({
                                     key={si}
                                     className="rounded-xl bg-white border border-[#E7E3F3] p-3 text-xs space-y-1"
                                   >
-                                    <div className="font-bold text-[#4D3C82]">
-                                      خطوة {st.step_number}: {st.title}
+                                    <div className="font-bold text-[#4D3C82] leading-snug">
+                                      خطوة {st.step_number}: <MathMarkdown inline content={st.title || ''} />
                                     </div>
                                     <MathMarkdown content={st.body} />
                                     {st.math_latex && (
-                                      <div className="bg-[#FAF9FE] p-2 rounded-lg text-center overflow-x-auto">
+                                      <div dir="ltr" className="bg-[#FAF9FE] p-2 rounded-lg text-center overflow-x-auto">
                                         <MathMarkdown
+                                          forceDir="ltr"
                                           content={`$$${st.math_latex.replace(/^\$\$|\$\$$/g, '')}$$`}
                                         />
                                       </div>
@@ -1115,9 +1135,9 @@ export function QuizletStudySuite({
                                 key={whyKey}
                                 className="rounded-xl bg-[#FAF9FE] border border-[#E7E3F3] p-3.5 space-y-1.5"
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-[#4D3C82]">
-                                    الخطوة {st.step_number || sIdx + 1}: {st.title}
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="min-w-0 flex-1 text-xs font-bold text-[#4D3C82] leading-snug break-words">
+                                    الخطوة {st.step_number || sIdx + 1}: <MathMarkdown inline content={st.title || ''} />
                                   </span>
                                   {st.why_explanation && (
                                     <button
@@ -1125,19 +1145,20 @@ export function QuizletStudySuite({
                                       onClick={() =>
                                         setExpandedWhy((p) => ({ ...p, [whyKey]: !p[whyKey] }))
                                       }
-                                      className="text-[11px] font-bold text-[#8B85C9] hover:text-[#4D3C82] flex items-center gap-1"
+                                      className="shrink-0 whitespace-nowrap pt-0.5 text-[11px] font-bold text-[#8B85C9] hover:text-[#4D3C82] flex items-center gap-1"
                                     >
                                       <HelpCircle className="w-3.5 h-3.5" />
                                       لماذا؟
                                     </button>
                                   )}
                                 </div>
-                                <div className="text-sm text-[#2D2352]">
+                                <div className="text-sm text-[#2D2352] min-w-0">
                                   <MathMarkdown content={st.body} />
                                 </div>
                                 {st.math_latex && (
-                                  <div className="bg-white rounded-lg border border-[#ECE8F6] p-2.5 text-center overflow-x-auto">
+                                  <div dir="ltr" className="bg-white rounded-lg border border-[#ECE8F6] p-2.5 text-center overflow-x-auto">
                                     <MathMarkdown
+                                      forceDir="ltr"
                                       content={`$$${st.math_latex.replace(/^\$\$|\$\$$/g, '')}$$`}
                                     />
                                   </div>
@@ -1152,16 +1173,16 @@ export function QuizletStudySuite({
                             );
                           })}
 
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 pt-1">
                             {shownCount < steps.length && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   setRevealedSteps((p) => ({ ...p, [ex.id]: shownCount + 1 }))
                                 }
-                                className="px-3.5 py-1.5 rounded-lg bg-[#4D3C82] text-white text-xs font-bold flex items-center gap-1.5"
+                                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#4D3C82] text-white text-xs font-bold flex items-center justify-center gap-1.5"
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5 shrink-0" />
                                 إظهار الخطوة التالية ({shownCount}/{steps.length})
                               </button>
                             )}
@@ -1171,7 +1192,7 @@ export function QuizletStudySuite({
                                 onClick={() =>
                                   setRevealedSteps((p) => ({ ...p, [ex.id]: steps.length }))
                                 }
-                                className="px-3 py-1.5 rounded-lg border border-[#D8D2EB] text-[#4D3C82] text-xs font-bold bg-white"
+                                className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl sm:rounded-lg border border-[#D8D2EB] text-[#4D3C82] text-xs font-bold bg-white flex items-center justify-center"
                               >
                                 إظهار الحل كاملاً
                               </button>
@@ -1214,7 +1235,9 @@ export function QuizletStudySuite({
                     className="bg-white rounded-2xl border border-[#E7E3F3] p-4 shadow-sm"
                   >
                     {c.title && (
-                      <h4 className="text-sm font-bold text-[#4D3C82] mb-1.5">{c.title}</h4>
+                      <h4 className="text-sm font-bold text-[#4D3C82] mb-1.5 break-words">
+                        <MathMarkdown inline content={c.title} />
+                      </h4>
                     )}
                     <div className="text-sm">
                       <MathMarkdown content={c.content_markdown} />
@@ -1290,8 +1313,9 @@ export function QuizletStudySuite({
                         <MathMarkdown content={activeCard.back_content} />
                       </div>
                       {activeCard.back_latex && (
-                        <div className="bg-[#FAF9FE] border border-[#E7E3F3] rounded-xl p-3">
+                        <div dir="ltr" className="bg-[#FAF9FE] border border-[#E7E3F3] rounded-xl p-3 overflow-x-auto">
                           <MathMarkdown
+                            forceDir="ltr"
                             content={`$$${activeCard.back_latex.replace(/^\$\$|\$\$$/g, '')}$$`}
                           />
                         </div>
@@ -1751,22 +1775,27 @@ export function QuizletStudySuite({
                       key={cm.id}
                       className="rounded-2xl bg-orange-50/70 border border-orange-200 p-4 space-y-2 text-xs"
                     >
-                      <div className="font-bold text-orange-900 flex items-center justify-between">
-                        <span>{cm.title}</span>
-                        <span className="text-[10px] opacity-75">{cm.lessonTitle}</span>
+                      <div className="font-bold text-orange-900 flex flex-wrap items-start justify-between gap-1.5">
+                        <span className="min-w-0 break-words">
+                          <MathMarkdown inline content={cm.title || ''} />
+                        </span>
+                        <span className="text-[10px] opacity-75 shrink-0">
+                          <MathMarkdown inline content={cm.lessonTitle || ''} />
+                        </span>
                       </div>
-                      <div className="text-orange-950">
+                      <div className="text-orange-950 min-w-0">
                         <MathMarkdown content={cm.mistake} />
                       </div>
                       {cm.howToAvoid && (
-                        <div className="bg-white/80 rounded-lg p-2 text-emerald-900 border border-emerald-200">
+                        <div className="bg-white/80 rounded-lg p-2 text-emerald-900 border border-emerald-200 min-w-0">
                           <strong>كيف تتجنبه: </strong>
                           <MathMarkdown content={cm.howToAvoid} />
                         </div>
                       )}
                       {cm.exampleLatex && (
-                        <div className="bg-white rounded-lg p-2 text-center">
+                        <div dir="ltr" className="bg-white rounded-lg p-2 text-center overflow-x-auto">
                           <MathMarkdown
+                            forceDir="ltr"
                             content={`$$${cm.exampleLatex.replace(/^\$\$|\$\$$/g, '')}$$`}
                           />
                         </div>
@@ -1792,9 +1821,11 @@ export function QuizletStudySuite({
                       key={hw.id}
                       className="bg-white rounded-xl border border-[#E7E3F3] p-4 space-y-2"
                     >
-                      <div className="flex items-center justify-between text-[11px] font-bold text-[#4D3C82]">
-                        <span>واجب #{i + 1} • {hw.lesson_title}</span>
-                        <span>{difficultyBadge(hw.difficulty).label}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#4D3C82]">
+                        <span className="min-w-0 break-words">
+                          واجب #{i + 1} • <MathMarkdown inline content={hw.lesson_title || ''} />
+                        </span>
+                        <span className="shrink-0">{difficultyBadge(hw.difficulty).label}</span>
                       </div>
                       <div className="text-sm">
                         <MathMarkdown content={hw.statement} />

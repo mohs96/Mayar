@@ -435,8 +435,8 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
             </div>
 
             {data.exercise.title ? (
-              <h1 className="mb-3 font-cairo text-xl font-bold text-[#231B42] sm:text-2xl">
-                {data.exercise.title}
+              <h1 className="mb-3 font-cairo text-xl font-bold text-[#231B42] sm:text-2xl break-words">
+                <MathMarkdown inline forceDir="rtl" content={data.exercise.title} />
               </h1>
             ) : null}
 
@@ -472,7 +472,9 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
                             : 'border-[#E5E3F0] bg-[#FFFFFF] text-[#4A4561] hover:border-[#C9C2E3] hover:bg-[#FAF9FE]'
                         }`}
                       >
-                        <span>{sol.method_title}</span>
+                        <span>
+                          <MathMarkdown inline forceDir="rtl" content={sol.method_title || ''} />
+                        </span>
                         {sol.is_verified ? (
                           <CheckCircle2
                             className={`h-3.5 w-3.5 ${
@@ -511,8 +513,12 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
               {/* Step-by-Step Controls Header */}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="font-cairo text-lg font-bold text-[#231B42]">
-                    {activeSolution.method_title || 'الحل التفصيلي خطوة بخطوة'}
+                  <h2 className="font-cairo text-lg font-bold text-[#231B42] break-words">
+                    <MathMarkdown
+                      inline
+                      forceDir="rtl"
+                      content={activeSolution.method_title || 'الحل التفصيلي خطوة بخطوة'}
+                    />
                   </h2>
                   {activeSolution.author_label ? (
                     <p className="mt-0.5 text-xs text-[#6B6682]">
@@ -588,8 +594,8 @@ export function ExerciseSolutionPage({ onAskTutor }: ExerciseSolutionPageProps) 
                           <span className="inline-flex items-center rounded-md bg-[#F0EDF8] px-2.5 py-1 text-xs font-bold text-[#4D3C82] tabular-nums">
                             الخطوة {displayStepNum} من {totalSteps}
                           </span>
-                          <h3 className="font-cairo text-base font-bold text-[#231B42]">
-                            {step.title}
+                          <h3 className="font-cairo text-base font-bold text-[#231B42] min-w-0 leading-snug break-words">
+                            <MathMarkdown inline forceDir="rtl" content={step.title || ''} />
                           </h3>
                         </div>
 
