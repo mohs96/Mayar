@@ -296,25 +296,35 @@ export async function uploadLocalFileToMiyar(
       : 'جاري تجهيز رابط الرفع المباشر في Supabase Storage...',
   });
 
-  const presignRes = await fetch('/api/educational-files/presign-upload', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type || validated.canonicalMime,
-      totalBytes,
-      ...metadata,
-      storageProvider: 'supabase',
-    }),
-    signal: options?.signal,
-  });
+  const presignCall = (bearer: string) =>
+    fetch('/api/educational-files/presign-upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearer}`,
+      },
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: file.type || validated.canonicalMime,
+        totalBytes,
+        ...metadata,
+        storageProvider: 'supabase',
+      }),
+      signal: options?.signal,
+    });
+
+  let presignRes = await presignCall(token);
+  if (presignRes.status === 401) {
+    token = await getActiveBearerToken(true);
+    presignRes = await presignCall(token);
+  }
 
   const presignData = await presignRes.json().catch(() => ({}));
   if (!presignRes.ok || !presignData?.uploadUrl || !presignData?.uploadToken) {
-    throw new Error(presignData?.error || 'تعذر تهيئة رابط الرفع المباشر إلى Supabase Storage.');
+    throw new Error(
+      presignData?.error ||
+        `تعذر تهيئة رابط الرفع المباشر إلى Supabase Storage (HTTP ${presignRes.status}).`
+    );
   }
 
   const startedAt = Date.now();

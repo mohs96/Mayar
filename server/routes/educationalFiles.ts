@@ -223,12 +223,19 @@ function parseOptionalExpectedVersion(
   return { ok: true, value: num };
 }
 
+function isAdminRole(role: unknown): boolean {
+  return role === 'admin' || role === 'super_admin';
+}
+
 function resolveVerifiedActorRole(
   user: PlatformAuthenticatedRequest['platformUser']
 ): 'teacher' | 'admin' | null {
   if (!user) return null;
-  if (user.role === 'admin' || user.role === 'teacher') {
-    return user.role;
+  if (isAdminRole(user.role)) {
+    return 'admin';
+  }
+  if (user.role === 'teacher') {
+    return 'teacher';
   }
   return null;
 }
@@ -552,7 +559,7 @@ function verifyPresignToken(token: unknown): PresignUploadTokenPayload | null {
 
 function canMutateFile(user: PlatformAuthenticatedRequest['platformUser'], fileRow: any): boolean {
   if (!user || !fileRow) return false;
-  if (user.role === 'admin') return true;
+  if (isAdminRole(user.role)) return true;
   if (user.role === 'teacher') {
     return fileRow.uploaded_by_uid === user.uid;
   }
@@ -1255,14 +1262,20 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({
+          code: 'SUPABASE_NOT_CONFIGURED',
           error: 'خدمة التخزين السحابي (Supabase) غير مهيأة على الخادم.',
+          detail: 'Supabase admin client is not configured (check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY).',
         });
       }
 
       const user = req.platformUser!;
       const actorRole = resolveVerifiedActorRole(user);
       if (!actorRole) {
-        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+        return res.status(403).json({
+          code: 'UPLOAD_FORBIDDEN',
+          error: 'غير مصرح لك برفع الملفات.',
+          detail: `Role "${user.role}" is not permitted to upload educational files.`,
+        });
       }
 
       const body = req.body || {};
@@ -1497,8 +1510,10 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       } catch (err) {
         const summary = sanitizeErrorSummary(err);
         console.error('[EducationalFiles DirectUpload] error:', JSON.stringify(summary));
-        return res.status(500).json({
+        return res.status(502).json({
+          code: 'SUPABASE_UPLOAD_ERROR',
           error: `تعذر رفع الملف إلى Supabase Storage: ${summary.message}`,
+          detail: summary.message,
           debugCode: summary.code || summary.name || 'SUPABASE_UPLOAD_ERROR',
         });
       }
@@ -1517,7 +1532,11 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       const r2 = resolveR2Status();
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
-        return res.status(503).json({ error: 'خدمة Supabase غير مهيأة على الخادم.' });
+        return res.status(503).json({
+          code: 'SUPABASE_NOT_CONFIGURED',
+          error: 'خدمة Supabase غير مهيأة على الخادم.',
+          detail: 'Supabase admin client is not configured (check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY).',
+        });
       }
 
       const preferredMode = getPreferredStorageMode();
@@ -1530,6 +1549,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         return res.status(503).json({
           error: 'إعدادات Cloudflare R2 غير مكتملة على الخادم. تأكد من صحة R2_ACCOUNT_ID و R2_ENDPOINT.',
           code: 'R2_NOT_CONFIGURED',
+          detail: `Missing R2 env: ${missingR2Env.join(', ')}`,
           missingR2Env,
         });
       }
@@ -1537,7 +1557,11 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       const user = req.platformUser!;
       const actorRole = resolveVerifiedActorRole(user);
       if (!actorRole) {
-        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+        return res.status(403).json({
+          code: 'UPLOAD_FORBIDDEN',
+          error: 'غير مصرح لك برفع الملفات.',
+          detail: `Role "${user.role}" is not permitted to upload educational files.`,
+        });
       }
 
       const validation = validateDeclaredFile({
@@ -1686,7 +1710,8 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
         } catch (sbErr) {
           const summary = sanitizeErrorSummary(sbErr);
           console.error('[EducationalFiles Supabase Presign] error:', JSON.stringify(summary));
-          return res.status(500).json({
+          return res.status(502).json({
+            code: 'SUPABASE_PRESIGN_ERROR',
             error: `تعذر إنشاء رابط الرفع في Supabase Storage: ${summary.message}`,
             debugCode: summary.code || summary.name || 'SUPABASE_PRESIGN_ERROR',
             detail: summary.message,
@@ -1744,7 +1769,8 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
             return await issueSupabasePresign(`r2_error:${debugCode}`);
           } catch (sbErr) {
             const sbSummary = sanitizeErrorSummary(sbErr);
-            return res.status(500).json({
+            return res.status(502).json({
+              code: 'STORAGE_PRESIGN_ERROR',
               error: `تعذر الرفع عبر Cloudflare R2 (${summary.message}) وعبر Supabase Storage (${sbSummary.message}).`,
               debugCode,
               detail: `${summary.message} | fallback: ${sbSummary.message}`,
@@ -1752,7 +1778,8 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           }
         }
 
-        return res.status(500).json({
+        return res.status(502).json({
+          code: 'R2_PRESIGN_ERROR',
           error: `تعذر إنشاء رابط الرفع المباشر إلى Cloudflare R2: ${summary.message}`,
           debugCode,
           detail: summary.message,
@@ -1785,8 +1812,11 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       }
 
       const user = req.platformUser!;
-      if (payload.ownerUid !== user.uid && user.role !== 'admin') {
-        return res.status(403).json({ error: 'غير مصرح لك بتأكيد عملية الرفع هذه.' });
+      if (payload.ownerUid !== user.uid && !isAdminRole(user.role)) {
+        return res.status(403).json({
+          code: 'CONFIRM_UPLOAD_FORBIDDEN',
+          error: 'غير مصرح لك بتأكيد عملية الرفع هذه.',
+        });
       }
 
       const isSupabaseUpload =
@@ -2143,7 +2173,11 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
       const now = Date.now();
       const actorRole = resolveVerifiedActorRole(user);
       if (!actorRole) {
-        return res.status(403).json({ error: 'غير مصرح لك برفع الملفات.' });
+        return res.status(403).json({
+          code: 'UPLOAD_FORBIDDEN',
+          error: 'غير مصرح لك برفع الملفات.',
+          detail: `Role "${user.role}" is not permitted to upload educational files.`,
+        });
       }
 
       const meta: R2UploadSessionMeta = {
@@ -2253,7 +2287,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           return { status: 404 as const, body: { error: 'جلسة الرفع غير موجودة أو انتهت صلاحيتها.' } };
         }
 
-        if (meta.ownerUid !== user.uid && user.role !== 'admin') {
+        if (meta.ownerUid !== user.uid && !isAdminRole(user.role)) {
           return { status: 403 as const, body: { error: 'غير مصرح لك بالوصول إلى جلسة الرفع هذه.' } };
         }
 
@@ -2793,7 +2827,7 @@ export function createEducationalFilesRouter(deps: EducationalFilesRouterDeps = 
           file_version: Number(fileRow.version),
           action: 'SIGNED_URL_ISSUED',
           actor_uid: user.uid,
-          actor_role: user.role,
+          actor_role: isAdminRole(user.role) ? 'admin' : user.role,
           new_object_key: fileRow.r2_object_key,
           metadata: { mode },
         });

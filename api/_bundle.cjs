@@ -26213,10 +26213,16 @@ function parseOptionalExpectedVersion(raw) {
   }
   return { ok: true, value: num };
 }
+function isAdminRole(role) {
+  return role === "admin" || role === "super_admin";
+}
 function resolveVerifiedActorRole(user) {
   if (!user) return null;
-  if (user.role === "admin" || user.role === "teacher") {
-    return user.role;
+  if (isAdminRole(user.role)) {
+    return "admin";
+  }
+  if (user.role === "teacher") {
+    return "teacher";
   }
   return null;
 }
@@ -26418,7 +26424,7 @@ function verifyPresignToken(token) {
 }
 function canMutateFile(user, fileRow) {
   if (!user || !fileRow) return false;
-  if (user.role === "admin") return true;
+  if (isAdminRole(user.role)) return true;
   if (user.role === "teacher") {
     return fileRow.uploaded_by_uid === user.uid;
   }
@@ -26900,13 +26906,19 @@ function createEducationalFilesRouter(deps = {}) {
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
         return res.status(503).json({
-          error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u064A (Supabase) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645."
+          code: "SUPABASE_NOT_CONFIGURED",
+          error: "\u062E\u062F\u0645\u0629 \u0627\u0644\u062A\u062E\u0632\u064A\u0646 \u0627\u0644\u0633\u062D\u0627\u0628\u064A (Supabase) \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
+          detail: "Supabase admin client is not configured (check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY)."
         });
       }
       const user = req.platformUser;
       const actorRole = resolveVerifiedActorRole(user);
       if (!actorRole) {
-        return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
+        return res.status(403).json({
+          code: "UPLOAD_FORBIDDEN",
+          error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A.",
+          detail: `Role "${user.role}" is not permitted to upload educational files.`
+        });
       }
       const body = req.body || {};
       const rawBase64 = typeof body.contentBase64 === "string" ? body.contentBase64 : "";
@@ -27106,8 +27118,10 @@ function createEducationalFilesRouter(deps = {}) {
       } catch (err) {
         const summary = sanitizeErrorSummary(err);
         console.error("[EducationalFiles DirectUpload] error:", JSON.stringify(summary));
-        return res.status(500).json({
+        return res.status(502).json({
+          code: "SUPABASE_UPLOAD_ERROR",
           error: `\u062A\u0639\u0630\u0631 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u0625\u0644\u0649 Supabase Storage: ${summary.message}`,
+          detail: summary.message,
           debugCode: summary.code || summary.name || "SUPABASE_UPLOAD_ERROR"
         });
       }
@@ -27121,7 +27135,11 @@ function createEducationalFilesRouter(deps = {}) {
       const r2 = resolveR2Status();
       const supabaseAdmin = resolveSupabase();
       if (!supabaseAdmin) {
-        return res.status(503).json({ error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645." });
+        return res.status(503).json({
+          code: "SUPABASE_NOT_CONFIGURED",
+          error: "\u062E\u062F\u0645\u0629 Supabase \u063A\u064A\u0631 \u0645\u0647\u064A\u0623\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645.",
+          detail: "Supabase admin client is not configured (check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY / SUPABASE_SECRET_KEY)."
+        });
       }
       const preferredMode = getPreferredStorageMode();
       const body = req.body || {};
@@ -27130,13 +27148,18 @@ function createEducationalFilesRouter(deps = {}) {
         return res.status(503).json({
           error: "\u0625\u0639\u062F\u0627\u062F\u0627\u062A Cloudflare R2 \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629 \u0639\u0644\u0649 \u0627\u0644\u062E\u0627\u062F\u0645. \u062A\u0623\u0643\u062F \u0645\u0646 \u0635\u062D\u0629 R2_ACCOUNT_ID \u0648 R2_ENDPOINT.",
           code: "R2_NOT_CONFIGURED",
+          detail: `Missing R2 env: ${missingR2Env.join(", ")}`,
           missingR2Env
         });
       }
       const user = req.platformUser;
       const actorRole = resolveVerifiedActorRole(user);
       if (!actorRole) {
-        return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
+        return res.status(403).json({
+          code: "UPLOAD_FORBIDDEN",
+          error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A.",
+          detail: `Role "${user.role}" is not permitted to upload educational files.`
+        });
       }
       const validation = validateDeclaredFile({
         fileName: String(body.fileName || ""),
@@ -27268,7 +27291,8 @@ function createEducationalFilesRouter(deps = {}) {
         } catch (sbErr) {
           const summary = sanitizeErrorSummary(sbErr);
           console.error("[EducationalFiles Supabase Presign] error:", JSON.stringify(summary));
-          return res.status(500).json({
+          return res.status(502).json({
+            code: "SUPABASE_PRESIGN_ERROR",
             error: `\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0641\u064A Supabase Storage: ${summary.message}`,
             debugCode: summary.code || summary.name || "SUPABASE_PRESIGN_ERROR",
             detail: summary.message
@@ -27321,14 +27345,16 @@ function createEducationalFilesRouter(deps = {}) {
             return await issueSupabasePresign(`r2_error:${debugCode}`);
           } catch (sbErr) {
             const sbSummary = sanitizeErrorSummary(sbErr);
-            return res.status(500).json({
+            return res.status(502).json({
+              code: "STORAGE_PRESIGN_ERROR",
               error: `\u062A\u0639\u0630\u0631 \u0627\u0644\u0631\u0641\u0639 \u0639\u0628\u0631 Cloudflare R2 (${summary.message}) \u0648\u0639\u0628\u0631 Supabase Storage (${sbSummary.message}).`,
               debugCode,
               detail: `${summary.message} | fallback: ${sbSummary.message}`
             });
           }
         }
-        return res.status(500).json({
+        return res.status(502).json({
+          code: "R2_PRESIGN_ERROR",
           error: `\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0631\u0627\u0628\u0637 \u0627\u0644\u0631\u0641\u0639 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u0625\u0644\u0649 Cloudflare R2: ${summary.message}`,
           debugCode,
           detail: summary.message
@@ -27353,8 +27379,11 @@ function createEducationalFilesRouter(deps = {}) {
         });
       }
       const user = req.platformUser;
-      if (payload.ownerUid !== user.uid && user.role !== "admin") {
-        return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u062A\u0623\u0643\u064A\u062F \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0631\u0641\u0639 \u0647\u0630\u0647." });
+      if (payload.ownerUid !== user.uid && !isAdminRole(user.role)) {
+        return res.status(403).json({
+          code: "CONFIRM_UPLOAD_FORBIDDEN",
+          error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u062A\u0623\u0643\u064A\u062F \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0631\u0641\u0639 \u0647\u0630\u0647."
+        });
       }
       const isSupabaseUpload = payload.storageProvider === "supabase" || isSupabaseStoredFile({ r2_bucket: payload.bucket, r2_object_key: payload.objectKey });
       if (!isSupabaseUpload && payload.bucket !== resolveR2Bucket()) {
@@ -27638,7 +27667,11 @@ function createEducationalFilesRouter(deps = {}) {
         const now = Date.now();
         const actorRole = resolveVerifiedActorRole(user);
         if (!actorRole) {
-          return res.status(403).json({ error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A." });
+          return res.status(403).json({
+            code: "UPLOAD_FORBIDDEN",
+            error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641\u0627\u062A.",
+            detail: `Role "${user.role}" is not permitted to upload educational files.`
+          });
         }
         const meta = {
           uploadId,
@@ -27731,7 +27764,7 @@ function createEducationalFilesRouter(deps = {}) {
           if (!meta) {
             return { status: 404, body: { error: "\u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629 \u0623\u0648 \u0627\u0646\u062A\u0647\u062A \u0635\u0644\u0627\u062D\u064A\u062A\u0647\u0627." } };
           }
-          if (meta.ownerUid !== user.uid && user.role !== "admin") {
+          if (meta.ownerUid !== user.uid && !isAdminRole(user.role)) {
             return { status: 403, body: { error: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D \u0644\u0643 \u0628\u0627\u0644\u0648\u0635\u0648\u0644 \u0625\u0644\u0649 \u062C\u0644\u0633\u0629 \u0627\u0644\u0631\u0641\u0639 \u0647\u0630\u0647." } };
           }
           if (offset < meta.receivedBytes && offset + chunkBuffer.length <= meta.receivedBytes) {
@@ -28166,7 +28199,7 @@ function createEducationalFilesRouter(deps = {}) {
           file_version: Number(fileRow.version),
           action: "SIGNED_URL_ISSUED",
           actor_uid: user.uid,
-          actor_role: user.role,
+          actor_role: isAdminRole(user.role) ? "admin" : user.role,
           new_object_key: fileRow.r2_object_key,
           metadata: { mode }
         });
